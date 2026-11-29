@@ -552,6 +552,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a record to strict-JSON data) are public. `examples/benchmark_rydberg_features.py` uses
   them in place of its own copies and of the private `_plain`; no number of `run_benchmark` or
   of the script changes, pinned on a seeded run of each (#524, #779)
+- `DeviceLimits.min_spacing` and `DeviceLimits.region` (`(width, height)` in µm, the largest
+  difference of the `x` and of the `y` coordinates of two atoms; both unbounded by default),
+  `AQUILA_LIMITS` with Aquila's 4 µm and 75 × 76 µm, and `AtomRegister.device_violations`,
+  which checks a register's nominal positions against them. The Aquila preset of
+  `examples/benchmark_rydberg_features.py` refuses a run with a grid point whose register
+  breaks a bound, naming it, and every global-drive line records `register_violations` next
+  to `device_violations` (#783, #793)
 - Device options on `examples/benchmark_rydberg_features.py`: `--readout-error P01 P10` (arms
   A, B and D read through one detection model), `--position-jitter` with `--jitter-samples`
   (displacements from a fourth seed of the run, shared by A and B), `--encoding global-drive`
@@ -565,6 +572,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   values recorded there (#775, #781)
 - `RydbergFeatureMap.segment_steps`: the solver steps of each segment of the drive, in time
   order, a function of `n_steps` and the encoding and so of `get_config()` (#782, #788)
+- `examples/benchmark_rydberg_features.py` records `tuning["feature_seconds"]`, the simulation
+  seconds of each tuning fold's feature matrix as its cache entry stores them (a reused arm B
+  line carries its source's). With the default 3 inner folds those matrices hold about three
+  times the rows of the fold's own, and `feature_seconds` timed only the latter. Once a line
+  records the field, the runner's `summarise` prints a `tot feat s` column and
+  `examples/summarise_rydberg_benchmark.py` a `total feature s` column: fold and tuning folds
+  together. Files written before print as they did (#785, #792)
 - `examples/summarise_rydberg_benchmark.py DEVICE --against IDEAL` compares two runs of the
   same data, seeds and folds, e.g. one under `--device aquila` and the ideal one: per group,
   `DEVICE − IDEAL` of every row's MCC and of every A − B difference, paired by fold, with exact
