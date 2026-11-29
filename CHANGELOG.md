@@ -583,10 +583,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same data, seeds and folds, e.g. one under `--device aquila` and the ideal one: per group,
   `DEVICE − IDEAL` of every row's MCC and of every A − B difference, paired by fold, with exact
   Wilcoxon and Holm-adjusted p-values in one Holm family of its own. The runs are first checked
-  to have the same `label_bonds`, `data_sha256`, `n_splits` and per-fold `test_idx` (a
-  `ValueError` naming the group and the first differing fold otherwise), and rows or groups of
-  one file only are listed, not compared. Without the option the output is unchanged (#784,
-  #796)
+  to have a `label_bonds` in common per dataset and, per group, the same `data_sha256`,
+  `n_splits` and per-fold `test_idx` (a `ValueError` naming the group and the first differing
+  fold otherwise), and rows or groups of one file only are listed, not compared. Without the
+  option the output is unchanged (#784, #796)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
