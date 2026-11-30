@@ -7406,6 +7406,32 @@ class TestDevicePreset:
             assert f"{a / math.sqrt(2):.6g}" == gap
             assert f"of two rows = {gap} µm" in message
 
+    def test_the_preset_does_not_turn_the_ring(self) -> None:
+        """
+        The preset refuses the ring of 4 rather than turning it onto rows (#797): its
+        lines record ``AtomRegister.ring``'s square on a corner, as a run without
+        ``--device`` builds it.  At ``V/Ω = 10``, ``a = (C6/Ω)^(1/6) · 10^(−1/6)
+        = 5.92203`` µm, the corners are ``R (cos θ_i, sin θ_i)`` with ``θ_i = πi/2`` and
+        ``R = a / (2 sin(π/4)) = a/√2``, so the rows ``y = −R, 0, R`` are 4.18751 µm apart.
+        """
+        settings = self._preset(v_over_omega=(10.0,), geometries=("ring",))
+        (rep,) = [r for r in bench.representations(settings) if r.arm == "A"]
+        a = (DEFAULT_C6 / OMEGA) ** (1 / 6) * 10.0 ** (-1 / 6)
+        radius = a / math.sqrt(2)
+        corners = [
+            (radius * math.cos(math.pi * i / 2), radius * math.sin(math.pi * i / 2))
+            for i in range(4)
+        ]
+        recorded = np.array(rep.config["config"]["register"])
+        np.testing.assert_allclose(recorded, corners, rtol=0, atol=1e-12)
+        assert a == pytest.approx(5.92203, abs=5e-6)
+        assert radius == pytest.approx(4.18751, abs=5e-6)
+        assert rep.config["register_violations"] == []
+        unpreset = _replace(QUICK, v_over_omega=(10.0,), geometries=("ring",))
+        assert torch.equal(
+            bench.atom_register(unpreset, "ring", 10.0).positions, torch.tensor(recorded)
+        )
+
     def test_the_check_is_of_the_nominal_positions_not_the_displaced_ones(self) -> None:
         """
         At ``V/Ω = 100`` the nominal chain is 4.03 µm apart, and the preset keeps it, although

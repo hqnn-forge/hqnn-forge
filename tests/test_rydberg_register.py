@@ -798,6 +798,12 @@ class TestRowSpacing:
         assert torch.allclose(turned.interaction_matrix(DEFAULT_C6), v_ring, rtol=1e-12)
         assert _names(ring.device_violations(AQUILA_LIMITS)) == ["min_row_spacing"]
         assert turned.device_violations(AQUILA_LIMITS) == []
+        # Shifted to the origin, the turned square is the 2 × 2 grid's, ``(c · a, r · a)``,
+        # with the ring's atoms 0, 1, 2, 3 at the grid's 3, 2, 0, 1 (#797: the benchmark's
+        # preset refuses the ring rather than turning it into the grid's positions).
+        shifted = turned.positions - turned.positions.min(dim=0).values
+        grid = AtomRegister.grid(2, 2, a).positions
+        assert torch.allclose(shifted, grid[[3, 2, 0, 1]], rtol=0, atol=1e-12)
 
     @pytest.mark.parametrize(("rows", "cols"), [(2, 2), (2, 3), (3, 2)])
     def test_the_grids_rows_are_a_apart(self, rows: int, cols: int) -> None:

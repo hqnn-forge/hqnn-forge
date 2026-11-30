@@ -456,7 +456,12 @@ row of 6 below ``(R_b/15)⁶ = 0.0379``.  The ring of 4, a square on a
 corner, has rows ``a/√2`` apart, under 4 µm from
 ``V/Ω = (R_b/(4√2))⁶ = 13.2`` on, so the preset refuses it at ``V/Ω = 30``
 and 100; the ring of 6 has rows ``a√3/2`` apart and gives way above
-``(R_b √3/8)⁶ = 44.4``.
+``(R_b √3/8)⁶ = 44.4``.  The preset refuses the ring as :func:`atom_register`
+builds it and does not turn it onto rows (#797).  Turned by 45° the square
+stands on a side, the 2 × 2 grid's square with its atoms in another order,
+which ``--geometry grid`` already runs.  A turn under the preset alone would
+give a ring line another ``register``, cache key and jitter realisation than
+the same grid point without ``--device``.
 
 **The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
 every value the model page documents for the device: the detection error
