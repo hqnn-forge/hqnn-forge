@@ -588,7 +588,10 @@ infinity.  The key makes such an entry unlikely (it has to be copied in,
 edited by hand or written by a buggy version), but one with extra rows would
 otherwise pass silently, the heads indexing it with the split's rows.  The
 number of columns is not checked: it is known only once the map has run
-(#640).
+(#640).  ``--prune-cache`` does not read the features: whether they fit
+depends on the rows of a request, which it does not have, and only
+``fetch`` hands them on.  It removes such an entry when it is stale, keeps
+it when it is current, and does not list it as unreadable.
 
 What the key does not see: the platform string (as ``compare_environment``),
 the packages ``environment()`` does not record, such as a dependency of
@@ -2737,7 +2740,8 @@ class PruneReport(NamedTuple):
     unreadable:
         Files in the cache directory that could not be read as a valid
         entry (leftover ``*.part`` files, legacy entries from before #543,
-        or corrupt files), left untouched.
+        or corrupt files), left untouched.  Not an entry whose ``features``
+        :meth:`FeatureCache.fetch` would reject: pruning does not read them.
     not_removed:
         Stale entries whose removal failed (a read-only mount, another
         owner), each with the error, left in place.
@@ -2964,6 +2968,13 @@ class FeatureCache:
         files, entries from before #543, or corrupt files) are not removed
         and are listed in :attr:`PruneReport.unreadable`; stale entries that
         cannot be removed are listed in :attr:`PruneReport.not_removed`.
+
+        The stored ``features`` are not read.  Whether they fit depends on the
+        number of input rows of a request, which is not known here, and
+        :meth:`fetch`, the one reader that hands them on, checks them
+        (:func:`_stored_features`) and replaces an entry they do not fit
+        (#640).  So an entry with features that are not a finite matrix is
+        removed if it is stale and otherwise kept, not listed as unreadable.
 
         Returns
         -------

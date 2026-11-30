@@ -3135,6 +3135,53 @@ class TestCache:
         assert hit.hit is True
         np.testing.assert_array_equal(hit.features, entry_current.features)
 
+    @pytest.mark.parametrize("damage", ["one_row_too_many", "one_dimensional", "nan"])
+    def test_prune_does_not_read_the_features_and_leaves_them_to_fetch(
+        self, tmp_path: Path, damage: str
+    ) -> None:
+        """
+        Pruning decides staleness only (#640): a current entry whose features
+        fetch would reject is kept byte for byte and not listed as unreadable,
+        the same entry under another code digest is removed as stale, and the
+        next fetch replaces the kept one with the map's features.
+        """
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        expected = np.asarray(_map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs).numpy())
+        bad = self._invalid_features(expected, damage)
+        current = bench.FeatureCache(tmp_path)
+        stale = bench.FeatureCache(tmp_path, code_sha256="0" * 64)
+        current_path = current.path(self.inputs, self.labels, config)
+        stale_path = stale.path(self.inputs, self.labels, config)
+        assert current_path is not None and stale_path is not None
+        assert current_path != stale_path
+        for cache, path in ((current, current_path), (stale, stale_path)):
+            np.savez(
+                path,
+                features=bad,
+                seconds=np.float64(1.0),
+                environment=np.array(json.dumps(cache.environment, sort_keys=True)),
+                code_sha256=np.array(cache.code_sha256),
+            )
+        current_bytes = current_path.read_bytes()
+        stale_size = stale_path.stat().st_size
+
+        report = current.prune()
+        assert report == bench.PruneReport(
+            files=1, bytes=stale_size, unreadable=(), not_removed=()
+        )
+        assert list(tmp_path.iterdir()) == [current_path]
+        assert current_path.read_bytes() == current_bytes
+
+        with pytest.warns(RuntimeWarning, match="holds invalid features"):
+            recovered = current.fetch(self.inputs, self.labels, config, compute)
+        assert (recovered.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(recovered.features, expected)
+        with np.load(current_path, allow_pickle=False) as stored:
+            np.testing.assert_array_equal(
+                bench._stored_features(stored, self.inputs.shape[0]), expected
+            )
+
     def test_prune_removes_entries_under_another_environment(self, tmp_path: Path) -> None:
         """Pruning deletes entries whose key_environment differs (#575)."""
         compute, _ = self._counting()
