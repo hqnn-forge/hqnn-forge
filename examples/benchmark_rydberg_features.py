@@ -437,24 +437,26 @@ its own.
 **Register limits** (#783).  Next to it each such ``feature_map`` records
 ``register_violations``, the map's register checked with
 ``AtomRegister.device_violations(AQUILA_LIMITS)``: sites at least
-``min_spacing = 4`` µm apart, and within ``region = (75, 76)`` µm, the
-largest difference of the ``x`` and of the ``y`` coordinates of two atoms
+``min_spacing = 4`` µm apart, within ``region = (75, 76)`` µm, the
+largest difference of the ``x`` and of the ``y`` coordinates of two atoms,
+and in rows ``min_row_spacing = 4`` µm apart (#794), a row being the atoms
+whose ``y`` are equal at Aquila's ``position_resolution`` of 0.01 µm
 (*Hardware realism* in ``docs/rydberg-model.md``).  The check is of the
 **nominal positions**, the register of :func:`atom_register`, never of the
 displaced registers of ``--position-jitter``: the device's bounds are on the
 sites a program asks for, and the 0.2 µm spread about them is the device's
 own, not a setting of the run.  At ``V/Ω = 100`` the nearest neighbours are
 4.03 µm apart and keep the bound, although a realisation can bring a pair
-closer than 4 µm, as the device itself would.  On the default grid every
-geometry passes: ``a = R_b (V/Ω)^(−1/6) >= 4.03`` µm is the closest pair of
-each shape, and the widest register, the chain of 4, is ``3a <= 38.3`` µm
-long.  The bounds give way at ``V/Ω > (R_b/4)⁶ = 105.3`` at the reference
-Ω, and for a row of 6 below ``(R_b/15)⁶ = 0.0379``.  Aquila's third
-register bound, rows (sites of distinct ``y``) at least 4 µm apart, is not
-checked (#794): the chain is one row and the grid's rows are ``a`` apart, but
-the ring of 4, a square on a corner, has rows ``a/√2`` apart, under 4 µm from
-``V/Ω = (R_b/(4√2))⁶ = 13.2`` on, so at ``V/Ω = 30`` and 100 the preset keeps
-a ring the device would refuse.
+closer than 4 µm, as the device itself would.  On the default grid the
+chain and the grid pass: ``a = R_b (V/Ω)^(−1/6) >= 4.03`` µm is the closest
+pair of each shape, the widest register, the chain of 4, is ``3a <= 38.3``
+µm long, the chain is one row and the grid's rows are ``a`` apart.  The
+bounds give way at ``V/Ω > (R_b/4)⁶ = 105.3`` at the reference Ω, and for a
+row of 6 below ``(R_b/15)⁶ = 0.0379``.  The ring of 4, a square on a
+corner, has rows ``a/√2`` apart, under 4 µm from
+``V/Ω = (R_b/(4√2))⁶ = 13.2`` on, so the preset refuses it at ``V/Ω = 30``
+and 100; the ring of 6 has rows ``a√3/2`` apart and gives way above
+``(R_b √3/8)⁶ = 44.4``.
 
 **The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
 every value the model page documents for the device: the detection error
@@ -1076,7 +1078,8 @@ class Settings:
         keep the device's limits: a violation of any of them, named by
         :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`,
         is refused.  With arm A or B, so must the nominal register of every
-        geometry and ``V/Ω``: a violation of ``min_spacing`` or ``region``,
+        geometry and ``V/Ω``: a violation of ``min_spacing``, ``region`` or
+        ``min_row_spacing``,
         named by :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`
         with its grid point, is refused too.
     arms:
@@ -4530,7 +4533,7 @@ def _parser() -> argparse.ArgumentParser:
             f"(Omega/250, rounded up to 1e-4 µs) and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
             f"and --shots {AQUILA_SHOTS}, which may not be given with it; --levels and "
             "--jitter-samples are still required, and a pulse or a grid point's register "
-            "(spacing, region) outside the device's limits is refused"
+            "(spacing, region, rows) outside the device's limits is refused"
         ),
     )
     parser.add_argument(
