@@ -2028,22 +2028,38 @@ class TestFeatureMapStepCount:
     @pytest.mark.may_skip  # opt-in: skips in CI even under HQNN_FORGE_FAIL_ON_SKIP=1
     def test_the_count_meets_tol_over_the_sweep_of_768(self) -> None:
         """
-        The cases of :func:`map_sweep` at ``tol = 1e-6``, against
-        :func:`chained_features`, with the per-segment counts of #782: a few
-        minutes on a laptop, so opt-in (``HQNN_FORGE_REPRODUCE=1``).  At
-        ``2n₀`` the error is 0.9 to 1.1 times a third of the largest
-        ``|F_n₀ − F_2n₀|`` where it is above ``1e-9`` (measured: 0.977 to
-        1.019, all 419); at the count returned it is at most ``tol``
-        (measured: ``0.9987 tol`` at most) and, where the estimate is above
-        the rounding floor, 0.9 to 1.1 times it (measured: 0.9988 to 1.0025).
+        The figures that the docstring of ``RydbergFeatureMap.step_count``
+        quotes for the features (#778): the cases of :func:`map_sweep` at
+        ``tol = 1e-6``, against :func:`chained_features`, with the
+        per-segment counts of #782.  A few minutes on a laptop, so opt-in
+        (``HQNN_FORGE_REPRODUCE=1``); run it with::
+
+            HQNN_FORGE_REPRODUCE=1 uv run --frozen --all-extras pytest -s \\
+                tests/test_rydberg_lindblad.py -k "sweep_of_768 and not ForTheState"
+
+        ``-s`` prints the figures (:func:`map_sweep_summary`).  As the
+        state's test does, it checks the case counts and every count
+        against ``tol``; as #627's sweep does, it checks each figure the
+        docstring quotes to the precision it quotes it, so the ratios are
+        held to the bands of the recorded run, not to 10 %:
+
+        * 419 cases, 316 of them ramped and 146 jittered;
+        * at ``2n₀`` the error is above ``1e-9`` in all 419, and 0.977 to
+          1.019 times a third of the largest ``|F_n₀ − F_2n₀|``;
+        * at the count returned the largest error is ``0.9987 tol``, and in
+          all 419 the estimate is above the rounding floor ``1e-10`` and the
+          error 0.9988 to 1.0025 times it.
+
+        A count above ``tol``, one case more or fewer, or a band that moves
+        in its last quoted digit fails: #768's 0.987 at ``2n₀`` (on inputs
+        it did not record) as well as the 0.953 that these inputs gave with
+        the start before #782 (#777).
         """
         if os.environ.get("HQNN_FORGE_REPRODUCE") != "1":
             pytest.skip("opt-in: set HQNN_FORGE_REPRODUCE=1 (the cases of #768's sweep)")
         tol = 1e-6
-        cases = map_sweep()
-        assert len(cases) == 419
-        failures = []
-        for case, x in cases:
+        rows = []
+        for case, x in map_sweep():
             feature_map = sweep_map(case)
             registers, segments = sweep_parts(case, feature_map)
             delta = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
@@ -2051,21 +2067,33 @@ class TestFeatureMapStepCount:
             start = sweep_starting_count(case, feature_map, x)
             coarse = self.features_at(feature_map, x, start)
             fine = self.features_at(feature_map, x, 2 * start)
-            at_start = (fine - exact).abs().max().item()
-            ratio_at_start = at_start / ((coarse - fine).abs().max().item() / 3)
             n = feature_map.step_count(x, tol=tol)
             at_n = self.features_at(feature_map, x, n)
-            error = (at_n - exact).abs().max().item()
             before = self.features_at(feature_map, x, n // 2)
-            estimate = (before - at_n).abs().max().item() / 3
-            ratio = error / estimate if estimate > 1e-10 else 1.0
-            if (
-                error > tol
-                or not 0.9 <= ratio <= 1.1
-                or (at_start > 1e-9 and not 0.9 <= ratio_at_start <= 1.1)
-            ):
-                failures.append((case, n, error, estimate, ratio_at_start))
-        assert failures == []
+            rows.append(
+                MapSweepRow(
+                    case=case,
+                    start=start,
+                    error_at_start=(fine - exact).abs().max().item(),
+                    estimate_at_start=(coarse - fine).abs().max().item() / 3,
+                    n_steps=n,
+                    error=(at_n - exact).abs().max().item(),
+                    estimate=(before - at_n).abs().max().item() / 3,
+                )
+            )
+        print(map_sweep_summary(rows, tol))
+        assert [row for row in rows if row.error > tol] == []
+        figures = map_sweep_figures(rows, tol)
+        assert figures == {
+            "cases": 419,
+            "ramped": 316,
+            "jittered": 146,
+            "error above 1e-9 at 2n0": 419,
+            "ratio at 2n0": (0.977, 1.019),
+            "largest error / tol": 0.9987,
+            "estimate above 1e-10 at the count": 419,
+            "ratio at the count": (0.9988, 1.0025),
+        }
 
     # Which segment sets n₀: the edges (short, or long and just below T/2), the plateau.
     @pytest.mark.parametrize(
@@ -2365,6 +2393,88 @@ def sweep_starting_count(
             count = max(count, math.ceil(2 * tau * (spread + case[0] * feature_map.gamma / 2)))
         counts.append((tau, count))
     return resolved_start(counts, case[3] / TestFeatureMapStepCount.OMEGA)
+
+
+class MapSweepRow(NamedTuple):
+    """A case of :func:`map_sweep` for the features: its runs at ``n₀``, ``2n₀`` and the count."""
+
+    case: SweepMapCase
+    start: int  # n₀
+    error_at_start: float  # max |F_2n₀ − F|
+    estimate_at_start: float  # max |F_n₀ − F_2n₀| / 3
+    n_steps: int  # the count returned
+    error: float  # max |F_n − F|
+    estimate: float  # max |F_(n/2) − F_n| / 3
+
+    @property
+    def ratio_at_start(self) -> float:
+        return self.error_at_start / self.estimate_at_start
+
+    @property
+    def ratio(self) -> float:
+        return self.error / self.estimate
+
+
+def map_sweep_figures(rows: list[MapSweepRow], tol: float) -> dict[str, object]:
+    """
+    The figures of the features' sweep as the docstring of
+    ``RydbergFeatureMap.step_count`` quotes them: the ratios at ``2n₀`` over
+    the cases whose error is above ``1e-9``, to 3 decimals, those at the count
+    over the cases whose estimate is above the rounding floor ``1e-10``, and
+    the largest error in units of ``tol``, to 4.
+    """
+    at_start = [row.ratio_at_start for row in rows if row.error_at_start > 1e-9]
+    at_count = [row.ratio for row in rows if row.estimate > 1e-10]
+    return {
+        "cases": len(rows),
+        "ramped": sum(row.case[5] is not None for row in rows),
+        "jittered": sum(row.case[7] is not None for row in rows),
+        "error above 1e-9 at 2n0": len(at_start),
+        "ratio at 2n0": (round(min(at_start), 3), round(max(at_start), 3)),
+        "largest error / tol": round(max(row.error for row in rows) / tol, 4),
+        "estimate above 1e-10 at the count": len(at_count),
+        "ratio at the count": (round(min(at_count), 4), round(max(at_count), 4)),
+    }
+
+
+def map_sweep_summary(rows: list[MapSweepRow], tol: float) -> str:
+    """The figures of the features' sweep to more digits, and its extremes; printed with ``-s``."""
+    above = [row for row in rows if row.error_at_start > 1e-9]
+    low = min(above, key=lambda row: row.ratio_at_start)
+    high = max(above, key=lambda row: row.ratio_at_start)
+    counted = [row for row in rows if row.estimate > 1e-10]
+    worst = max(rows, key=lambda row: row.error)
+    subsets = {
+        "square": [row for row in rows if row.case[5] is None and row.case[7] is None],
+        "ramped": [row for row in rows if row.case[5] is not None and row.case[7] is None],
+        "jittered": [row for row in rows if row.case[7] is not None],
+    }
+    by_subset = []
+    for name, subset in subsets.items():
+        starts = [row.ratio_at_start for row in subset if row.error_at_start > 1e-9]
+        ends = [row.ratio for row in subset if row.estimate > 1e-10]
+        by_subset.append(
+            f"  {name}: {len(subset)} cases, at 2 n0 {min(starts):.4f} to {max(starts):.4f}, "
+            + f"at the count {min(ends):.4f} to {max(ends):.4f}, "
+            + f"largest error {max(row.error for row in subset) / tol:.4f} tol"
+        )
+    return "\n".join(
+        [
+            f"features over map_sweep(), tol = {tol:g}: {len(rows)} cases, "
+            + f"{sum(row.case[5] is not None for row in rows)} ramped, "
+            + f"{sum(row.case[7] is not None for row in rows)} jittered",
+            f"  at 2 n0: {len(above)} cases with error > 1e-9, ratio "
+            + f"{low.ratio_at_start:.6f} to {high.ratio_at_start:.6f}",
+            f"  lowest: {low.case}, n0 = {low.start}",
+            f"  highest: {high.case}, n0 = {high.start}",
+            f"  at the count: {len(counted)} cases with estimate > 1e-10, ratio "
+            + f"{min(row.ratio for row in counted):.6f} to "
+            + f"{max(row.ratio for row in counted):.6f}",
+            f"  largest error {worst.error / tol:.7f} tol: {worst.case}, n = {worst.n_steps}",
+            f"  count / n0: {sorted({row.n_steps // row.start for row in rows})}",
+            *by_subset,
+        ]
+    )
 
 
 #: The feature counts of ``RydbergFeatureMap.step_count`` for
