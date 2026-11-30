@@ -28,6 +28,7 @@ What the numbers are checked against:
 from __future__ import annotations
 
 import argparse
+import ast
 import errno
 import hashlib
 import importlib.util
@@ -856,6 +857,28 @@ class TestModels:
         assert bench.sample_configs is benchmark.sample_configs
         assert bench.fit_and_predict is benchmark.fit_and_predict
         assert bench.plain_data is experiment.plain_data
+
+    def test_every_library_name_the_script_imports_is_public(self) -> None:
+        """
+        Each ``from hqnn_forge… import name`` names a module whose ``__all__``
+        lists ``name`` (#780): no undocumented submodule, such as
+        ``hqnn_forge.preprocessing.pca_normalizer`` for ``EIGENVALUE_GAP_WARN``.
+        """
+        source = (ROOT / "examples" / "benchmark_rydberg_features.py").read_text()
+        imported = [
+            (node.module, alias.name)
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("hqnn_forge")
+            for alias in node.names
+        ]
+        assert ("hqnn_forge.preprocessing", "EIGENVALUE_GAP_WARN") in imported
+        private = [
+            f"from {module} import {name}"
+            for module, name in imported
+            if name not in getattr(importlib.import_module(str(module)), "__all__", ())
+        ]
+        assert not private, private
+        assert bench.EIGENVALUE_GAP_WARN == 1e-12
 
     def test_fit_and_score_is_fit_and_predict_on_the_blocks_of_the_split(
         self, monkeypatch: pytest.MonkeyPatch

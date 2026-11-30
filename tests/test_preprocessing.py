@@ -13,8 +13,9 @@ import numpy as np
 import pytest
 import torch
 
-from hqnn_forge.preprocessing import PCANormalizer
-from hqnn_forge.preprocessing.pca_normalizer import EIGENVALUE_GAP_WARN
+import hqnn_forge.preprocessing.pca_normalizer as pca_normalizer
+from hqnn_forge import preprocessing
+from hqnn_forge.preprocessing import EIGENVALUE_GAP_WARN, PCANormalizer
 
 N_SAMPLES = 100
 N_FEATURES = 12
@@ -729,6 +730,23 @@ class TestEigenvalueGaps:
             pca = PCANormalizer(n_components=4).fit(_data_with_spectrum(spectrum))
         assert bool(caught) is warns
         assert bool((pca.eigenvalue_gaps_ < EIGENVALUE_GAP_WARN).any()) is warns
+
+    def test_the_threshold_is_public_and_is_the_one_fit_uses(self) -> None:
+        """
+        ``EIGENVALUE_GAP_WARN`` is exported from ``hqnn_forge.preprocessing``
+        (#780) as the very object ``fit`` compares against, with its
+        documented value: a gap of a tenth of it warns, ten times it does not.
+        """
+        assert "EIGENVALUE_GAP_WARN" in preprocessing.__all__
+        assert preprocessing.EIGENVALUE_GAP_WARN is pca_normalizer.EIGENVALUE_GAP_WARN
+        assert EIGENVALUE_GAP_WARN == 1e-12
+        for gap, warns in ((1e-13, True), (1e-11, False)):
+            X = _data_with_spectrum([8.0, 6.0, 6.0 - 8.0 * gap, 4.0, 2.0, 1.0])
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                pca = PCANormalizer(n_components=4).fit(X)
+            assert bool(caught) is warns
+            np.testing.assert_allclose(pca.eigenvalue_gaps_[1], gap, rtol=1e-2, atol=0)
 
     def test_a_failed_refit_keeps_the_gaps(self) -> None:
         X = _data_with_spectrum(TestDegenerateEigenvalueWarning.WELL_SEPARATED)
