@@ -581,6 +581,15 @@ recomputation but does not return a false cache hit.  Calling ``fsync`` on every
 temporary file and the cache directory would add overhead to every write to guard
 against this rare failure, so the cache does not do so.
 
+An entry that reads but whose ``features`` cannot be the request's is a miss
+too: ``fetch`` warns, recomputes and replaces it when they are not a matrix,
+have another number of rows than the input matrix, or hold a NaN or an
+infinity.  The key makes such an entry unlikely (it has to be copied in,
+edited by hand or written by a buggy version), but one with extra rows would
+otherwise pass silently, the heads indexing it with the split's rows.  The
+number of columns is not checked: it is known only once the map has run
+(#640).
+
 What the key does not see: the platform string (as ``compare_environment``),
 the packages ``environment()`` does not record, such as a dependency of
 PennyLane or the BLAS behind NumPy, and a change of a recorded package that
@@ -2775,6 +2784,41 @@ def _stored_environment(stored: Mapping[str, Any]) -> dict[str, Any]:
     return environment
 
 
+class _InvalidFeatures(ValueError):
+    """An entry whose fields read, but whose ``features`` cannot be those of the request."""
+
+
+def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
+    """
+    The ``features`` of an entry, as float64, if they can be the features of ``rows`` inputs.
+
+    :func:`features_of` hands the heads the features row for row: row ``r``
+    is input row ``r``, and :func:`head_features` indexes them with the
+    split's row indices.  So the stored array must be a matrix of shape
+    ``(rows, d)`` with every value finite.  ``d`` is not checked: it is
+    known only once ``compute`` has run, and any ``d ≥ 0`` is accepted.
+
+    Raises
+    ------
+    _InvalidFeatures
+        If the array is not two-dimensional, has another number of rows
+        than ``rows``, or holds a NaN or an infinity; checked in that
+        order, and the message names the first that fails.
+    KeyError, ValueError, TypeError
+        If there is no ``features`` field or it cannot be read as float64
+        (the errors :data:`_ENTRY_ERRORS` holds).
+    """
+    features = np.asarray(stored["features"], dtype=np.float64)
+    if features.ndim != 2:
+        raise _InvalidFeatures(f"an array of shape {features.shape}, not a matrix")
+    if features.shape[0] != rows:
+        raise _InvalidFeatures(f"{features.shape[0]} rows for {rows} input rows")
+    non_finite = int(np.count_nonzero(~np.isfinite(features)))
+    if non_finite:
+        raise _InvalidFeatures(f"{non_finite} non-finite value{'' if non_finite == 1 else 's'}")
+    return features
+
+
 class FeatureCache:
     """
     Features on disk, one ``.npz`` file per input matrix, feature-map
@@ -2862,19 +2906,30 @@ class FeatureCache:
         """
         The stored features with the environment stored beside them, or
         ``compute(inputs)``, timed and stored with this cache's environment.
+
+        An entry that cannot be read (#621), or whose features are not a
+        finite matrix with ``inputs.shape[0]`` rows (:func:`_stored_features`,
+        #640), is a miss: it warns naming the file, and the features computed
+        instead replace it.
         """
         path = self.path(inputs, labels, config)
         if path is not None:
             try:
                 with np.load(path, allow_pickle=False) as stored:
                     return CachedFeatures(
-                        np.asarray(stored["features"], dtype=np.float64),
+                        _stored_features(stored, inputs.shape[0]),
                         float(stored["seconds"]),
                         True,
                         _stored_environment(stored),
                     )
             except FileNotFoundError:
                 pass
+            except _InvalidFeatures as error:
+                warnings.warn(
+                    f"feature cache entry {path} holds invalid features ({error}); recomputing",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             except _ENTRY_ERRORS as error:
                 warnings.warn(
                     f"feature cache entry {path} is unreadable ({error!r}); recomputing",
