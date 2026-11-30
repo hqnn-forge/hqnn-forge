@@ -2084,6 +2084,11 @@ class TestFeatureMapStepCount:
         print(map_sweep_summary(rows, tol))
         assert [row for row in rows if row.error > tol] == []
         figures = map_sweep_figures(rows, tol)
+        # Exact after rounding: the closest figures to a rounding edge are the largest
+        # error (0.9986536, 3.6e-12 above 0.99865) and the top ratio at the count
+        # (1.0024567, 7e-6 above 1.00245); under the declared floors (Python 3.11,
+        # torch 2.3, numpy 2.0) and the lock (3.14, torch 2.15) every per-case error
+        # and estimate agreed to 1.1e-15, every count was the same (#802).
         assert figures == {
             "cases": 419,
             "ramped": 316,
@@ -2445,8 +2450,10 @@ def map_sweep_summary(rows: list[MapSweepRow], tol: float) -> str:
     counted = [row for row in rows if row.estimate > 1e-10]
     worst = max(rows, key=lambda row: row.error)
     subsets = {
-        "square": [row for row in rows if row.case[5] is None and row.case[7] is None],
-        "ramped": [row for row in rows if row.case[5] is not None and row.case[7] is None],
+        "square, no jitter": [row for row in rows if row.case[5] is None and row.case[7] is None],
+        "ramped, no jitter": [
+            row for row in rows if row.case[5] is not None and row.case[7] is None
+        ],
         "jittered": [row for row in rows if row.case[7] is not None],
     }
     by_subset = []
