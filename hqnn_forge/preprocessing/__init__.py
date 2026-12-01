@@ -7,6 +7,7 @@ standardisation — implemented in pure NumPy (no scikit-learn runtime dependenc
 Exported symbols
 ----------------
 PCANormalizer     Fits/applies PCA + per-feature standardisation; returns torch.Tensor.
+EIGENVALUE_GAP_WARN  Relative eigenvalue gap (1e-12) below which PCANormalizer.fit warns.
 stratified_kfold  Fold indices that keep class prevalence.
 smote             SMOTE oversampling of a binary minority class.
 oversample_fold   SMOTE one fold's training rows only; validation rows untouched.
@@ -22,9 +23,10 @@ from hqnn_forge.preprocessing.cv import (
     smote,
     stratified_kfold,
 )
-from hqnn_forge.preprocessing.pca_normalizer import PCANormalizer
+from hqnn_forge.preprocessing.pca_normalizer import EIGENVALUE_GAP_WARN, PCANormalizer
 
 __all__: list[str] = [
+    "EIGENVALUE_GAP_WARN",
     "Fold",
     "PCANormalizer",
     "SmoteResult",

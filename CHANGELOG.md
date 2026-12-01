@@ -597,6 +597,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `n_splits` and per-fold `test_idx` (a `ValueError` naming the group and the first differing
   fold otherwise), and rows or groups of one file only are listed, not compared. Without the
   option the output is unchanged (#784, #796)
+- `hqnn_forge.preprocessing.EIGENVALUE_GAP_WARN` (`1e-12`), the relative eigenvalue gap below
+  which `PCANormalizer.fit` warns, is public and in the API reference, with its value, what it
+  bounds and how it was chosen. `examples/benchmark_rydberg_features.py` imports it from there
+  instead of from `hqnn_forge.preprocessing.pca_normalizer`; no value or number changes
+  (#780, #801)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a

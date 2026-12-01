@@ -842,8 +842,7 @@ from hqnn_forge.models import (
     LinearClassifier,
 )
 from hqnn_forge.noise import apply_readout_error, validate_readout_error
-from hqnn_forge.preprocessing import PCANormalizer, smote, stratified_kfold
-from hqnn_forge.preprocessing.pca_normalizer import EIGENVALUE_GAP_WARN
+from hqnn_forge.preprocessing import EIGENVALUE_GAP_WARN, PCANormalizer, smote, stratified_kfold
 from hqnn_forge.rydberg import (
     AQUILA_LIMITS,
     DEFAULT_C6,
@@ -1897,7 +1896,7 @@ def pca_degeneracy(normalizer: PCANormalizer) -> dict[str, Any]:
       eigenvalue.  Data with exactly ``N`` raw columns has no cutoff, and
       the list then ends at ``N − 2``.
     * ``min_relative_gap``: the smallest of them.
-    * ``gap_threshold``: :data:`~hqnn_forge.preprocessing.pca_normalizer.EIGENVALUE_GAP_WARN`
+    * ``gap_threshold``: :data:`~hqnn_forge.preprocessing.EIGENVALUE_GAP_WARN`
       (``1e-12``), the bound below which the warning is issued.
     * ``degenerate``: ``min_relative_gap < gap_threshold``.  The components
       of a degenerate pair are then any rotation within their eigenspace,
