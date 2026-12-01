@@ -559,6 +559,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `examples/benchmark_rydberg_features.py` refuses a run with a grid point whose register
   breaks a bound, naming it, and every global-drive line records `register_violations` next
   to `device_violations` (#783, #793)
+- `DeviceLimits.min_row_spacing` and `DeviceLimits.position_resolution` (in µm; both 0, no
+  bound, by default), `AQUILA_LIMITS` with Aquila's 4 µm between rows and 0.01 µm resolution,
+  and the row check in `AtomRegister.device_violations`: a row is the atoms whose `y` round to
+  one multiple of the resolution, and two rows closer than the bound in nominal `y` are
+  flagged. The Aquila preset of `examples/benchmark_rydberg_features.py` now refuses the ring
+  of 4 at `V/Ω = 30` and 100, whose rows are `a/√2` apart, rather than turning it onto rows.
+  Without the preset, a global-drive line whose register has two rows under 4 µm apart records
+  the row message in `register_violations`, which is part of its config, so its shot stream
+  under `--shots` differs from before: the ring of `N = 3` to 10 above `V/Ω = 1.65`, 13.16,
+  0.092, 44.4, 0.013, 0.33, 0.0029 and 4.34, and the grid above 105.3 (#794, #797)
 - Device options on `examples/benchmark_rydberg_features.py`: `--readout-error P01 P10` (arms
   A, B and D read through one detection model), `--position-jitter` with `--jitter-samples`
   (displacements from a fourth seed of the run, shared by A and B), `--encoding global-drive`
@@ -587,6 +597,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `n_splits` and per-fold `test_idx` (a `ValueError` naming the group and the first differing
   fold otherwise), and rows or groups of one file only are listed, not compared. Without the
   option the output is unchanged (#784, #796)
+- `hqnn_forge.preprocessing.EIGENVALUE_GAP_WARN` (`1e-12`), the relative eigenvalue gap below
+  which `PCANormalizer.fit` warns, is public and in the API reference, with its value, what it
+  bounds and how it was chosen. `examples/benchmark_rydberg_features.py` imports it from there
+  instead of from `hqnn_forge.preprocessing.pca_normalizer`; no value or number changes
+  (#780, #801)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
@@ -813,6 +828,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   UTF-16 code units per filename when `os.pathconf` is unavailable, so a long output
   filename is refused, or probed with a short prefix, instead of failing (#650, #657)
 - `examples/benchmark_rydberg_features.py` treats a feature cache entry it cannot read (empty, truncated, missing a field, or removed while being read) as a miss: it warns, recomputes the features and replaces the entry, instead of stopping the run (#621, #631)
+- `examples/benchmark_rydberg_features.py` treats a feature cache entry it can read but whose features are not a finite matrix with one row per input (a row too many or too few, a 1-D array, a NaN or an infinity) as a miss: it warns naming the file, recomputes the features and replaces the entry, instead of handing the heads rows of other samples or stopping later with an `IndexError`. `--prune-cache` does not read the features: it removes such an entry only when it is stale and leaves a current one to be replaced by the next request (#640, #798)
 - Circuit diagnostics (`circuit_summary`, `draw_circuit`, `count_inert_parameters`) no
   longer fail on PennyLane 0.46 development builds, where `qml.transforms.decompose` stopped
   accepting a tape (#623)
