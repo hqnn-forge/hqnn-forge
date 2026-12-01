@@ -613,6 +613,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leading batch axes. `step_count` bounds every time's features (or states), and
   `get_config()` records the times only when given. `None` and `(evolution_time,)` give the
   features, shots and step counts of before bit for bit (#804, #807)
+- `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
+  atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
+  section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
+  the two encodings, `evolve`, `readout` with `readout_times`, `shots`, the benchmark's linear
+  head), the differences (position and global-pulse encodings, 108 atoms on hardware against
+  `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
+  paper's claims reported as its own (#806)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
