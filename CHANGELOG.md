@@ -618,7 +618,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused before any data is loaded otherwise), so their features are one block of `N` per
   time. The times are recorded in `settings` and in each A and B line's `feature_map`, so in
   its cache key and shot stream; under `--device aquila` the program of every time is checked
-  against the device's limits. Both summarisers refuse a row that mixes readout times. Without
+  against the device's limits. Both summarisers refuse a row that mixes readout times. The
+  times never change the pulse: a later time needs a larger `Settings.omega_t`, and the command
+  line keeps `ΩT = π` (#810). Arms C and D keep their features and parameter counts. Without
   the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
 
 ### Changed

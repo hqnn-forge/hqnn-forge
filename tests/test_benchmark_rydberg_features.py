@@ -8178,6 +8178,46 @@ class TestReadoutTimes:
         # The blocks differ: the times are read, not one time repeated.
         assert np.abs(features[:, :4] - features[:, 16:]).max() > 0.1
 
+    @pytest.mark.parametrize("encoding", ["square", "global-drive"])
+    def test_the_times_never_change_the_pulse(self, encoding: str) -> None:
+        """
+        Times that end before the pulse leave ``omega_t``, ``T``, the encoding's ``t`` and a
+        line's ``evolution_time_us`` those of the run without them (#805's decision): ``π``,
+        ``π/Ω = 0.25`` µs, and ``0.25 + 0.0503 = 0.3003`` µs with the ramp.  A later time is
+        refused, and the refusal says how to read it.
+        """
+        base = _replace(QUICK) if encoding == "square" else _realistic()
+        times = (0.11, 0.2)
+        timed = _replace(base, readout_times=times)
+        assert timed.omega_t == math.pi
+        assert timed.evolution_time == 0.25
+        for arm in ("A", "B"):
+            rep = _rep(timed, arm)
+            assert rep.config["config"]["encoding"]["t"] == 0.25
+            fields = bench._grid_fields(rep, timed)
+            assert fields["omega_t"] == math.pi
+            assert fields["evolution_time_us"] == (0.25 if encoding == "square" else 0.3003)
+        with pytest.raises(ValueError, match=re.escape("a larger Settings.omega_t")):
+            _replace(base, readout_times=(0.2, 0.31))
+
+    def test_a_longer_pulse_reads_after_the_default_one(self) -> None:
+        """
+        ``Settings.omega_t = 5π`` reads #804's grid of five π pulses, at the reference Ω
+        ``0.25, 0.5, …, 1.25`` µs: at ``γ = 0`` arm B's block ``k`` is
+        ``sin²(Ω t_k s_i/2)/s_i²``, and the first, ``Ω t_1 = π``, is the page's ``f(s)``.
+        """
+        times = (0.25, 0.5, 0.75, 1.0, 1.25)
+        settings = _replace(
+            QUICK, gamma_over_omega=(0.0,), omega_t=5 * math.pi, readout_times=times
+        )
+        assert settings.evolution_time == 1.25
+        features = _rep(settings, "B").compute(REALISM_X)
+        s = np.sqrt(1.0 + 3.0 / (1.0 + np.exp(-REALISM_X)) ** 2)
+        expected = np.concatenate([np.sin(OMEGA * t * s / 2) ** 2 / s**2 for t in times], axis=1)
+        assert features.shape == (4, 20)
+        np.testing.assert_allclose(features, expected, rtol=0, atol=1e-13)
+        np.testing.assert_allclose(features[:, :4], _single_atom_feature(REALISM_X), atol=1e-14)
+
     @pytest.mark.parametrize("gamma", [0.0, 0.1])
     @pytest.mark.parametrize("encoding", ["square", "global-drive"])
     @pytest.mark.parametrize("arm", ["A", "B"])

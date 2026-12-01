@@ -557,11 +557,19 @@ the times side by side, time-major: column ``k · N + i`` is ``⟨n_i⟩`` at
 per sample of its own.
 
 * *No time after the end of the pulse.*  A later time is refused, by
-  :class:`Settings` before any dataset is loaded, as by the map: to read
-  later, the pulse is lengthened to the last time, a larger ``omega_t``
-  (each block is then the features of the same program, #804).  The command
-  line keeps ``ΩT = π``, so its times end at ``T = π/Ω``, 0.25 µs at the
-  reference Ω (0.3003 µs with the preset's ramp).
+  :class:`Settings` before any dataset is loaded, as by the map.  **The
+  times never change the pulse** (decided in #805): ``omega_t``, ``T`` and
+  a line's ``evolution_time_us`` are those of the run without them.  To
+  read later, the pulse is lengthened to the last time with a larger
+  ``Settings.omega_t``, and each block is then the features of the same
+  program (#804).  ``n_steps`` stays the count over the whole pulse, so at
+  the same count a longer pulse takes longer steps at every time: on the
+  chain of 4 at ``V/Ω = 1``, read at 0.125 and 0.25 µs with 200 steps, the
+  largest error is 4 times that of ``ΩT = π`` at ``2π`` and 16 times at
+  ``5π`` (1.6e-3 at ``γ = 10 Ω``), the second order of the solver.  The
+  command line keeps ``ΩT = π`` (an option for it is #810), so its times
+  end at ``T = π/Ω``, 0.25 µs at the reference Ω (0.3003 µs with the
+  preset's ramp).
 * *Records.*  The times are part of the map's ``get_config()``, so of every
   A and B line's ``feature_map``, of its cache key and, with shots, of its
   shot stream; ``settings`` records them on every line.  Without the option
@@ -575,7 +583,10 @@ per sample of its own.
   own atom's input alone.
 * *Arms C and D* read no Rydberg map: their features, width ``N``, do not
   change with the option, and their heads keep their parameter counts
-  (*Arms*).
+  (*Arms*).  No count is matched (decided in #805): A − B, the difference
+  the benchmark is for, compares heads of the same count at any ``n_t``,
+  and C's or D's lines would otherwise change with an option their
+  ``feature_map`` does not record.
 * *Device limits.*  Under ``--device`` every program is checked against the
   device's limits as the pulse is, and a run with a program that breaks one
   is refused before any dataset is loaded, naming its time; the programs
@@ -1178,7 +1189,8 @@ class Settings:
         :class:`~hqnn_forge.rydberg.RydbergFeatureMap`'s ``readout_times``
         (#804), stored as a tuple of floats.  The maps then read at each, and
         their features are ``n_t`` blocks of ``N``, time-major ("Readout
-        times" in the module docstring).
+        times" in the module docstring).  The times never change the
+        pulse: a later time needs a larger ``omega_t`` (#805).
     arms:
         A subset of :data:`ARMS`.
     hidden:
@@ -1453,8 +1465,9 @@ class Settings:
                 raise ValueError(
                     f"readout_times[{k}] must be at most the duration of the pulse, "
                     f"{duration!r} µs (T = omega_t / omega = {self.evolution_time!r}, plus "
-                    f"t_ramp with a ramp); got {t!r}.  A later time needs a longer pulse, a "
-                    f"larger omega_t."
+                    f"t_ramp with a ramp); got {t!r}.  The readout times never change the "
+                    f"pulse: a later time needs a longer one, a larger Settings.omega_t (the "
+                    f"command line keeps omega_t = π, #810)."
                 )
             if t < 2 * t_ramp:
                 raise ValueError(
