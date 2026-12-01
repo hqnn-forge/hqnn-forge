@@ -1957,14 +1957,16 @@ class RydbergFeatureMap:
 
         **Measured** against the exponential of the full Liouvillian per
         segment, chained, and averaged over the registers, on the features
-        ``⟨n_i⟩``, ``⟨n_i n_j⟩`` of two random inputs per case: 1 to 4 atoms
-        in a chain, ``V/Ω`` 0, 1, 10, 100, ``γ/Ω`` 0.1, 1, 10, 100, ``ΩT``
-        π and 4π, the square pulse, ramps of ``0.2 T`` with 1 and 4
-        segments per edge and a triangle (``t_ramp = T``) with 2, each
-        without jitter and, with interactions, with ``σ = 0.3`` µm and
-        ``K = 3``, the inputs drawn from one seeded generator (#774): the
-        419 cases whose ``n₀`` was at most 1000 (800 for 4 atoms), 316 of
-        them ramped and 146 jittered.  At ``2n₀`` the error was 0.977 to
+        ``⟨n_i⟩``, ``⟨n_i n_j⟩`` of two inputs per case: 1 to 4 atoms in a
+        chain, ``V/Ω`` 0, 1, 10, 100, ``γ/Ω`` 0.1, 1, 10, 100, ``ΩT`` π and
+        4π, the square pulse, ramps of ``0.2 T`` with 1 and 4 segments per
+        edge and a triangle (``t_ramp = T``) with 2, each without jitter and,
+        with interactions, with ``σ = 0.3`` µm and ``K = 3``.  The inputs are
+        standard normal, ``torch.randn(2, N)`` per case in the order of that
+        grid from one generator seeded 768 (#774), and the figures hold for
+        these inputs: other draws move them (see below).  Kept are the 419
+        cases whose ``n₀`` was at most 1000 (800 for 4 atoms), 316 of them
+        ramped and 146 jittered.  At ``2n₀`` the error was 0.977 to
         1.019 times a third of the difference (all 419 above ``1e-9``).  At
         the count returned for ``tol = 1e-6`` it was 0.9988 to 1.0025 times
         the estimate, and every count met ``tol`` (largest error
@@ -1976,14 +1978,20 @@ class RydbergFeatureMap:
         estimate at the count returned for ``tol = 1e-6``; every count met
         ``tol`` (largest error ``0.9956 tol``), and it was the features'
         count in 241 cases, twice it in 176 and four times it in 2.  The
-        opt-in tests ``test_the_count_meets_tol_over_the_sweep_of_768``
-        (``HQNN_FORGE_REPRODUCE=1``) rerun both.  Before #782, with ``n``
+        opt-in tests ``test_the_count_meets_tol_over_the_sweep_of_768`` in
+        ``tests/test_rydberg_lindblad.py`` (``HQNN_FORGE_REPRODUCE=1``) rerun
+        both, and the one for the features checks each of the features'
+        figures above to the digits given (#778).  Before #782, with ``n``
         steps on every segment, #768's 446 cases gave 0.987 to 1.018 at
-        ``2n₀`` and 0.9994 to 1.0077 at the count, and #774's 443 for the
-        state 0.989 to 1.019 and 0.998 to 1.001.  Bounding each register's
-        features instead of the mixture's would have doubled the count in
-        10 of #768's 163 jittered cases, without changing what the map
-        returns.
+        ``2n₀`` and 0.9994 to 1.0077 at the count, on inputs it did not
+        record.  Under that rule the seeded inputs above kept 443 cases: in
+        one of them, a single atom at ``n₀ = 10`` (``γ = Ω``, ``ΩT = π``, a
+        ramp of ``0.2 T`` with one segment per edge), the features gave
+        0.953 at ``2n₀``, below #768's low end, and for the state the 443
+        gave 0.989 to 1.019 and 0.998 to 1.001 (#774).  Bounding each
+        register's features instead of the mixture's would have doubled the
+        count in 10 of #768's 163 jittered cases, without changing what the
+        map returns.
 
         Parameters
         ----------

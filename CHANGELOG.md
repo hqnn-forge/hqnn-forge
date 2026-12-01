@@ -1026,6 +1026,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ValueError`), and a finite state whose features overflow now raises the same
   `RuntimeError`, where it had doubled without end. Not reachable from validated inputs
   (#787, #795)
+- The *Measured* paragraph of `RydbergFeatureMap.step_count` did not say which inputs its
+  feature figures hold for: they are standard normal, `torch.randn(2, N)` per case from one
+  generator seeded 768, and it now says so. It also says that #768's earlier 446 cases and
+  0.987 to 1.018 came from inputs that were not recorded; under the starting count before #782
+  the seeded inputs gave 0.953 for a single atom. The opt-in features sweep
+  (`HQNN_FORGE_REPRODUCE=1`) now checks each figure the paragraph quotes for the features to its
+  last digit, where it had allowed any ratio from 0.9 to 1.1 (#778, #802)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
