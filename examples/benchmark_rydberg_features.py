@@ -437,24 +437,31 @@ its own.
 **Register limits** (#783).  Next to it each such ``feature_map`` records
 ``register_violations``, the map's register checked with
 ``AtomRegister.device_violations(AQUILA_LIMITS)``: sites at least
-``min_spacing = 4`` µm apart, and within ``region = (75, 76)`` µm, the
-largest difference of the ``x`` and of the ``y`` coordinates of two atoms
+``min_spacing = 4`` µm apart, within ``region = (75, 76)`` µm, the
+largest difference of the ``x`` and of the ``y`` coordinates of two atoms,
+and in rows ``min_row_spacing = 4`` µm apart (#794), a row being the atoms
+whose ``y`` are equal at Aquila's ``position_resolution`` of 0.01 µm
 (*Hardware realism* in ``docs/rydberg-model.md``).  The check is of the
 **nominal positions**, the register of :func:`atom_register`, never of the
 displaced registers of ``--position-jitter``: the device's bounds are on the
 sites a program asks for, and the 0.2 µm spread about them is the device's
 own, not a setting of the run.  At ``V/Ω = 100`` the nearest neighbours are
 4.03 µm apart and keep the bound, although a realisation can bring a pair
-closer than 4 µm, as the device itself would.  On the default grid every
-geometry passes: ``a = R_b (V/Ω)^(−1/6) >= 4.03`` µm is the closest pair of
-each shape, and the widest register, the chain of 4, is ``3a <= 38.3`` µm
-long.  The bounds give way at ``V/Ω > (R_b/4)⁶ = 105.3`` at the reference
-Ω, and for a row of 6 below ``(R_b/15)⁶ = 0.0379``.  Aquila's third
-register bound, rows (sites of distinct ``y``) at least 4 µm apart, is not
-checked (#794): the chain is one row and the grid's rows are ``a`` apart, but
-the ring of 4, a square on a corner, has rows ``a/√2`` apart, under 4 µm from
-``V/Ω = (R_b/(4√2))⁶ = 13.2`` on, so at ``V/Ω = 30`` and 100 the preset keeps
-a ring the device would refuse.
+closer than 4 µm, as the device itself would.  On the default grid the
+chain and the grid pass: ``a = R_b (V/Ω)^(−1/6) >= 4.03`` µm is the closest
+pair of each shape, the widest register, the chain of 4, is ``3a <= 38.3``
+µm long, the chain is one row and the grid's rows are ``a`` apart.  The
+bounds give way at ``V/Ω > (R_b/4)⁶ = 105.3`` at the reference Ω, and for a
+row of 6 below ``(R_b/15)⁶ = 0.0379``.  The ring of 4, a square on a
+corner, has rows ``a/√2`` apart, under 4 µm from
+``V/Ω = (R_b/(4√2))⁶ = 13.2`` on, so the preset refuses it at ``V/Ω = 30``
+and 100; the ring of 6 has rows ``a√3/2`` apart and gives way above
+``(R_b √3/8)⁶ = 44.4``.  The preset refuses the ring as :func:`atom_register`
+builds it and does not turn it onto rows (#797).  Turned by 45° the square
+stands on a side, the 2 × 2 grid's square with its atoms in another order,
+which ``--geometry grid`` already runs.  A turn under the preset alone would
+give a ring line another ``register``, cache key and jitter realisation than
+the same grid point without ``--device``.
 
 **The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
 every value the model page documents for the device: the detection error
@@ -580,6 +587,18 @@ miss, warns, and recomputes the features, replacing the damaged entry.  This cos
 recomputation but does not return a false cache hit.  Calling ``fsync`` on every
 temporary file and the cache directory would add overhead to every write to guard
 against this rare failure, so the cache does not do so.
+
+An entry that reads but whose ``features`` cannot be the request's is a miss
+too: ``fetch`` warns, recomputes and replaces it when they are not a matrix,
+have another number of rows than the input matrix, or hold a NaN or an
+infinity.  The key makes such an entry unlikely (it has to be copied in,
+edited by hand or written by a buggy version), but one with extra rows would
+otherwise pass silently, the heads indexing it with the split's rows.  The
+number of columns is not checked: it is known only once the map has run
+(#640).  ``--prune-cache`` does not read the features: whether they fit
+depends on the rows of a request, which it does not have, and only
+``fetch`` hands them on.  It removes such an entry when it is stale, keeps
+it when it is current, and does not list it as unreadable.
 
 What the key does not see: the platform string (as ``compare_environment``),
 the packages ``environment()`` does not record, such as a dependency of
@@ -1075,7 +1094,8 @@ class Settings:
         keep the device's limits: a violation of any of them, named by
         :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`,
         is refused.  With arm A or B, so must the nominal register of every
-        geometry and ``V/Ω``: a violation of ``min_spacing`` or ``region``,
+        geometry and ``V/Ω``: a violation of ``min_spacing``, ``region`` or
+        ``min_row_spacing``,
         named by :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`
         with its grid point, is refused too.
     arms:
@@ -2727,7 +2747,8 @@ class PruneReport(NamedTuple):
     unreadable:
         Files in the cache directory that could not be read as a valid
         entry (leftover ``*.part`` files, legacy entries from before #543,
-        or corrupt files), left untouched.
+        or corrupt files), left untouched.  Not an entry whose ``features``
+        :meth:`FeatureCache.fetch` would reject: pruning does not read them.
     not_removed:
         Stale entries whose removal failed (a read-only mount, another
         owner), each with the error, left in place.
@@ -2772,6 +2793,41 @@ def _stored_environment(stored: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(environment, dict):
         raise TypeError("the stored environment is not a JSON object")
     return environment
+
+
+class _InvalidFeatures(ValueError):
+    """An entry whose fields read, but whose ``features`` cannot be those of the request."""
+
+
+def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
+    """
+    The ``features`` of an entry, as float64, if they can be the features of ``rows`` inputs.
+
+    :func:`features_of` hands the heads the features row for row: row ``r``
+    is input row ``r``, and :func:`head_features` indexes them with the
+    split's row indices.  So the stored array must be a matrix of shape
+    ``(rows, d)`` with every value finite.  ``d`` is not checked: it is
+    known only once ``compute`` has run, and any ``d ≥ 0`` is accepted.
+
+    Raises
+    ------
+    _InvalidFeatures
+        If the array is not two-dimensional, has another number of rows
+        than ``rows``, or holds a NaN or an infinity; checked in that
+        order, and the message names the first that fails.
+    KeyError, ValueError, TypeError
+        If there is no ``features`` field or it cannot be read as float64
+        (the errors :data:`_ENTRY_ERRORS` holds).
+    """
+    features = np.asarray(stored["features"], dtype=np.float64)
+    if features.ndim != 2:
+        raise _InvalidFeatures(f"an array of shape {features.shape}, not a matrix")
+    if features.shape[0] != rows:
+        raise _InvalidFeatures(f"{features.shape[0]} rows for {rows} input rows")
+    non_finite = int(np.count_nonzero(~np.isfinite(features)))
+    if non_finite:
+        raise _InvalidFeatures(f"{non_finite} non-finite value{'' if non_finite == 1 else 's'}")
+    return features
 
 
 class FeatureCache:
@@ -2861,19 +2917,30 @@ class FeatureCache:
         """
         The stored features with the environment stored beside them, or
         ``compute(inputs)``, timed and stored with this cache's environment.
+
+        An entry that cannot be read (#621), or whose features are not a
+        finite matrix with ``inputs.shape[0]`` rows (:func:`_stored_features`,
+        #640), is a miss: it warns naming the file, and the features computed
+        instead replace it.
         """
         path = self.path(inputs, labels, config)
         if path is not None:
             try:
                 with np.load(path, allow_pickle=False) as stored:
                     return CachedFeatures(
-                        np.asarray(stored["features"], dtype=np.float64),
+                        _stored_features(stored, inputs.shape[0]),
                         float(stored["seconds"]),
                         True,
                         _stored_environment(stored),
                     )
             except FileNotFoundError:
                 pass
+            except _InvalidFeatures as error:
+                warnings.warn(
+                    f"feature cache entry {path} holds invalid features ({error}); recomputing",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             except _ENTRY_ERRORS as error:
                 warnings.warn(
                     f"feature cache entry {path} is unreadable ({error!r}); recomputing",
@@ -2908,6 +2975,13 @@ class FeatureCache:
         files, entries from before #543, or corrupt files) are not removed
         and are listed in :attr:`PruneReport.unreadable`; stale entries that
         cannot be removed are listed in :attr:`PruneReport.not_removed`.
+
+        The stored ``features`` are not read.  Whether they fit depends on the
+        number of input rows of a request, which is not known here, and
+        :meth:`fetch`, the one reader that hands them on, checks them
+        (:func:`_stored_features`) and replaces an entry they do not fit
+        (#640).  So an entry with features that are not a finite matrix is
+        removed if it is stale and otherwise kept, not listed as unreadable.
 
         Returns
         -------
@@ -4529,7 +4603,7 @@ def _parser() -> argparse.ArgumentParser:
             f"(Omega/250, rounded up to 1e-4 µs) and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
             f"and --shots {AQUILA_SHOTS}, which may not be given with it; --levels and "
             "--jitter-samples are still required, and a pulse or a grid point's register "
-            "(spacing, region) outside the device's limits is refused"
+            "(spacing, region, rows) outside the device's limits is refused"
         ),
     )
     parser.add_argument(
