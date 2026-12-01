@@ -619,7 +619,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time. The times are recorded in `settings` and in each A and B line's `feature_map`, so in
   its cache key and shot stream; under `--device aquila` the program of every time is checked
   against the device's limits. Both summarisers refuse a row that mixes readout times. Without
-  the option a run writes the lines, features and cache keys of before, bit for bit (#805)
+  the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
