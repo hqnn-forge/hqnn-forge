@@ -613,6 +613,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leading batch axes. `step_count` bounds every time's features (or states), and
   `get_config()` records the times only when given. `None` and `(evolution_time,)` give the
   features, shots and step counts of before bit for bit (#804, #807)
+- `--readout-times` on `examples/benchmark_rydberg_features.py`: arms A and B read their maps
+  at each of the given times in µs (the form and bounds of `RydbergFeatureMap.readout_times`,
+  refused before any data is loaded otherwise), so their features are one block of `N` per
+  time. The times are recorded in `settings` and in each A and B line's `feature_map`, so in
+  its cache key and shot stream; under `--device aquila` the program of every time is checked
+  against the device's limits. Both summarisers refuse a row that mixes readout times. Without
+  the option a run writes the lines, features and cache keys of before, bit for bit (#805)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
