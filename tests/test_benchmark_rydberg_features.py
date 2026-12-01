@@ -2440,6 +2440,123 @@ class TestCache:
             _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs),
         )
 
+    @staticmethod
+    def _invalid_features(true: np.ndarray, damage: str) -> np.ndarray:
+        """``true`` (12 × 4) damaged so that it cannot be these 12 inputs' features."""
+        if damage == "one_row_too_many":
+            # in front, so that a hit would shift every row: row r would be sample r − 1's
+            return np.vstack([true[:1] + 1.0, true])
+        if damage == "one_row_too_few":
+            return true[1:]
+        if damage == "one_dimensional":
+            # 12 values, one per input row: only the dimension tells it from a matrix
+            return true[:, 0].copy()
+        bad = true.copy()
+        bad[3, 1] = {"nan": np.nan, "inf": np.inf, "minus_inf": -np.inf}[damage]
+        return bad
+
+    @pytest.mark.parametrize(
+        ("damage", "reason"),
+        [
+            ("one_row_too_many", "13 rows for 12 input rows"),
+            ("one_row_too_few", "11 rows for 12 input rows"),
+            ("one_dimensional", "an array of shape (12,), not a matrix"),
+            ("nan", "1 non-finite value"),
+            ("inf", "1 non-finite value"),
+            ("minus_inf", "1 non-finite value"),
+        ],
+        ids=["one_row_too_many", "one_row_too_few", "one_dimensional", "nan", "inf", "minus_inf"],
+    )
+    def test_a_readable_entry_with_invalid_features_is_recomputed(
+        self, tmp_path: Path, damage: str, reason: str
+    ) -> None:
+        """
+        An entry every field of which reads, but whose features are not a
+        finite matrix with one row per input, is a miss: it warns naming the
+        file, recomputes, and leaves a valid entry in its place (#640).
+        """
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        path = cache.path(self.inputs, self.labels, config)
+        assert path is not None
+        uncached = bench.FeatureCache(None).fetch(self.inputs, self.labels, config, compute)
+        assert calls == [12]
+        np.testing.assert_array_equal(
+            uncached.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+
+        # An entry as fetch writes one, every field present and readable,
+        # but with the features damaged.
+        bad = self._invalid_features(uncached.features, damage)
+        np.savez(
+            path,
+            features=bad,
+            seconds=np.float64(1.0),
+            environment=np.array(json.dumps(cache.environment, sort_keys=True)),
+            code_sha256=np.array(cache.code_sha256),
+        )
+        with np.load(path, allow_pickle=False) as stored:
+            np.testing.assert_array_equal(stored["features"], bad)
+            assert bench._stored_environment(stored) == cache.environment
+            assert float(stored["seconds"]) == 1.0
+
+        with pytest.warns(RuntimeWarning, match=re.escape(str(path))) as record:
+            recovered = cache.fetch(self.inputs, self.labels, config, compute)
+        assert len(record) == 1
+        message = str(record[0].message)
+        assert message.endswith(f"holds invalid features ({reason}); recomputing")
+
+        assert recovered.hit is False
+        assert calls == [12, 12]
+        np.testing.assert_array_equal(recovered.features, uncached.features)
+
+        # The entry left behind: one file, no leftover part, read by the
+        # shared reader as a finite 12 × 4 matrix equal to the uncached run.
+        assert list(tmp_path.iterdir()) == [path]
+        with np.load(path, allow_pickle=False) as stored:
+            features = bench._stored_features(stored, self.inputs.shape[0])
+            assert bench._stored_environment(stored) == cache.environment
+            assert str(stored["code_sha256"]) == cache.code_sha256
+        assert features.shape == (12, 4)
+        assert np.isfinite(features).all()
+        np.testing.assert_array_equal(features, uncached.features)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            again = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (again.hit, calls) == (True, [12, 12])
+        np.testing.assert_array_equal(again.features, uncached.features)
+
+    @pytest.mark.parametrize("columns", [3, 0])
+    def test_the_column_count_of_an_entry_is_not_checked(
+        self, tmp_path: Path, columns: int
+    ) -> None:
+        """
+        ``compute`` has not run when the entry is read, so the number of
+        features is not known: a finite matrix with one row per input is a
+        hit whatever its width (#640).
+        """
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        path = cache.path(self.inputs, self.labels, config)
+        assert path is not None
+        marked = np.full((12, columns), 7.0)
+        np.savez(
+            path,
+            features=marked,
+            seconds=np.float64(1.0),
+            environment=np.array(json.dumps(cache.environment, sort_keys=True)),
+            code_sha256=np.array(cache.code_sha256),
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            hit = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (hit.hit, calls, hit.seconds) == (True, [], 1.0)
+        assert hit.features.shape == (12, columns)
+        np.testing.assert_array_equal(hit.features, marked)
+
     def test_a_change_of_the_data_is_a_miss(self, tmp_path: Path) -> None:
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
@@ -3017,6 +3134,53 @@ class TestCache:
         hit = cache_current.fetch(self.inputs, self.labels, config2, compute)
         assert hit.hit is True
         np.testing.assert_array_equal(hit.features, entry_current.features)
+
+    @pytest.mark.parametrize("damage", ["one_row_too_many", "one_dimensional", "nan"])
+    def test_prune_does_not_read_the_features_and_leaves_them_to_fetch(
+        self, tmp_path: Path, damage: str
+    ) -> None:
+        """
+        Pruning decides staleness only (#640): a current entry whose features
+        fetch would reject is kept byte for byte and not listed as unreadable,
+        the same entry under another code digest is removed as stale, and the
+        next fetch replaces the kept one with the map's features.
+        """
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        expected = np.asarray(_map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs).numpy())
+        bad = self._invalid_features(expected, damage)
+        current = bench.FeatureCache(tmp_path)
+        stale = bench.FeatureCache(tmp_path, code_sha256="0" * 64)
+        current_path = current.path(self.inputs, self.labels, config)
+        stale_path = stale.path(self.inputs, self.labels, config)
+        assert current_path is not None and stale_path is not None
+        assert current_path != stale_path
+        for cache, path in ((current, current_path), (stale, stale_path)):
+            np.savez(
+                path,
+                features=bad,
+                seconds=np.float64(1.0),
+                environment=np.array(json.dumps(cache.environment, sort_keys=True)),
+                code_sha256=np.array(cache.code_sha256),
+            )
+        current_bytes = current_path.read_bytes()
+        stale_size = stale_path.stat().st_size
+
+        report = current.prune()
+        assert report == bench.PruneReport(
+            files=1, bytes=stale_size, unreadable=(), not_removed=()
+        )
+        assert list(tmp_path.iterdir()) == [current_path]
+        assert current_path.read_bytes() == current_bytes
+
+        with pytest.warns(RuntimeWarning, match="holds invalid features"):
+            recovered = current.fetch(self.inputs, self.labels, config, compute)
+        assert (recovered.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(recovered.features, expected)
+        with np.load(current_path, allow_pickle=False) as stored:
+            np.testing.assert_array_equal(
+                bench._stored_features(stored, self.inputs.shape[0]), expected
+            )
 
     def test_prune_removes_entries_under_another_environment(self, tmp_path: Path) -> None:
         """Pruning deletes entries whose key_environment differs (#575)."""
