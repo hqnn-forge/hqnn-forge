@@ -460,25 +460,34 @@ class TestSquarePulseWithDephasing:
 
     @pytest.mark.parametrize("target", ["features", "state"])
     @pytest.mark.parametrize(
-        "gamma_over_omega",
-        [pytest.param(2.0, id="early-time-sets-it"), pytest.param(0.05, id="last-time-sets-it")],
+        ("gamma_over_omega", "fractions"),
+        [
+            pytest.param(2.0, (0.3, 0.65, 1.0), id="early-time-sets-it"),
+            pytest.param(0.05, (0.3, 1.0), id="last-time-sets-it"),
+        ],
     )
     def test_the_time_that_needs_the_most_steps_sets_the_count(
-        self, gamma_over_omega: float, target: Literal["features", "state"]
+        self,
+        gamma_over_omega: float,
+        fractions: tuple[float, ...],
+        target: Literal["features", "state"],
     ) -> None:
         """
-        One atom, a pulse of ``6π/Ω`` read at 30 % of it and at its end.
+        One atom, a pulse of ``6π/Ω`` read at ``fractions`` of it.
 
-        At ``γ = 2Ω`` the dephasing damps the early pieces' splitting error by the
-        end, so the last time alone would be met at an eighth of the count the first
-        needs: a count taken from the last time only fails ``tol`` on the first block
-        (by 60 times).  At ``γ = Ω/20`` the error grows with the time instead, and a
-        count taken from the first time only is half the last one's and fails ``tol``
-        on the last block (by 3 times: one doubling short, which costs at most 4).
+        At ``γ = 2Ω``, read at 30 %, 65 % and the end, the dephasing damps the
+        early pieces' splitting error by the end, so the last time alone would be
+        met at an eighth of the count the first needs (a sixteenth for the state),
+        and the middle time alone at a quarter (an eighth): a count taken from
+        either fails ``tol`` on the first block (by 60 and by 15 times).  At
+        ``γ = Ω/20``, read at 30 % and the end, the error grows with the time
+        instead, and a count taken from the first time only is half the last one's
+        and fails ``tol`` on the last block (by 3 times: one doubling short, which
+        costs at most 4).
         """
         register, gamma = AtomRegister([[0.0, 0.0]]), gamma_over_omega * OMEGA
         encoding = PulseEncoding(1, omega=OMEGA, t=6 * T)
-        times = (0.3 * encoding.t, encoding.t)
+        times = tuple(f * encoding.t for f in fractions)
         x = inputs(3, 1, seed=5)
         probe = build(register, encoding, gamma=gamma, n_steps=1, readout_times=times)
         n = probe.step_count(x, tol=self.TOL, target=target)
