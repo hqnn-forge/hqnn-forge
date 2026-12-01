@@ -1275,23 +1275,23 @@ def _populations_to_features(
     Features (atoms and optionally pairs) from computational-basis populations.
 
     The caller is expected to have validated the inputs: a real floating or
-    integer tensor of shape ``(2^N,)`` or ``(batch, 2^N)`` for 1 to
-    ``MAX_ATOMS`` atoms.
+    integer tensor of shape ``(..., 2^N)`` for 1 to ``MAX_ATOMS`` atoms.
 
     Parameters
     ----------
     populations:
-        Tensor of shape ``(2^N,)`` or ``(batch, 2^N)``, with basis states ordered
-        by atom 0 as the most significant bit.
+        Tensor of shape ``(2^N,)``, ``(batch, 2^N)`` or with more leading batch
+        axes, ``(..., 2^N)``, with basis states ordered by atom 0 as the most
+        significant bit.
     pairs:
         Whether to append the ``N(N-1)/2`` pair correlations.
 
     Returns
     -------
     torch.Tensor
-        Features tensor of shape ``(N,)``, ``(batch, N)``, ``(N + N(N-1)/2,)``,
-        or ``(batch, N + N(N-1)/2)`` with the same dtype and on the same device
-        as ``populations``.
+        Features tensor of shape ``(..., N)``, or ``(..., N + N(N-1)/2)`` with
+        ``pairs``, the batch axes of ``populations`` before the last, with the
+        same dtype and on the same device as ``populations``.
     """
     n = populations.shape[-1].bit_length() - 1
     bits = _bits(n, populations.device).to(populations.dtype)

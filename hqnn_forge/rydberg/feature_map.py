@@ -2224,7 +2224,9 @@ class RydbergFeatureMap:
         the encoding's drive or a plateau piece at Ω no longer than ``T``,
         and so in a band ``p_k >= 0`` with ``n / 2^p_k`` steps: what follows
         holds for each time's chain, and the starting count is taken over
-        every segment of every chain.
+        every segment of every chain.  Two times ``τ`` apart make a piece of
+        ``τ``, so close times cost as a short segment does (*The starting
+        count* below): ``n₀`` is at least ``2^P > T/(2τ)``.
 
         **Why the two-run estimate carries over to the chain.**  Segment
         ``k`` (``Ω_k`` for ``τ_k`` µs, Liouvillian ``𝓛_k`` of register
