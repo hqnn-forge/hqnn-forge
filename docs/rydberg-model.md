@@ -613,9 +613,11 @@ and an italic name is a heading of its main text. The paper writes its Hamiltoni
   (*Image classification and qubit scaling performance*). hqnn-forge holds the density matrix
   of the whole register, `4^N` entries: `MAX_ATOMS = 10` (16 MiB per matrix). The default
   sizes of this page are 4 to 6 atoms, the benchmark's `n_atoms` defaults to 4, and the
-  Rydberg runs in `docs/results/` use 4. The paper's 9-atom chain and its smallest 2D array,
-  `3 × 3`, are within `MAX_ATOMS`; its 12-atom chains and its larger 2D arrays (up to `9 × 9`
-  in a square, and `9 × 12`) are not.
+  Rydberg runs in `docs/results/` use 4. On hardware, the paper's 9-atom chains and its
+  smallest 2D array, `3 × 3`, are within `MAX_ATOMS`; its 12-atom chains and its larger 2D
+  arrays (up to `9 × 9` in a square, and `9 × 12`) are not. Of the small 2D arrays it
+  simulates for the tomato-leaf task, "3×2, 4×2, 3×3, 4×3, 3×4, 5×3, and 4×4" (Suppl. IV,
+  Fig. 11(a)), the first three are within `MAX_ATOMS` and the other four are not.
 - **Its "universal" regime against this model's defaults.** The paper places its parameters
   where the mixing scale Ω, the interaction `V`, the encoding scale and the probing frequency
   `1/Δt` are comparable, `Ω̄ ∼ V̄ ∼ λ̄ ∼ (Δt̄)^−1 ∼ (Δτ̄)^−1` (Suppl. II.2, Eq. (8)), with "up to
