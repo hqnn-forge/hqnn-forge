@@ -611,7 +611,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   times; `states()` gains a time axis, `(n_samples, n_t, 2^N, 2^N)`, and `readout` accepts any
   leading batch axes. `step_count` bounds every time's features (or states), and
   `get_config()` records the times only when given. `None` and `(evolution_time,)` give the
-  features, shots and step counts of before bit for bit (#804, #PR)
+  features, shots and step counts of before bit for bit (#804, #807)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
