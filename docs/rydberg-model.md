@@ -491,7 +491,7 @@ meet.
 | Assumption | On a current device | Status |
 |---|---|---|
 | Hamiltonian, units, `C6` | Aquila's native Hamiltonian has this form, with the phase convention above and `C6` of `70S` | Supported |
-| Chain, spacings 4 to 15 µm | Sites at least 4 µm apart in a region 75 µm wide and 76 µm high (Wurtz et al. 2023), the largest difference of the `x` and of the `y` coordinates of two sites, as the Braket device schema defines its area: a row of 6 atoms fits up to `a = 15 µm`, so `0.04 ≤ V/Ω ≤ 105` at the reference Ω | Supported; `AQUILA_LIMITS` holds these as `min_spacing` and `region`, and `AtomRegister.device_violations()` checks a register's nominal positions against them, not the positions a shot-to-shot spread displaces. Aquila's minimum vertical spacing between rows, also 4 µm, is not checked (#794): the ring of 4 breaks it from `V/Ω = 13.2` on |
+| Chain, spacings 4 to 15 µm | Sites at least 4 µm apart in a region 75 µm wide and 76 µm high (Wurtz et al. 2023), the largest difference of the `x` and of the `y` coordinates of two sites, as the Braket device schema defines its area: a row of 6 atoms fits up to `a = 15 µm`, so `0.04 ≤ V/Ω ≤ 105` at the reference Ω. Sites stand in rows at least 4 µm apart: "the Y coordinate must be either equal or at least 4µm away from all other sites" (Wurtz et al. 2023, §1.2; `spacingVerticalMin` in the Braket device schema). Positions are specified to 0.01 µm, the `positionResolution` of `1E-8` m in Aquila's Braket device properties since April 2024 (`1E-7` m before), and the Braket SDK's `AtomArrangement.discretize` rounds every coordinate to a multiple of it. The chain is one row and the grid's rows are `a` apart; the ring of 4, a square on a corner, has rows `a/√2` apart, under 4 µm from `V/Ω = (R_b/(4√2))⁶ = 13.2` on, and the ring of 6 rows `a√3/2` apart, from `(R_b √3/8)⁶ = 44.4` on | Supported; `AQUILA_LIMITS` holds these as `min_spacing`, `region`, `min_row_spacing` and `position_resolution`, and `AtomRegister.device_violations()` checks a register's nominal positions against them, not the positions a shot-to-shot spread displaces. A row is the atoms whose `y` round to one multiple of the resolution, and the gap between rows is of the nominal `y`; a position between two multiples is not refused, since the rounding moves it by at most 0.005 µm. The benchmark's Aquila preset refuses the ring of 4 at `V/Ω = 30` and 100, as `AtomRegister.ring` places it, and does not turn it onto rows: turned by 45° it is the `2 × 2` grid's square with its atoms in another order, which the grid geometry already runs (#797) |
 | Fixed positions | Positions vary by 0.2 µm from shot to shot, which near `a = R_b` spreads `V` by about 20 % (`6 √2 · 0.2 µm / a`); the same expression gives about 42 % at `a = 4.03 µm`. Wurtz et al. advise placing atoms well inside or outside `R_b` | Idealisation by default; the spread of `V` grows as the spacing shrinks. `position_jitter=0.2` with `jitter_samples` and `jitter_seed` models it (see [Geometry](#geometry)) |
 | Pulse bounds | `Ω ≤ 15.8 rad/µs`, `−125 ≤ Δ ≤ 125 rad/µs`, at most 4 µs: the reference `Ω = 12.57`, `Δ_max = 21.8 rad/µs` and `T = 0.25 µs` are inside | Supported; `AQUILA_LIMITS` holds these and the slew bound, and `GlobalDrivePulseEncoding.device_violations()` checks a pulse against them |
 | Constant pulse | Ω may change by at most 250 rad/µs², so each edge of the pulse takes at least `Ω/250`: 0.0503 µs at the reference Ω, about a fifth of `T = 0.25 µs` (a 0.05 µs edge would be a slew of 251 rad/µs²) | Idealisation by default; `GlobalDrivePulseEncoding` with `t_ramp ≥ Ω/250` ramps the edges and keeps the pulse area (see [Pulse](#pulse)) |
@@ -521,7 +521,16 @@ square pulse (see [Encoding](#encoding) and [Pulse](#pulse)):
   and the device schema it refers to, `quera_ahs_paradigm_properties_v1.py` of
   <https://github.com/amazon-braket/amazon-braket-schemas-python>, whose `lattice.area` has a
   `width` and a `height`, the "largest allowed difference between x coordinates of any two
-  sites" and the same in y;
+  sites" and the same in y, and whose `lattice.geometry` has `spacingVerticalMin`, the
+  "minimum spacing between any two rows in the lattice", and `positionResolution`, the
+  "resolution with which site positions can be specified". Aquila's values of both,
+  `0.000004` and `1E-8` m, are those its device properties return, as printed by
+  `examples/analog_hamiltonian_simulation/01_Introduction_to_Aquila.ipynb` of
+  <https://github.com/amazon-braket/amazon-braket-examples> (`1E-7` m in that notebook until
+  February 2024, `1E-8` m from April 2024). `AtomArrangement.discretize`
+  (`src/braket/ahs/atom_arrangement.py` of
+  <https://github.com/amazon-braket/amazon-braket-sdk-python>) rounds "all site coordinates
+  to the closest multiple of the resolution";
   and Komar, Bylinskii, Becker & Lin (2024), "Local detuning now available on QuEra's Aquila
   device with Braket Direct", *AWS Quantum Technologies Blog*, 17 April 2024.
 - Bernien, Schwartz, Keesling, Levine, Omran, Pichler, Choi, Zibrov, Endres, Greiner, Vuletić

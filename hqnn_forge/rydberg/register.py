@@ -36,6 +36,7 @@ References
 
 from __future__ import annotations
 
+import itertools
 import math
 import numbers
 from typing import TYPE_CHECKING, Any
@@ -491,7 +492,7 @@ class AtomRegister:
         The register bounds of a device these positions break, as messages naming each; empty if none.
 
         Checked, in the field order of
-        :class:`~hqnn_forge.rydberg.DeviceLimits`, its two register fields
+        :class:`~hqnn_forge.rydberg.DeviceLimits`, its register fields
         (the pulse fields are the encoding's,
         :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`),
         in µm, the unit of :attr:`positions` and of the limits:
@@ -520,6 +521,39 @@ class AtomRegister:
           for each.  Both are differences, so a shift of the register
           changes nothing; a rotation does, and the register is checked as
           given, in its own axes.
+        * ``min_row_spacing``, with ``position_resolution = δ``: the gap
+          between rows.  A row is the atoms whose ``y`` the device takes as
+          one value: with ``δ > 0`` atom ``i`` is in row::
+
+              k_i = round(y_i / δ)        (nearest integer, ties to even)
+
+          the multiple of ``δ`` the Braket SDK's
+          ``AtomArrangement.discretize`` rounds ``y_i`` to (``round`` of a
+          ``Decimal``, also ties to even; here of ``y_i / δ`` in
+          ``float64``, which can differ from it only where ``y_i / δ`` is
+          within rounding of a half-integer),
+          and with ``δ = 0`` ``k_i = y_i`` exactly.  Rounding is
+          non-decreasing, so sorting the distinct keys
+          ``k_(1) < … < k_(m)`` sorts the rows by ``y``: every ``y`` of row
+          ``r + 1`` is at least every ``y`` of row ``r``.  The gap between
+          rows ``r`` and ``s > r`` is the smallest ``|y_i − y_j|`` of an atom
+          of each, ``min_(row s) y − max_(row r) y``, and is smallest for
+          ``s = r + 1``, so::
+
+              g = min_r ( min_{k_j = k_(r+1)} y_j − max_{k_i = k_(r)} y_i )
+
+          broken when ``g < min_row_spacing``.  The gap is of the nominal
+          ``y``, as the other bounds are of the nominal positions; ``δ`` only
+          says which atoms share a row.  So ``y`` within float rounding of
+          each other, such as ``0`` and ``R sin π ≈ 1e-16 R`` in
+          :meth:`ring`, are one row on a device with ``δ = 0.01`` µm, while
+          ``δ = 0`` takes them as two rows ``1e-16 R`` apart.  The message
+          names the pair that makes ``g``, as atoms ``i < j``: the atom of
+          largest ``y`` in the lower row and of smallest ``y`` in the upper
+          (the lowest index among equal ``y``), in the lowest pair of rows
+          among equal gaps.  One row has no gap and never breaks it.  Unlike
+          the region, a shift can change the rows, by a ``y`` crossing a
+          half-multiple of ``δ``.
 
         A value equal to its limit passes, as in the encoding's check.  Each
         message starts with the field name and a colon.
@@ -547,6 +581,8 @@ class AtomRegister:
         []
         >>> AtomRegister.chain(6, spacing=16.0).device_violations(AQUILA_LIMITS)
         ['region: max x − min x = 80 µm exceeds the width 75 µm']
+        >>> AtomRegister([[0.0, 0.0], [5.0, 3.5]]).device_violations(AQUILA_LIMITS)
+        ['min_row_spacing: min |y_i − y_j| of two rows = 3.5 µm (atoms 0 and 1) is below 4 µm']
         """
         positions = self._positions
         violations = []
@@ -575,7 +611,38 @@ class AtomRegister:
                     f"region: max {axis} − min {axis} = {float(value):.6g} µm exceeds the "
                     f"{side} {limit:.6g} µm"
                 )
+        row_gap = self._row_gap(limits.position_resolution)
+        if row_gap is not None and row_gap[0] < limits.min_row_spacing:
+            gap, i, j = row_gap
+            violations.append(
+                f"min_row_spacing: min |y_i − y_j| of two rows = {gap:.6g} µm "
+                f"(atoms {i} and {j}) is below {limits.min_row_spacing:.6g} µm"
+            )
         return violations
+
+    def _row_gap(self, resolution: float) -> tuple[float, int, int] | None:
+        """
+        ``(g, i, j)``, the gap between rows and its pair ``i < j``, of :meth:`device_violations`.
+
+        ``None`` for a single row.  Rows are the keys ``round(y / δ)``
+        (Python's ``round``, ties to even, to an ``int``) for ``δ > 0``, and
+        ``y`` itself for ``δ = 0``.
+        """
+        ys = self._positions[:, 1].tolist()
+        keys: list[float] = [round(y / resolution) for y in ys] if resolution > 0 else ys
+        rows: dict[float, list[int]] = {}
+        for atom, key in enumerate(keys):
+            rows.setdefault(key, []).append(atom)
+        ordered = [rows[key] for key in sorted(rows)]
+        best: tuple[float, int, int] | None = None
+        for lower, upper in itertools.pairwise(ordered):
+            # min() returns the first of equal values, and the atoms of a row are in order.
+            top = min(lower, key=lambda atom: -ys[atom])
+            bottom = min(upper, key=lambda atom: ys[atom])
+            gap = ys[bottom] - ys[top]
+            if best is None or gap < best[0]:
+                best = (gap, min(top, bottom), max(top, bottom))
+        return best
 
     def __repr__(self) -> str:
         return f"AtomRegister(positions={self._positions.tolist()})"

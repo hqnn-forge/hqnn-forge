@@ -594,7 +594,7 @@ class DeviceLimits:
     Bounds a device puts on a pulse and on a register.
 
     The first four fields bound the pulse and are checked by
-    :meth:`GlobalDrivePulseEncoding.device_violations`; the last two bound
+    :meth:`GlobalDrivePulseEncoding.device_violations`; the last four bound
     the positions and are checked by the register's
     :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`.  A device is
     one set of limits, the bounds its datasheet lists for a program, so that
@@ -632,6 +632,27 @@ class DeviceLimits:
         bound.  The two register fields have defaults so that a
         ``DeviceLimits`` of the four pulse fields, as written before they
         existed, still builds and bounds no register.
+    min_row_spacing : float
+        Smallest difference in ``y`` between two rows, in µm, where a row is
+        the atoms whose ``y`` coordinates are equal at
+        ``position_resolution``.  This is Aquila's "minimum vertical spacing
+        between rows" (Wurtz et al. 2023, §1.5; the Braket schema's
+        ``lattice.geometry.spacingVerticalMin``, "minimum spacing between any
+        two rows in the lattice"), which the same document states as "the Y
+        coordinate must be either equal or at least 4µm away from all other
+        sites" (§1.2).  Default ``0``: no bound.
+    position_resolution : float
+        ``δ``, in µm, the step to which the device takes a coordinate (the
+        Braket schema's ``lattice.geometry.positionResolution``, "resolution
+        with which site positions can be specified"); the Braket SDK's
+        ``AtomArrangement.discretize`` rounds every coordinate to the nearest
+        multiple of it before a program is submitted.  It enters only the
+        row check, where it says which ``y`` are equal; a position between
+        two multiples is not a violation, since the rounding moves it by at
+        most ``δ/2``, and the other bounds are compared on the nominal
+        positions.  Default ``0``: ``y`` coordinates are equal only when
+        they are equal in ``float64``.  The two row fields come last and
+        have defaults for the same reason as ``min_spacing`` and ``region``.
     """
 
     omega_max: float
@@ -640,6 +661,8 @@ class DeviceLimits:
     omega_slew_max: float
     min_spacing: float = 0.0
     region: tuple[float, float] = (math.inf, math.inf)
+    min_row_spacing: float = 0.0
+    position_resolution: float = 0.0
 
 
 #: The bounds of QuEra's Aquila listed under *Hardware realism* in
@@ -649,9 +672,11 @@ class DeviceLimits:
 #: last ``Ω/250`` µs: 0.0503 µs at the reference ``Ω = 4π`` rad/µs, about a fifth
 #: of ``T = 0.25`` µs (a 0.05 µs edge would be a slew of 251 rad/µs²).
 #: The register's sites are at least 4 µm apart, in a site pattern at most 75 µm
-#: wide (``x``) and 76 µm high (``y``), the datasheet of Wurtz et al. (2023).
-#: Its third register bound, rows (sites of distinct ``y``) at least 4 µm apart,
-#: and the resolution of the positions are not part of it (#794).
+#: wide (``x``) and 76 µm high (``y``), with rows (atoms of equal ``y``) at least
+#: 4 µm apart, the datasheet of Wurtz et al. (2023, §1.5).  Positions are
+#: specified to 0.01 µm, the ``positionResolution`` of ``1E-8`` m that Aquila's
+#: Braket device properties give since April 2024 (``1E-7`` m before), as
+#: printed by the Braket examples' ``01_Introduction_to_Aquila.ipynb`` (#794).
 #: The resolution and the magnitude limits of the local detuning pattern were
 #: not verified for the model page and are not part of it.
 AQUILA_LIMITS: DeviceLimits = DeviceLimits(
@@ -661,6 +686,8 @@ AQUILA_LIMITS: DeviceLimits = DeviceLimits(
     omega_slew_max=250.0,
     min_spacing=4.0,
     region=(75.0, 76.0),
+    min_row_spacing=4.0,
+    position_resolution=0.01,
 )
 
 
@@ -990,8 +1017,9 @@ class GlobalDrivePulseEncoding:
         The device limits this pulse breaks, as messages naming each limit; empty if none.
 
         Checked, in the field order of :class:`DeviceLimits`, its four pulse
-        fields (an encoding has no positions; ``min_spacing`` and ``region``
-        are the register's, checked by its
+        fields (an encoding has no positions; ``min_spacing``, ``region``,
+        ``min_row_spacing`` and ``position_resolution`` are the register's,
+        checked by its
         :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`):
 
         * ``omega_max``: the peak Ω;
