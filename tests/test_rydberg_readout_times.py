@@ -321,6 +321,67 @@ class TestOneAtomSquarePulse:
         assert features[0].tolist() == pytest.approx([0.5, 1.0], abs=1e-13)
 
 
+class TestReadingAfterTheDefaultPulse:
+    """
+    No time after ``evolution_time``; a later one is read from a longer pulse (decided on #807).
+
+    Program ``k`` does not depend on the encoding's ``T``, so lengthening the
+    pulse to the last time reads the same programs as a shorter pulse would.
+    """
+
+    def test_five_pi_pulses_from_a_pulse_of_five(self) -> None:
+        """One atom, ``γ = 0``, ``Ω = 2π``: ``ΩΔt = π`` per step, five steps of 0.5 µs."""
+        omega = 2 * math.pi
+        times = (0.5, 1.0, 1.5, 2.0, 2.5)
+        long_map = build(
+            AtomRegister([[0.0, 0.0]]),
+            PulseEncoding(1, omega=omega, t=times[-1]),
+            readout_times=times,
+        )
+        x = torch.linspace(-3.0, 3.0, 13, dtype=F64)[:, None]
+        features = long_map.transform(x)
+        for b, value in enumerate(x[:, 0].tolist()):
+            delta = math.sqrt(3.0) * omega * sigmoid(value)
+            expected = [rabi(omega, delta, t_k) for t_k in times]
+            assert features[b].tolist() == pytest.approx(expected, abs=1e-13)
+        # The first block is the π pulse of the default encoding, the same evolve call.
+        default = build(AtomRegister([[0.0, 0.0]]), PulseEncoding(1, omega=omega))
+        assert default.evolution_time == times[0]
+        assert torch.equal(features[:, :1], default.transform(x))
+
+    @pytest.mark.parametrize("ramped", [False, True])
+    def test_a_longer_pulse_reads_the_same_programs(self, ramped: bool) -> None:
+        """
+        Interactions on: the times both maps read give the same programs and features.
+
+        Both maps cut their drive at 0.15 and 0.2 µs into the same pieces, so
+        their first two blocks come from the same :func:`evolve` calls.
+        """
+
+        def encoding(t: float) -> PulseEncoding | GlobalDrivePulseEncoding:
+            return ramp(3, t=t) if ramped else PulseEncoding(3, omega=OMEGA, t=t)
+
+        short, longer = encoding(T), encoding(3 * T)
+        times, later = (0.15, 0.2), (0.15, 0.2, 0.7)
+        x = inputs(4, 3)
+        short_map = build(chain(3), short, readout_times=times)
+        long_map = build(chain(3), longer, readout_times=later)
+        assert short_map.evolution_time < 0.7 < long_map.evolution_time
+        assert [p.get_config() for p in long_map.programs()[:2]] == [
+            p.get_config() for p in short_map.programs()
+        ]
+        assert torch.equal(long_map.transform(x)[:, :6], short_map.transform(x))
+        # Against the exact evolution of each program, so the agreement is not a shared error.
+        for b, row in enumerate(short.detunings(x).numpy()):
+            for k, program in enumerate(long_map.programs()):
+                segments = drive(program) if ramped else square_program(program.t)
+                expected = features_by_hand(exact_state(chain(3), segments, row, 0.0), 3)[:3]
+                block = long_map.transform(x[b : b + 1])[0, 3 * k : 3 * k + 3]
+                assert block.tolist() == pytest.approx(expected, abs=1e-12)
+        with pytest.raises(ValueError, match="To read later, lengthen the encoding's pulse"):
+            build(chain(3), short, readout_times=later)
+
+
 def dephased_reference(
     register: AtomRegister,
     encoding: PulseEncoding,

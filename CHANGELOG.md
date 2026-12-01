@@ -603,7 +603,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of from `hqnn_forge.preprocessing.pca_normalizer`; no value or number changes
   (#780, #801)
 - `readout_times` on `RydbergFeatureMap`: strictly increasing times in µs, up to the
-  `evolution_time`, at which the features are read, time-major, `n_t` times as many. Each time
+  `evolution_time` (a later time is read by lengthening the pulse to it), at which the
+  features are read, time-major, `n_t` times as many. Each time
   is one program of its own, as a device measures destructively: the square pulse of that
   length, whose state is the long pulse's at that time, or the ramped drive with both edges
   kept and the plateau shortened (`t_k >= 2 t_ramp`), listed by `RydbergFeatureMap.programs()`

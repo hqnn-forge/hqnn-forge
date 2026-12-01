@@ -320,8 +320,13 @@ hold, and the distance to the next-nearest pair:
   final state is the state of the long pulse at `t_k`: one evolution read at several times
   gives the same features. Under ramps it is not; the program of `t_k` keeps both edges and
   shortens the plateau (see [Pulse](#pulse)). The detection error and the position jitter act
-  at every time as above, the jitter with the same `K` registers. Derived in
-  `hqnn_forge.rydberg.feature_map`.
+  at every time as above, the jitter with the same `K` registers. **No time lies after the end
+  of the pulse:** the pulse's `T` sets the longest solver step, `T/n_steps`, and the pulse that
+  the device check covers. This limits no feature, since the program of `t_k` does not depend
+  on `T`: to read later, the pulse is lengthened to the last time, so five π pulses are
+  `T = 5π/Ω` with `readout_times = (π/Ω, …, 5π/Ω)`. The injectivity of `f` ([Pulse](#pulse)) and the
+  neglect of decay ([Noise](#noise)) are stated for `ΩT = π`, not for such a pulse. Derived
+  in `hqnn_forge.rydberg.feature_map`.
 
 ## Noise
 

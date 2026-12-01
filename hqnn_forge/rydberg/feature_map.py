@@ -346,6 +346,25 @@ programs (:meth:`RydbergFeatureMap.programs`):
 * The program of ``t_k = evolution_time`` is the encoding itself, with its
   own ``T`` (``evolution_time − t_ramp`` rounds and need not give it back).
 
+**No time after the end of the pulse.**  ``t_m <= evolution_time`` is
+required, because the encoding's ``T`` is the unit of two guarantees.  The
+solver steps (*Solver steps per segment*): a segment of ``τ <= T`` takes
+``ceil(n / 2^p)`` steps with ``p >= 0``, none longer than ``T / n``, while a
+longer one would take ``n`` steps longer than that.  And the device check:
+every program lies within the encoding's pulse, which its own
+``device_violations`` checks.  The bound limits no feature.  Program ``k`` is
+built from ``t_k`` and the encoding's settings other than ``T``, none of
+which depends on ``T`` (``Δ_max`` and ``Δ_local`` default to ``√3 Ω``), so
+to read later the pulse is lengthened to the last time,
+``PulseEncoding(..., t=t_m)`` or ``GlobalDrivePulseEncoding(..., t=t_m −
+t_ramp)``: every block is the features of the same program as with a shorter
+pulse, to rounding without dephasing and to the solver's error with it (the
+steps are measured against the longer ``T``).  Five π pulses at Ω, for
+example, are ``PulseEncoding(N, omega=Ω, t=5π/Ω)`` with
+``readout_times=(π/Ω, 2π/Ω, …, 5π/Ω)``.  The injectivity of *Pulse* in
+``docs/rydberg-model.md`` and the neglect of decay (``T ≪ τ_r``) are stated
+for ``ΩT = π``; a longer pulse is a choice of ``T`` like any other.
+
 **Snapshots and programs.**  Under a square pulse the generator ``𝓛`` of the
 master equation is constant, so for ``ρ₀ = |g…g⟩⟨g…g|``::
 
@@ -569,7 +588,8 @@ def _readout_times(value: Any, evolution_time: float, t_ramp: float) -> tuple[fl
         if t > evolution_time:
             raise ValueError(
                 f"readout_times[{k}] must be at most the evolution time {evolution_time!r} µs, "
-                f"the end of the encoding's pulse; got {t!r}."
+                f"the end of the encoding's pulse; got {t!r}.  To read later, lengthen the "
+                f"encoding's pulse to the last time."
             )
         if t < 2 * t_ramp:
             raise ValueError(
@@ -1340,6 +1360,8 @@ class RydbergFeatureMap:
         the features are the blocks of the times side by side, time-major
         (see *Readout times* in the module docstring).
         ``(evolution_time,)`` gives the features of ``None`` bit for bit.
+        To read after the end of the pulse, lengthen the encoding's ``t`` to
+        the last time; the programs of the earlier times stay the same.
 
     Attributes
     ----------
