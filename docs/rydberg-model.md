@@ -570,11 +570,11 @@ and an italic name is a heading of its main text. The paper writes its Hamiltoni
 | Dimension reduction | PCA fitted on the training data; the components are "shifted and scaled such that they fit [0,1] interval" (Suppl. I.1.1) | `PCANormalizer`, fitted on the training rows: standardised components, squashed into `(−π, π)` by `π · tanh` (`scale_to_pi`, the default) |
 | Encoding | Local detuning, `α_i Δ_l(t) = Δ_l^max x_i` with a site pattern `α_j ∈ [0, 1]`, beside a global detuning `Δ_g` (Eq. (2), *Co-designed Algorithm*) | `PulseEncoding`, `Δ_i = Δ_max σ(x_i)`, or `GlobalDrivePulseEncoding`, `Δ_i = Δ_local h_i` with a pattern `0 ≤ h_i ≤ 1`, the paper's `α_i` ([Encoding](#encoding)) |
 | Fixed dynamics | From the all-ground state under the Hamiltonian of Eqs. (1)–(2); Ω "ramped up from zero in 0.05 µs" and "ramped down to zero in 0.05 µs" in each instance (Suppl. I.1.2) | `evolve`, the Lindblad equation of [Noise](#noise) with dephasing `γ ≥ 0`, called by `RydbergFeatureMap` with the square pulse or the ramped drive; nothing in it is trained |
-| Readout | `⟨Z_j⟩` and `⟨Z_j Z_k⟩`, `Z_j = 2 n_j − I_j`; the dynamics "is probed in several successive timesteps" (*Co-designed Algorithm*), "5 successive timesteps, each lasting Δt = 0.5 µs" (Suppl. I.1.2). Every pair `i < j` in the chain experiments, nearest-neighbour pairs only in 2D (Suppl. I.2.1) | `readout` with `pairs=True`, and `RydbergFeatureMap(..., correlations=True)`: `⟨n_i⟩` and every `⟨n_i n_j⟩`, `i < j`. `readout_times` reads them at several times, one program per time, time-major ([Readout](#readout)) |
+| Readout | `⟨Z_j⟩` and `⟨Z_j Z_k⟩`, `Z_j = 2 n_j − I_j`; the dynamics "is probed in several successive timesteps" (*Co-designed Algorithm*), for MNIST and the local-detuning Santa Fe run at "5 successive timesteps, each lasting Δt = 0.5 µs" (Suppl. I.1.2), for the tomato-leaf arrays at 5 steps of Δt = 0.3 µs, and for global pulse encoding at 10 steps of Δt = 0.35 µs (same section). Every pair `i < j` in the chain experiments, nearest-neighbour pairs only in 2D (Suppl. I.2.1) | `readout` with `pairs=True`, and `RydbergFeatureMap(..., correlations=True)`: `⟨n_i⟩` and every `⟨n_i n_j⟩`, `i < j`. `readout_times` reads them at several times, one program per time, time-major ([Readout](#readout)) |
 | Shots | "each instance repeated in `N_s` measurement shots" (*Co-designed Algorithm*); "we opt for `N_s ∼ 100` shots per data point" (*Image classification and qubit scaling performance*) | `RydbergFeatureMap.transform(X, shots=S)`: `S` bitstrings per sample and readout time, independent between the times; exact expectation values without `shots` |
 | Trained model | "linear support vector machine (SVM), with the C-SVC algorithm" for classification, linear support vector regression for the time series (Suppl. I.2.2) | The benchmark's linear head (`examples/benchmark_rydberg_features.py`): `LinearClassifier`, `d + 1` parameters on `d` features, trained with BCE by default, a logistic regression |
 
-- **The paper's grid on the map.** At Ω = 2π rad/µs a step of Δt = 0.5 µs is `ΩΔt = π`, so
+- **The paper's MNIST grid on the map.** At Ω = 2π rad/µs a step of Δt = 0.5 µs is `ΩΔt = π`, so
   the five steps are five π pulses. Reading step `k` at `t_k = k Δt` (this page's reading; the
   paper gives the length of a step, not the times), the square pulse reads them as
   `PulseEncoding(N, omega=2π, t=2.5)` with `readout_times=(0.5, 1.0, 1.5, 2.0, 2.5)`, that is
@@ -613,8 +613,9 @@ and an italic name is a heading of its main text. The paper writes its Hamiltoni
   (*Image classification and qubit scaling performance*). hqnn-forge holds the density matrix
   of the whole register, `4^N` entries: `MAX_ATOMS = 10` (16 MiB per matrix). The default
   sizes of this page are 4 to 6 atoms, the benchmark's `n_atoms` defaults to 4, and the
-  Rydberg runs in `docs/results/` use 4. The paper's 9-atom chain is within `MAX_ATOMS`; its
-  12-atom chains and 2D arrays are not.
+  Rydberg runs in `docs/results/` use 4. The paper's 9-atom chain and its smallest 2D array,
+  `3 × 3`, are within `MAX_ATOMS`; its 12-atom chains and its larger 2D arrays (up to `9 × 9`
+  in a square, and `9 × 12`) are not.
 - **Its "universal" regime against this model's defaults.** The paper places its parameters
   where the mixing scale Ω, the interaction `V`, the encoding scale and the probing frequency
   `1/Δt` are comparable, `Ω̄ ∼ V̄ ∼ λ̄ ∼ (Δt̄)^−1 ∼ (Δτ̄)^−1` (Suppl. II.2, Eq. (8)), with "up to
