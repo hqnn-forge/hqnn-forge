@@ -12,9 +12,11 @@ quoted in ``docs/rydberg-model.md``.
 from __future__ import annotations
 
 import dataclasses
+import decimal
 import inspect
 import itertools
 import math
+import re
 
 import numpy as np
 import pennylane as qml
@@ -446,6 +448,9 @@ class TestDeviceViolations:
 
     def test_aquila_is_these_bounds(self) -> None:
         assert (AQUILA_LIMITS.min_spacing, AQUILA_LIMITS.region) == (4.0, (75.0, 76.0))
+        # #794: rows 4 µm apart (Wurtz et al. 2023, §1.5; spacingVerticalMin = 4e-6 m) and
+        # positions specified to 1e-8 m (positionResolution of Aquila's device properties).
+        assert (AQUILA_LIMITS.min_row_spacing, AQUILA_LIMITS.position_resolution) == (4.0, 0.01)
 
     def test_a_pair_closer_than_the_spacing_is_named_with_its_distance(self) -> None:
         """Atoms 0 and 1 are 3.99 µm apart; 1 and 2 are 6.01 µm, 0 and 2 are 10 µm."""
@@ -585,7 +590,10 @@ class TestDeviceViolations:
     def test_the_benchmark_grid_fits_aquila(self, geometry: str, ratio: float) -> None:
         """
         Four atoms at ``a = R_b · (V/Ω)^(−1/6)``, 12.76 to 4.03 µm (*Geometry* of the model
-        page): every pair at least ``a`` apart, and at most ``3a = 38.3`` µm across.
+        page): every pair at least ``a`` apart, and at most ``3a = 38.3`` µm across.  The
+        chain is one row and the grid's two rows are ``a`` apart; the ring of 4, whose rows
+        are ``a/√2`` apart, keeps the row bound only up to ``V/Ω = 13.2``
+        (:class:`TestRowSpacing`), so at 30 and 100 it breaks that bound alone.
         """
         a = AtomRegister.blockade_radius(DEFAULT_C6, OMEGA_REF) * ratio ** (-1 / 6)
         register = {
@@ -597,7 +605,9 @@ class TestDeviceViolations:
         assert a > 4.03
         assert scipy.spatial.distance.pdist(positions).min() == pytest.approx(a, rel=1e-13)
         assert np.ptp(positions, axis=0).max() <= 3 * a + 1e-12 < 39.0
-        assert register.device_violations(AQUILA_LIMITS) == []
+        rows_too_close = geometry == "ring" and ratio >= 30.0
+        expected = ["min_row_spacing"] if rows_too_close else []
+        assert _names(register.device_violations(AQUILA_LIMITS)) == expected
 
     def test_the_model_pages_bounds_on_v_over_omega(self) -> None:
         """
@@ -612,3 +622,245 @@ class TestDeviceViolations:
         for ratio, names in cases:
             row = AtomRegister.chain(6, radius * ratio ** (-1 / 6))
             assert _names(row.device_violations(AQUILA_LIMITS)) == names
+
+
+class TestRowSpacing:
+    """
+    The row bound of ``AtomRegister.device_violations`` (#794).
+
+    Aquila's rule, from Wurtz et al. (2023, §1.2): "every site be set in a row, which means
+    that the Y coordinate must be either equal or at least 4µm away from all other sites".
+    "Equal" is equal as the device takes a coordinate, a multiple of its position resolution
+    (``positionResolution`` of the Braket device properties, 1e-8 m), to which the Braket
+    SDK's ``AtomArrangement.discretize`` rounds every coordinate.  The expected rows are
+    worked out by hand, or by that rounding in :mod:`decimal` as the SDK does it, and the
+    gaps by brute force over all pairs.
+    """
+
+    #: The two row fields alone; every other bound is open.
+    ROWS = DeviceLimits(
+        omega_max=math.inf,
+        detuning_max=math.inf,
+        duration_max=math.inf,
+        omega_slew_max=math.inf,
+        min_row_spacing=4.0,
+        position_resolution=0.01,
+    )
+
+    def test_two_rows_closer_than_the_bound_are_named_with_their_gap(self) -> None:
+        """Rows ``y = 0`` (atoms 0 and 2) and ``y = 3.99`` (atom 1); every pair > 4 µm apart."""
+        register = AtomRegister([[0.0, 0.0], [10.0, 3.99], [20.0, 0.0]])
+        assert register.device_violations(self.ROWS) == [
+            "min_row_spacing: min |y_i − y_j| of two rows = 3.99 µm (atoms 0 and 1) is below 4 µm"
+        ]
+
+    def test_of_equally_close_rows_the_lowest_pair_is_named(self) -> None:
+        """Rows at 0, 3 and 6 µm: both gaps are 3 µm, and the one at the bottom is named."""
+        register = AtomRegister([[0.0, 6.0], [10.0, 3.0], [20.0, 0.0]])
+        assert register.device_violations(self.ROWS) == [
+            "min_row_spacing: min |y_i − y_j| of two rows = 3 µm (atoms 1 and 2) is below 4 µm"
+        ]
+
+    @pytest.mark.parametrize(
+        ("gap", "names"),
+        [
+            (4.0, []),
+            (math.nextafter(4.0, 0.0), ["min_row_spacing"]),
+            (math.nextafter(4.0, 5.0), []),
+        ],
+    )
+    def test_rows_exactly_at_the_bound_pass(self, gap: float, names: list[str]) -> None:
+        """``gap < min_row_spacing`` breaks it, on the nominal ``y``, as for ``min_spacing``."""
+        register = AtomRegister([[0.0, 0.0], [10.0, gap]])
+        assert _names(register.device_violations(self.ROWS)) == names
+
+    def test_one_row_never_breaks_it(self) -> None:
+        one_row = AtomRegister([[0.0, 5.0], [7.0, 5.0], [50.0, 5.0]])
+        assert one_row.device_violations(self.ROWS) == []
+        assert AtomRegister([[1.0, 2.0]]).device_violations(self.ROWS) == []
+        assert AtomRegister.chain(6, 4.0335).device_violations(self.ROWS) == []
+
+    @pytest.mark.parametrize(
+        ("ys", "names", "gap"),
+        [
+            # 0.004 and 0 both round to 0: one row.
+            ((0.0, 0.004), [], None),
+            # 0.006 rounds to 0.01: two rows, 0.006 µm apart.
+            ((0.0, 0.006), ["min_row_spacing"], "0.006"),
+            # Rounding, not a tolerance: 0.004 and 0.006 are 0.002 µm apart but round to
+            # 0 and 0.01, two rows; 0.006 and 0.014 are 0.008 µm apart and both round to 0.01.
+            ((0.004, 0.006), ["min_row_spacing"], "0.002"),
+            ((0.006, 0.014), [], None),
+        ],
+    )
+    def test_a_row_is_the_sites_whose_y_rounds_to_one_multiple_of_the_resolution(
+        self, ys: tuple[float, float], names: list[str], gap: str | None
+    ) -> None:
+        register = AtomRegister([[0.0, ys[0]], [10.0, ys[1]]])
+        found = register.device_violations(self.ROWS)
+        assert _names(found) == names
+        if gap is not None:
+            assert f"= {gap} µm (atoms 0 and 1)" in found[0]
+
+    def test_the_resolution_absorbs_the_rounding_of_the_rings_sines(self) -> None:
+        """
+        ``AtomRegister.ring(4, a)`` puts atom 2 at ``y = R sin π ≈ 5e-16`` µm, not at 0.  On
+        the device's grid of 0.01 µm that is atom 0's row, and the ring at ``V/Ω = 10`` has
+        rows ``a/√2 = 4.19`` µm apart.  With ``position_resolution = 0`` every ``y`` is
+        compared exactly, atoms 0 and 2 are two rows, and the bound breaks.
+        """
+        a = AtomRegister.blockade_radius(DEFAULT_C6, OMEGA_REF) * 10.0 ** (-1 / 6)
+        ring = AtomRegister.ring(4, a)
+        y = ring.positions[:, 1].tolist()
+        assert y[0] == 0.0 and 0.0 < y[2] < 1e-15
+        assert ring.device_violations(self.ROWS) == []
+        exact = dataclasses.replace(self.ROWS, position_resolution=0.0)
+        (found,) = ring.device_violations(exact)
+        assert found.startswith("min_row_spacing:") and "(atoms 0 and 2)" in found
+
+    def test_every_bound_at_once_in_field_order(self) -> None:
+        """Spacing, then width and height, then rows: the field order of ``DeviceLimits``."""
+        limits = dataclasses.replace(
+            TestDeviceViolations.LIMITS, min_row_spacing=4.0, position_resolution=0.01
+        )
+        register = AtomRegister([[0.0, 0.0], [1.0, 0.0], [40.0, 2.0], [80.0, 80.0]])
+        assert _names(register.device_violations(limits)) == [
+            "min_spacing",
+            "region",
+            "region",
+            "min_row_spacing",
+        ]
+
+    def test_without_the_row_fields_rows_are_not_bounded(self) -> None:
+        """Both default to 0, so a ``DeviceLimits`` written before #794 means what it did."""
+        loose = DeviceLimits(1.0, 1.0, 1.0, 1.0, min_spacing=4.0, region=(75.0, 76.0))
+        assert (loose.min_row_spacing, loose.position_resolution) == (0.0, 0.0)
+        assert AtomRegister([[0.0, 0.0], [10.0, 1e-3]]).device_violations(loose) == []
+
+    @pytest.mark.parametrize(
+        ("ratio", "gap"),
+        [(10.0, 4.18751), (13.1, 4.00323), (13.2, 3.99816), (30.0, 3.48687), (100.0, 2.85292)],
+    )
+    def test_the_ring_of_four_keeps_the_bound_up_to_v_over_omega_13_2(
+        self, ratio: float, gap: float
+    ) -> None:
+        """
+        The ring of 4 is a square on a corner, atoms at ``y = 0, ±R`` with ``R = a/√2``.  Its
+        rows are ``R`` apart, and ``R >= 4`` µm while ``V/Ω = (R_b/a)⁶ <= (R_b/(4√2))⁶``,
+        13.16 at the reference Ω (#794's table: 4.19, 3.49 and 2.85 µm at 10, 30 and 100).
+        """
+        radius = AtomRegister.blockade_radius(DEFAULT_C6, OMEGA_REF)
+        assert (radius / (4 * math.sqrt(2))) ** 6 == pytest.approx(13.16, abs=5e-3)
+        a = radius * ratio ** (-1 / 6)
+        assert a / math.sqrt(2) == pytest.approx(gap, abs=5e-6)
+        found = AtomRegister.ring(4, a).device_violations(AQUILA_LIMITS)
+        if gap >= 4.0:
+            assert found == []
+        else:
+            (message,) = found
+            pair = re.search(r"\(atoms (\d) and (\d)\)", message)
+            assert pair is not None
+            # Atom 1 is the top row and atom 3 the bottom; the middle row holds 0 and 2.
+            assert {int(pair[1]), int(pair[2])} in ({0, 3}, {2, 3}, {0, 1}, {1, 2})
+            assert message == (
+                f"min_row_spacing: min |y_i − y_j| of two rows = {gap:.6g} µm "
+                f"(atoms {pair[1]} and {pair[2]}) is below 4 µm"
+            )
+
+    @pytest.mark.parametrize(
+        ("ratio", "names"), [(10.0, []), (30.0, []), (100.0, ["min_row_spacing"])]
+    )
+    def test_the_ring_of_six(self, ratio: float, names: list[str]) -> None:
+        """
+        A hexagon with a corner on the x axis has rows at ``y = 0, ±a√3/2``: 5.13, 4.27 and
+        3.49 µm apart at ``V/Ω = 10, 30, 100`` (#794's table), so only 100 breaks the bound;
+        the threshold is ``(R_b √3/8)⁶ = 44.4``.
+        """
+        radius = AtomRegister.blockade_radius(DEFAULT_C6, OMEGA_REF)
+        assert (radius * math.sqrt(3) / 8) ** 6 == pytest.approx(44.43, abs=5e-3)
+        a = radius * ratio ** (-1 / 6)
+        found = AtomRegister.ring(6, a).device_violations(AQUILA_LIMITS)
+        assert _names(found) == names
+        if found:
+            assert f"= {a * math.sqrt(3) / 2:.5g}" in found[0]
+
+    def test_the_ring_of_four_turned_onto_rows_keeps_the_bound(self) -> None:
+        """
+        Turned by 45°, the square stands on a side: two rows ``a`` apart, 4.03 µm at
+        ``V/Ω = 100``, with the same pairwise distances and so the same couplings.
+        """
+        a = AtomRegister.blockade_radius(DEFAULT_C6, OMEGA_REF) * 100.0 ** (-1 / 6)
+        ring = AtomRegister.ring(4, a)
+        c = s = math.sqrt(0.5)
+        turn = torch.tensor([[c, s], [-s, c]], dtype=torch.float64)  # rows r ↦ (R(45°) r)ᵀ
+        turned = AtomRegister(ring.positions @ turn)
+        v_ring = ring.interaction_matrix(DEFAULT_C6)
+        assert torch.allclose(turned.interaction_matrix(DEFAULT_C6), v_ring, rtol=1e-12)
+        assert _names(ring.device_violations(AQUILA_LIMITS)) == ["min_row_spacing"]
+        assert turned.device_violations(AQUILA_LIMITS) == []
+        # Shifted to the origin, the turned square is the 2 × 2 grid's, ``(c · a, r · a)``,
+        # with the ring's atoms 0, 1, 2, 3 at the grid's 3, 2, 0, 1 (#797: the benchmark's
+        # preset refuses the ring rather than turning it into the grid's positions).
+        shifted = turned.positions - turned.positions.min(dim=0).values
+        grid = AtomRegister.grid(2, 2, a).positions
+        assert torch.allclose(shifted, grid[[3, 2, 0, 1]], rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize(("rows", "cols"), [(2, 2), (2, 3), (3, 2)])
+    def test_the_grids_rows_are_a_apart(self, rows: int, cols: int) -> None:
+        """At ``V/Ω = 100`` the rows are ``a = 4.03`` µm apart; at ``a = 3.99`` they are not."""
+        a = AtomRegister.blockade_radius(DEFAULT_C6, OMEGA_REF) * 100.0 ** (-1 / 6)
+        assert AtomRegister.grid(rows, cols, a).device_violations(AQUILA_LIMITS) == []
+        close = AtomRegister.grid(rows, cols, 3.99).device_violations(AQUILA_LIMITS)
+        assert _names(close) == ["min_spacing", "min_row_spacing"]
+        assert "min |y_i − y_j| of two rows = 3.99 µm" in close[1]
+
+    @staticmethod
+    def _rows_as_the_sdk_rounds(ys: list[float]) -> list[int]:
+        """Row keys as ``AtomArrangement.discretize`` rounds: ``round(Decimal(y) / res)``."""
+        step = decimal.Decimal("0.01")
+        return [round(decimal.Decimal(y) / step) for y in ys]
+
+    @staticmethod
+    def _random_rows(seed: int) -> np.ndarray:
+        """8 atoms on 3 random rows in ``[0, 40]`` µm, each ``y`` within 0.004 µm of its row."""
+        rng = np.random.default_rng(seed)
+        levels = rng.uniform(0.0, 40.0, size=3)
+        y = levels[rng.integers(0, 3, size=8)] + rng.uniform(-0.004, 0.004, size=8)
+        return np.stack([10.0 * np.arange(8), y], axis=1)
+
+    @classmethod
+    def _gap_over_all_pairs(cls, ys: list[float]) -> float:
+        """The smallest ``|y_i − y_j|`` of two atoms in different rows; ``inf`` for one row."""
+        keys = cls._rows_as_the_sdk_rounds(ys)
+        across = [
+            abs(ys[i] - ys[j])
+            for i, j in itertools.combinations(range(len(ys)), 2)
+            if keys[i] != keys[j]
+        ]
+        return min(across, default=math.inf)
+
+    @pytest.mark.parametrize("seed", range(8))
+    def test_against_the_sdks_rounding_and_all_pairs(self, seed: int) -> None:
+        positions = self._random_rows(seed)
+        ys = positions[:, 1].tolist()
+        keys = self._rows_as_the_sdk_rounds(ys)
+        gap = self._gap_over_all_pairs(ys)
+        found = AtomRegister(positions).device_violations(self.ROWS)
+        if gap >= 4.0:
+            assert found == []
+            return
+        (message,) = found
+        pair = re.search(r"\(atoms (\d+) and (\d+)\)", message)
+        assert pair is not None
+        i, j = int(pair[1]), int(pair[2])
+        assert i < j and keys[i] != keys[j] and abs(ys[i] - ys[j]) == gap
+        assert message == (
+            f"min_row_spacing: min |y_i − y_j| of two rows = {gap:.6g} µm "
+            f"(atoms {i} and {j}) is below 4 µm"
+        )
+
+    def test_the_random_registers_cover_both_outcomes(self) -> None:
+        """So that the comparison above is not one of empty lists, nor of one row only."""
+        gaps = [self._gap_over_all_pairs(self._random_rows(s)[:, 1].tolist()) for s in range(8)]
+        assert all(math.isfinite(g) for g in gaps)
+        assert {g < 4.0 for g in gaps} == {True, False}

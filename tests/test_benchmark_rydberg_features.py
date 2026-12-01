@@ -7265,10 +7265,21 @@ class TestDevicePreset:
                 "chain at V/Ω = 106",
                 "min_spacing: min |r_i − r_j| = 3.99564 µm (atoms ?) is below 4 µm",
             ),
+            # The ring of 4 there also has its rows a/√2 = 2.82534 µm apart (#794).
             (
                 {"v_over_omega": (106.0,), "geometries": ("ring",)},
                 "ring at V/Ω = 106",
-                "min_spacing: min |r_i − r_j| = 3.99564 µm (atoms ?) is below 4 µm",
+                (
+                    "min_spacing: min |r_i − r_j| = 3.99564 µm (atoms ?) is below 4 µm; "
+                    "min_row_spacing: min |y_i − y_j| of two rows = 2.82534 µm (atoms ?) "
+                    "is below 4 µm"
+                ),
+            ),
+            # A ring of 4 at V/Ω = 30 keeps the spacing, a = 4.93118 µm, but not the rows.
+            (
+                {"v_over_omega": (1.0, 30.0), "geometries": ("ring",)},
+                "ring at V/Ω = 30",
+                "min_row_spacing: min |y_i − y_j| of two rows = 3.48687 µm (atoms ?) is below 4 µm",
             ),
             # A row of 6 at a = 15.0581 µm is 5a = 75.2906 µm long.
             (
@@ -7301,17 +7312,20 @@ class TestDevicePreset:
             "device='aquila' refuses the register of 1 grid point, at its nominal positions"
         )
         # Which nearest-neighbour pair comes out closest is a matter of rounding in
-        # ``i · a``; it is one of the shape's bonds.
-        pair = re.search(r"\(atoms (\d+) and (\d+)\)", message)
-        if pair is not None:
-            n_atoms = changes.get("n_atoms", 4)
-            bonds = bench.nearest_neighbour_bonds(n_atoms, point.split()[0], None)
+        # ``i · a``; it is one of the shape's bonds.  So is each pair of the ring's rows
+        # that makes the gap: the top or bottom atom and one of the two in the middle.
+        n_atoms = changes.get("n_atoms", 4)
+        bonds = bench.nearest_neighbour_bonds(n_atoms, point.split()[0], None)
+        for pair in re.finditer(r"\(atoms (\d+) and (\d+)\)", message):
             assert (int(pair[1]), int(pair[2])) in bonds
             message = message.replace(pair[0], "(atoms ?)")
         assert message.endswith(f"{point}: {named}.")
         # The same numbers in closed form.
         radius = (DEFAULT_C6 / OMEGA) ** (1 / 6)
         assert radius * 106.0 ** (-1 / 6) == pytest.approx(3.99564, abs=5e-6)
+        assert radius * 106.0 ** (-1 / 6) / math.sqrt(2) == pytest.approx(2.82534, abs=5e-6)
+        assert radius * 30.0 ** (-1 / 6) == pytest.approx(4.93118, abs=5e-6)
+        assert radius * 30.0 ** (-1 / 6) / math.sqrt(2) == pytest.approx(3.48687, abs=5e-6)
         assert 5 * radius * 0.037 ** (-1 / 6) == pytest.approx(75.2906, abs=5e-5)
         assert 2 * radius * 1.3e-4 ** (-1 / 6) == pytest.approx(77.2402, abs=5e-5)
         assert (DEFAULT_C6 / 15.8) ** (1 / 6) * 100.0 ** (-1 / 6) == pytest.approx(
@@ -7331,12 +7345,17 @@ class TestDevicePreset:
         "changes",
         [
             {"v_over_omega": (105.0,)},  # a = 4.00196 µm
-            {"v_over_omega": (105.0,), "geometries": ("ring", "grid")},
+            # The grid's rows are a apart, so it keeps the row bound as long as the spacing.
+            {"v_over_omega": (105.0,), "geometries": ("grid",)},
+            # The ring of 4's rows are a/√2 apart: 4.00323 µm at V/Ω = 13.1 (#794).
+            {"v_over_omega": (13.1,), "geometries": ("ring",)},
+            # The ring of 6's are a√3/2 apart: 4.27052 µm at V/Ω = 30.
+            {"n_atoms": 6, "v_over_omega": (30.0,), "geometries": ("ring",)},
             {"n_atoms": 6, "v_over_omega": (0.04,)},  # 5a = 74.3186 µm
             # 3 rows of 2 at a = 37.92 µm: 2a = 75.84 µm high.
             {"n_atoms": 6, "geometries": ("grid",), "grid_cols": 2, "v_over_omega": (1.45e-4,)},
             # At Ω = 15.8 rad/µs the spacing reaches 4 µm at V/Ω = (R_b/4)⁶ = 83.76.
-            {"omega": 15.8, "v_over_omega": (83.7,), "geometries": bench.GEOMETRIES},
+            {"omega": 15.8, "v_over_omega": (83.7,), "geometries": ("chain", "grid")},
         ],
     )
     def test_a_register_just_inside_the_bounds_is_kept(self, changes: dict[str, Any]) -> None:
@@ -7346,18 +7365,19 @@ class TestDevicePreset:
                 register = bench.atom_register(settings, geometry, v)
                 assert register.device_violations(AQUILA_LIMITS) == []
 
-    def test_the_default_grid_passes_on_every_geometry(self) -> None:
+    def test_the_default_grid_passes_on_the_chain_and_the_grid(self) -> None:
         """
-        Chain, ring and grid of 4 atoms at ``V/Ω`` 0.1 to 100: the nominal spacing is
+        Chain and grid of 4 atoms at ``V/Ω`` 0.1 to 100: the nominal spacing is
         ``a = R_b (V/Ω)^(−1/6) >= 4.03`` µm, the closest pair of each shape, and the
-        widest is the chain, ``3a <= 38.3`` µm.  Each map's line records an empty list.
+        widest is the chain, ``3a <= 38.3`` µm.  The chain is one row (every ``y`` is 0)
+        and the grid's two rows are ``a`` apart (#794).  Each map's line records an empty
+        list.
         """
-        settings = self._preset(
-            v_over_omega=bench.Settings().v_over_omega, geometries=bench.GEOMETRIES
-        )
+        geometries = ("chain", "grid")
+        settings = self._preset(v_over_omega=bench.Settings().v_over_omega, geometries=geometries)
         reps = [r for r in bench.representations(settings) if r.arm in ("A", "B")]
         assert {(r.geometry, r.v_over_omega) for r in reps if r.arm == "A"} == {
-            (g, v) for g in bench.GEOMETRIES for v in bench.Settings().v_over_omega
+            (g, v) for g in geometries for v in bench.Settings().v_over_omega
         }
         for rep in reps:
             assert rep.config["register_violations"] == []
@@ -7365,6 +7385,52 @@ class TestDevicePreset:
             gaps = [math.dist(p, q) for k, p in enumerate(positions) for q in positions[k + 1 :]]
             assert min(gaps) >= 4.03
             assert max(np.ptp(positions, axis=0)) < 38.4
+            rows = sorted(set(positions[:, 1].tolist()))
+            expected = [0.0] if rep.geometry == "chain" else [0.0, min(gaps)]
+            assert rows == pytest.approx(expected, abs=1e-12)
+
+    def test_the_default_grid_refuses_the_ring_of_four_at_30_and_100(self) -> None:
+        """
+        The ring of 4's rows are ``a/√2`` apart, under 4 µm from ``V/Ω = 13.16`` on
+        (#794): of the default ``V/Ω``, at 30 (3.48687 µm) and 100 (2.85292 µm), and the
+        preset names those two grid points and only the row bound.
+        """
+        with pytest.raises(ValueError) as caught:
+            self._preset(v_over_omega=bench.Settings().v_over_omega, geometries=bench.GEOMETRIES)
+        message = str(caught.value)
+        assert "refuses the register of 2 grid points" in message
+        found = re.findall(r"(\w+) at V/Ω = (\d+): (\w+):", message)
+        assert found == [("ring", "30", "min_row_spacing"), ("ring", "100", "min_row_spacing")]
+        for ratio, gap in [(30.0, "3.48687"), (100.0, "2.85292")]:
+            a = bench.spacing(ratio, OMEGA, DEFAULT_C6)
+            assert f"{a / math.sqrt(2):.6g}" == gap
+            assert f"of two rows = {gap} µm" in message
+
+    def test_the_preset_does_not_turn_the_ring(self) -> None:
+        """
+        The preset refuses the ring of 4 rather than turning it onto rows (#797): its
+        lines record ``AtomRegister.ring``'s square on a corner, as a run without
+        ``--device`` builds it.  At ``V/Ω = 10``, ``a = (C6/Ω)^(1/6) · 10^(−1/6)
+        = 5.92203`` µm, the corners are ``R (cos θ_i, sin θ_i)`` with ``θ_i = πi/2`` and
+        ``R = a / (2 sin(π/4)) = a/√2``, so the rows ``y = −R, 0, R`` are 4.18751 µm apart.
+        """
+        settings = self._preset(v_over_omega=(10.0,), geometries=("ring",))
+        (rep,) = [r for r in bench.representations(settings) if r.arm == "A"]
+        a = (DEFAULT_C6 / OMEGA) ** (1 / 6) * 10.0 ** (-1 / 6)
+        radius = a / math.sqrt(2)
+        corners = [
+            (radius * math.cos(math.pi * i / 2), radius * math.sin(math.pi * i / 2))
+            for i in range(4)
+        ]
+        recorded = np.array(rep.config["config"]["register"])
+        np.testing.assert_allclose(recorded, corners, rtol=0, atol=1e-12)
+        assert a == pytest.approx(5.92203, abs=5e-6)
+        assert radius == pytest.approx(4.18751, abs=5e-6)
+        assert rep.config["register_violations"] == []
+        unpreset = _replace(QUICK, v_over_omega=(10.0,), geometries=("ring",))
+        assert torch.equal(
+            bench.atom_register(unpreset, "ring", 10.0).positions, torch.tensor(recorded)
+        )
 
     def test_the_check_is_of_the_nominal_positions_not_the_displaced_ones(self) -> None:
         """

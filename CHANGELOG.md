@@ -559,6 +559,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `examples/benchmark_rydberg_features.py` refuses a run with a grid point whose register
   breaks a bound, naming it, and every global-drive line records `register_violations` next
   to `device_violations` (#783, #793)
+- `DeviceLimits.min_row_spacing` and `DeviceLimits.position_resolution` (in µm; both 0, no
+  bound, by default), `AQUILA_LIMITS` with Aquila's 4 µm between rows and 0.01 µm resolution,
+  and the row check in `AtomRegister.device_violations`: a row is the atoms whose `y` round to
+  one multiple of the resolution, and two rows closer than the bound in nominal `y` are
+  flagged. The Aquila preset of `examples/benchmark_rydberg_features.py` now refuses the ring
+  of 4 at `V/Ω = 30` and 100, whose rows are `a/√2` apart, rather than turning it onto rows.
+  Without the preset, a global-drive line whose register has two rows under 4 µm apart records
+  the row message in `register_violations`, which is part of its config, so its shot stream
+  under `--shots` differs from before: the ring of `N = 3` to 10 above `V/Ω = 1.65`, 13.16,
+  0.092, 44.4, 0.013, 0.33, 0.0029 and 4.34, and the grid above 105.3 (#794, #797)
 - Device options on `examples/benchmark_rydberg_features.py`: `--readout-error P01 P10` (arms
   A, B and D read through one detection model), `--position-jitter` with `--jitter-samples`
   (displacements from a fourth seed of the run, shared by A and B), `--encoding global-drive`
