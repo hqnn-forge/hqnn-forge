@@ -619,7 +619,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the two encodings, `evolve`, `readout` with `readout_times`, `shots`, the benchmark's linear
   head), the differences (position and global-pulse encodings, 108 atoms on hardware against
   `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
-  paper's claims reported as its own (#806)
+  paper's claims reported as its own (#806, #811)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
