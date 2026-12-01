@@ -523,11 +523,16 @@ class TestSquarePulseWithDephasing:
         ``⟨n_1⟩`` and ``⟨n_0 n_1⟩`` by ``c/n²`` each, and ``½‖M‖₁ = 1``, so with
         either target the planted part of the estimate at ``R = 2n`` is a third
         of ``c/n² − c/(4n²)``, that is ``c/R²``.  ``n_u`` is the count without
-        the plant, and ``c = 8 tol n_u²`` puts the plant at ``2 tol`` at
-        ``2 n_u`` and at ``tol/2`` at ``4 n_u``.  The solver's own error is at
-        most about ``tol`` at ``n_u`` and falls as ``1/n²``, so the estimate is
-        at least ``2 tol − tol/4`` at ``2 n_u`` and at most ``tol/2 + tol/16``
-        at ``4 n_u`` (triangle inequality): the count is ``4 n_u``.
+        the plant, and ``c = 8 tol n_u²`` puts the plant at ``8 tol`` at
+        ``n_u``, ``2 tol`` at ``2 n_u`` and ``tol/2`` at ``4 n_u``.  The
+        solver's own estimate is at most ``tol`` at ``n_u`` and falls as
+        ``1/n²``, so the estimate is at least ``8 tol − tol`` at ``n_u`` (and
+        four times that at each halving below it, so no earlier count is
+        returned), between ``2 tol − tol/4`` and ``2 tol + tol/4`` at
+        ``2 n_u`` and at most ``tol/2 + tol/16`` at ``4 n_u`` (triangle
+        inequality): the count is ``4 n_u``.  Each doubling divides the
+        estimate by more than 3, so the doubling's guard (a fall of at least
+        half) does not fire.
         """
         times = (0.3 * T, 0.55 * T, 0.8 * T, T)
         probe = build(
