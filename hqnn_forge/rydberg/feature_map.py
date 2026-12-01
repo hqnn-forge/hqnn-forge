@@ -1446,7 +1446,8 @@ class RydbergFeatureMap:
     >>> torch.equal(rebuilt.transform(X), noisy.transform(X))
     True
 
-    Read at half the pulse and at its end, one block of ``N`` features per time:
+    Read at half the pulse and at its end, one block of ``N`` features per time
+    (``+ 0.0`` prints a last feature that rounds to ``-0.0`` as ``0.0``):
 
     >>> timed = RydbergFeatureMap(
     ...     AtomRegister.chain(4, spacing),
@@ -1456,7 +1457,7 @@ class RydbergFeatureMap:
     ...     interactions=False,
     ...     readout_times=(0.125, 0.25),
     ... )
-    >>> [round(v, 3) for v in timed.transform(X)[0].tolist()]  # sin²(π/4) = 0.5 at Δ = 0
+    >>> [round(v, 3) + 0.0 for v in timed.transform(X)[0].tolist()]  # sin²(π/4) = 0.5 at Δ = 0
     [0.5, 0.424, 0.424, 0.25, 1.0, 0.437, 0.437, 0.0]
     >>> timed.states(X).shape  # (n_samples, n_t, 2^N, 2^N)
     torch.Size([1, 2, 16, 16])
