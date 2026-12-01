@@ -567,7 +567,7 @@ and an italic name is a heading of its main text. The paper writes its Hamiltoni
 
 | Step | Kornjača, Hu et al. (v1) | hqnn-forge |
 |---|---|---|
-| Dimension reduction | PCA fitted on the training data; the components are "shifted and scaled such that they fit [0,1] interval" (Suppl. I.1.1) | `PCANormalizer`, fitted on the training rows: standardised components, squashed into `(−π, π)` by `π · tanh` (`scale_to_pi`, the default) |
+| Dimension reduction | For MNIST, PCA fitted on the training data; the components are "shifted and scaled such that they fit [0,1] interval" (Suppl. I.1.1); the tomato-leaf images are downscaled and the time series cut into windows instead | `PCANormalizer`, fitted on the training rows: standardised components, squashed into `(−π, π)` by `π · tanh` (`scale_to_pi`, the default) |
 | Encoding | Local detuning, `α_i Δ_l(t) = Δ_l^max x_i` with a site pattern `α_j ∈ [0, 1]`, beside a global detuning `Δ_g` (Eq. (2), *Co-designed Algorithm*) | `PulseEncoding`, `Δ_i = Δ_max σ(x_i)`, or `GlobalDrivePulseEncoding`, `Δ_i = Δ_local h_i` with a pattern `0 ≤ h_i ≤ 1`, the paper's `α_i` ([Encoding](#encoding)) |
 | Fixed dynamics | From the all-ground state under the Hamiltonian of Eqs. (1)–(2); Ω "ramped up from zero in 0.05 µs" and "ramped down to zero in 0.05 µs" in each instance (Suppl. I.1.2) | `evolve`, the Lindblad equation of [Noise](#noise) with dephasing `γ ≥ 0`, called by `RydbergFeatureMap` with the square pulse or the ramped drive; nothing in it is trained |
 | Readout | `⟨Z_j⟩` and `⟨Z_j Z_k⟩`, `Z_j = 2 n_j − I_j`; the dynamics "is probed in several successive timesteps" (*Co-designed Algorithm*), for MNIST and the local-detuning Santa Fe run at "5 successive timesteps, each lasting Δt = 0.5 µs" (Suppl. I.1.2), for the tomato-leaf arrays at 5 steps of Δt = 0.3 µs, and for global pulse encoding at 10 steps of Δt = 0.35 µs (same section). Every pair `i < j` in the chain experiments, nearest-neighbour pairs only in 2D (Suppl. I.2.1) | `readout` with `pairs=True`, and `RydbergFeatureMap(..., correlations=True)`: `⟨n_i⟩` and every `⟨n_i n_j⟩`, `i < j`. `readout_times` reads them at several times, one program per time, time-major ([Readout](#readout)) |
@@ -628,14 +628,15 @@ and an italic name is a heading of its main text. The paper writes its Hamiltoni
   Whether a point of that grid lies in the paper's regime is the paper's criterion, and
   nothing here tests it.
 - **Its readout model against the heads.** The paper trains a linear SVM whose `C` is chosen
-  by grid search and is "very weakly dependent on C close to C=1" (Suppl. I.2.2), on 10-class
-  and 3-class tasks as well as binary ones, and compares it with a linear SVM on the raw
-  features, a feedforward network of "two hidden layers, each with 100 nodes" and a classical
-  spin reservoir. The benchmark's heads are binary: the linear head above and an MLP head
-  `ClassicalBaseline(d, [hidden])`, trained with Adam, MCC early stopping and a threshold that
-  maximises MCC on validation rows, on features standardised per column. The two linear models
-  have the same role and different losses (hinge with `C` against logistic), so they need not
-  agree on the same features.
+  by grid search, its results "very weakly dependent on C close to C=1" (Suppl. I.2.2), on
+  10-class and 3-class tasks as well as binary ones, and compares it with a linear SVM on the
+  features it would otherwise encode, a feedforward network of "two hidden layers, each with
+  100 nodes" and a classical spin reservoir. The benchmark's heads are binary: the linear head
+  above and an MLP head `ClassicalBaseline(d, [hidden])`, trained with Adam, MCC early
+  stopping and a threshold that maximises MCC on validation rows, on features standardised per
+  column. The two linear models have the same role and different losses (hinge with `C`
+  against logistic, or focal with `--loss focal`), so they need not agree on the same
+  features.
 - **Time-series prediction, which hqnn-forge does not cover.** The paper predicts the Santa
   Fe laser series one step ahead from sliding windows, with support vector regression
   (Fig. 2, Suppl. III). hqnn-forge has no regression head, and end-to-end time-series
