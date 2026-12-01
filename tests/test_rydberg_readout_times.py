@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -458,6 +458,35 @@ class TestSquarePulseWithDephasing:
                 distance = 0.5 * np.abs(np.linalg.eigvalsh((difference + difference.conj().T) / 2))
                 assert distance.sum() <= self.TOL
 
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_an_early_time_that_needs_more_steps_sets_the_count(
+        self, target: Literal["features", "state"]
+    ) -> None:
+        """
+        One atom, ``γ = 2Ω``, a pulse of ``6π/Ω`` read at 30 % of it and at its end: the
+        dephasing damps the early pieces' splitting error by the end, so the last time
+        alone would be met at a fraction of the count the first needs.  A count taken
+        from the last time only fails ``tol`` on the first block here (by 60 times).
+        """
+        register, gamma = AtomRegister([[0.0, 0.0]]), 2 * OMEGA
+        encoding = PulseEncoding(1, omega=OMEGA, t=6 * T)
+        times = (0.3 * encoding.t, encoding.t)
+        x = inputs(3, 1, seed=5)
+        probe = build(register, encoding, gamma=gamma, n_steps=1, readout_times=times)
+        n = probe.step_count(x, tol=self.TOL, target=target)
+        feature_map = build(register, encoding, gamma=gamma, n_steps=n, readout_times=times)
+        exact_states, exact = dephased_reference(register, encoding, x, times, gamma)
+        if target == "features":
+            blocks = feature_map.transform(x).reshape(3, len(times), 1).numpy()
+            assert np.abs(blocks - exact).max() <= self.TOL
+            return
+        states = feature_map.states(x).numpy()
+        for b in range(3):
+            for k in range(len(times)):
+                difference = states[b, k] - exact_states[b, k]
+                distance = 0.5 * np.abs(np.linalg.eigvalsh((difference + difference.conj().T) / 2))
+                assert distance.sum() <= self.TOL
+
 
 class TestRampedPrograms:
     """
@@ -598,6 +627,30 @@ class TestLayout:
         # readout of the states, flattened behind the sample axis, is transform.
         states = feature_map.states(x)
         assert torch.equal(readout(states, pairs=True).flatten(start_dim=1), features)
+
+    def test_the_exact_detection_error_reads_every_block(self) -> None:
+        """
+        Without shots, ``(p01, p10)`` acts on each time's block as on a single readout:
+        ``p01 + c ⟨n_i⟩`` and ``p01² + p01 c (⟨n_i⟩ + ⟨n_j⟩) + c² ⟨n_i n_j⟩``.
+        """
+        p01, p10 = 0.03, 0.09
+        c = 1 - p01 - p10
+        register, times = chain(3, 4.0), (0.35 * T, 0.6 * T, T)
+        settings: dict[str, Any] = {"correlations": True, "readout_times": times}
+        clean = build(register, PulseEncoding(3, omega=OMEGA), **settings)
+        noisy = build(
+            register, PulseEncoding(3, omega=OMEGA), readout_error=(p01, p10), **settings
+        )
+        x = inputs(2, 3, seed=16)
+        exact = clean.transform(x).reshape(2, len(times), 6)
+        read = noisy.transform(x).reshape(2, len(times), 6)
+        for b in range(2):
+            for k in range(len(times)):
+                n = exact[b, k].tolist()
+                expected = [p01 + c * n[i] for i in range(3)]
+                for column, (i, j) in enumerate([(0, 1), (0, 2), (1, 2)], start=3):
+                    expected.append(p01**2 + p01 * c * (n[i] + n[j]) + c**2 * n[column])
+                assert read[b, k].tolist() == pytest.approx(expected, abs=1e-15)
 
 
 class TestSolverSteps:
