@@ -16,7 +16,7 @@ swept quantities, and so that the model without interactions stays a closed-form
 | Interaction | `C6 / r⁶` between every pair (full tail), `C6 = 2π × 862 690 MHz µm⁶` | Hamiltonian |
 | Encoding | `Δ_i = Δ_max · σ(x_i)`, one-signed, `Δ_max = √3 Ω` | Encoding |
 | Pulse | constant, `ΩT = π`, global Ω | Pulse |
-| Readout | exact `⟨n_i⟩`, optionally `⟨n_i n_j⟩`, a stated number of shots and a detection error | Readout |
+| Readout | exact `⟨n_i⟩`, optionally `⟨n_i n_j⟩`, a stated number of shots and a detection error, at the end of the pulse or at several times | Readout |
 | Noise | Markovian dephasing, `L_i = √γ n_i`, no decay | Noise |
 | Swept | `V/Ω` through the spacing, and `γ/Ω` | Geometry, Noise |
 
@@ -271,6 +271,16 @@ hold, and the distance to the next-nearest pair:
   resonance the ramp changes the features: they are the device's features, not those of
   `f(s)`. `t_ramp = 0` and no levels give the features of the square pulse bit for bit.
   Derived in `hqnn_forge.rydberg.feature_map`.
+- **Shorter programs of the ramped drive.** A feature read at a time `t_k` before the end of
+  the drive comes from a program of its own (see [Readout](#readout)). For the trapezoid that
+  program **keeps both edges and shortens the plateau**: it rises over `t_ramp`, stays at Ω
+  for `t_k − 2 t_ramp` and falls over `t_ramp`, so it lasts `t_k` and has the area
+  `Ω (t_k − t_ramp)`; it is the same drive with `T = t_k − t_ramp`. The slope of the edges,
+  `Ω / t_ramp`, the quantity the device bounds, stays that of the full pulse, and so do Ω and
+  the detunings. The shortest program is the two edges without a plateau, `t_k = 2 t_ramp`,
+  the condition `t_ramp ≤ T` for `T = t_k − t_ramp`. A resonant atom ends the program of
+  `t_k` at `⟨n⟩ = sin²(Ω (t_k − t_ramp)/2)`, where the state of the long pulse at `t_k`, on
+  its plateau, has `sin²(Ω (t_k − t_ramp/2)/2)`.
 - **Time-dependent schedules beyond the ramp are out of scope.**
 
 ## Readout
@@ -298,6 +308,20 @@ hold, and the distance to the next-nearest pair:
   the call's bitstrings, so those bitstrings are the ones drawn without the error and the
   estimate is unbiased for the features with the error. Aquila's values are
   `(0.01, 0.08)` (see [Hardware realism](#hardware-realism)).
+- **One readout time by default, several as an option.** By default the features are read
+  once, at the end of the pulse (`T`, or `T + t_ramp` with ramps). As an option,
+  `readout_times = (t_1, …, t_m)`, strictly increasing times in µs from the start of the drive
+  with `t_m` at most the end of the pulse, reads at each, and the features are the blocks of
+  the single readout side by side, **time-major**: `⟨n_i⟩` (and `⟨n_i n_j⟩`) at `t_1`, then at
+  `t_2`, and so on, `m` times as many features. A device measures destructively, so each time
+  is **one program of its own**, a drive that lasts `t_k` and is read at its end, with `S`
+  shots per time (`S · m` in all) that are independent of the other times'. Under the square
+  pulse that program is the pulse of length `t_k`, and since the Hamiltonian is constant its
+  final state is the state of the long pulse at `t_k`: one evolution read at several times
+  gives the same features. Under ramps it is not; the program of `t_k` keeps both edges and
+  shortens the plateau (see [Pulse](#pulse)). The detection error and the position jitter act
+  at every time as above, the jitter with the same `K` registers. Derived in
+  `hqnn_forge.rydberg.feature_map`.
 
 ## Noise
 
@@ -395,8 +419,8 @@ Two idealisations are part of this choice:
 
 ## Closed-form limits
 
-Each convention above is fixed by a limit that the tests of #496 and #497 check; the last four
-rows are checked by the feature map (#499, #730, #731, #732).
+Each convention above is fixed by a limit that the tests of #496 and #497 check; the last five
+rows are checked by the feature map (#499, #730, #731, #732, #804).
 
 | Convention | Closed-form check |
 |---|---|
@@ -414,6 +438,7 @@ rows are checked by the feature map (#499, #730, #731, #732).
 | Detection error | One atom, `Δ ≈ 0`: the feature is `1 − p10` after `ΩT = π` and `p01` after `ΩT = 2π`; atoms and pairs equal the confusion matrix summed over the true and read bitstrings |
 | Position jitter | Interactions off: the features without jitter, exactly. Otherwise the mean of the maps on the `K` displaced registers; for small `σ` the drawn nearest-neighbour `V` spread by `6 √2 σ V / a` |
 | Ramp and levels | One atom, `Δ = 0`: `⟨n⟩ = sin²(ΩT/2)` for any ramp and segmentation. Off resonance the segments converge to the time-dependent Schrödinger equation at second order; without ramp and levels, the square pulse bit for bit; the level boundaries are `ln((2m − 1)/(2L − 2m − 1))` |
+| Readout times | One atom, square pulse, `γ = 0`: block `k` is `Ω²/Ω_eff² · sin²(Ω_eff t_k/2)`. A resonant atom under the ramp: `sin²(Ω (t_k − t_ramp)/2)`, the area of its program. Block `k` equals the features of the program of `t_k` alone, to rounding at `γ = 0` and to the solver's tolerance with dephasing; one time at the end of the pulse gives the features without readout times bit for bit |
 
 ## Separation measures
 
