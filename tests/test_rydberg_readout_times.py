@@ -459,16 +459,24 @@ class TestSquarePulseWithDephasing:
                 assert distance.sum() <= self.TOL
 
     @pytest.mark.parametrize("target", ["features", "state"])
-    def test_an_early_time_that_needs_more_steps_sets_the_count(
-        self, target: Literal["features", "state"]
+    @pytest.mark.parametrize(
+        "gamma_over_omega",
+        [pytest.param(2.0, id="early-time-sets-it"), pytest.param(0.05, id="last-time-sets-it")],
+    )
+    def test_the_time_that_needs_the_most_steps_sets_the_count(
+        self, gamma_over_omega: float, target: Literal["features", "state"]
     ) -> None:
         """
-        One atom, ``γ = 2Ω``, a pulse of ``6π/Ω`` read at 30 % of it and at its end: the
-        dephasing damps the early pieces' splitting error by the end, so the last time
-        alone would be met at a fraction of the count the first needs.  A count taken
-        from the last time only fails ``tol`` on the first block here (by 60 times).
+        One atom, a pulse of ``6π/Ω`` read at 30 % of it and at its end.
+
+        At ``γ = 2Ω`` the dephasing damps the early pieces' splitting error by the
+        end, so the last time alone would be met at an eighth of the count the first
+        needs: a count taken from the last time only fails ``tol`` on the first block
+        (by 60 times).  At ``γ = Ω/20`` the error grows with the time instead, and a
+        count taken from the first time only is half the last one's and fails ``tol``
+        on the last block (by 3 times: one doubling short, which costs at most 4).
         """
-        register, gamma = AtomRegister([[0.0, 0.0]]), 2 * OMEGA
+        register, gamma = AtomRegister([[0.0, 0.0]]), gamma_over_omega * OMEGA
         encoding = PulseEncoding(1, omega=OMEGA, t=6 * T)
         times = (0.3 * encoding.t, encoding.t)
         x = inputs(3, 1, seed=5)
