@@ -504,6 +504,54 @@ class TestSquarePulseWithDephasing:
                 distance = 0.5 * np.abs(np.linalg.eigvalsh((difference + difference.conj().T) / 2))
                 assert distance.sum() <= self.TOL
 
+    @pytest.mark.parametrize("target", ["features", "state"])
+    @pytest.mark.parametrize("planted", [0, 1, 2, 3])
+    def test_an_error_at_any_one_time_sets_the_count(
+        self,
+        planted: int,
+        target: Literal["features", "state"],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """
+        An error of the solver's form planted on one time's states alone sets the count.
+
+        Whichever time carries it, so a count that reads a subset of the times
+        fails for a time outside the subset, whatever the physics.  At ``n``
+        steps the states of time ``planted`` gain ``c M / n²``, with
+        ``M = |11⟩⟨11| − |00⟩⟨00|``: the form ``ρ_n = ρ + B/n²`` that
+        ``step_count`` derives for the chain.  ``M`` moves ``⟨n_0⟩``,
+        ``⟨n_1⟩`` and ``⟨n_0 n_1⟩`` by ``c/n²`` each, and ``½‖M‖₁ = 1``, so with
+        either target the planted part of the estimate at ``R = 2n`` is a third
+        of ``c/n² − c/(4n²)``, that is ``c/R²``.  ``n_u`` is the count without
+        the plant, and ``c = 8 tol n_u²`` puts the plant at ``2 tol`` at
+        ``2 n_u`` and at ``tol/2`` at ``4 n_u``.  The solver's own error is at
+        most about ``tol`` at ``n_u`` and falls as ``1/n²``, so the estimate is
+        at least ``2 tol − tol/4`` at ``2 n_u`` and at most ``tol/2 + tol/16``
+        at ``4 n_u`` (triangle inequality): the count is ``4 n_u``.
+        """
+        times = (0.3 * T, 0.55 * T, 0.8 * T, T)
+        probe = build(
+            chain(2),
+            PulseEncoding(2, omega=OMEGA),
+            gamma=0.5 * OMEGA,
+            n_steps=1,
+            readout_times=times,
+        )
+        x = inputs(3, 2, seed=5)
+        unplanted = probe.step_count(x, tol=self.TOL, target=target)
+        c = 8 * self.TOL * unplanted**2
+        marker = torch.diag(torch.tensor([-1.0, 0.0, 0.0, 1.0], dtype=torch.complex128))
+        solver = probe._evolve_with
+
+        def with_planted_error(delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
+            assert n_steps is not None
+            rho = solver(delta, n_steps).clone()
+            rho[:, planted] += c / n_steps**2 * marker
+            return rho
+
+        monkeypatch.setattr(probe, "_evolve_with", with_planted_error)
+        assert probe.step_count(x, tol=self.TOL, target=target) == 4 * unplanted
+
 
 class TestRampedPrograms:
     """
