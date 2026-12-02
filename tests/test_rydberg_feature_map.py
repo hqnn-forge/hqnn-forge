@@ -865,7 +865,7 @@ class TestShots:
 
         gen2 = torch.Generator().manual_seed(seed)
         delta = feature_map._encoding.detunings(x)
-        rho = feature_map._evolve(delta)
+        rho = feature_map._evolve(delta)[:, 0]  # (samples, n_t = 1, 2^N, 2^N) since #804
         populations = rho.diagonal(dim1=-2, dim2=-1).real.clamp(min=0.0).to(gen2.device)
         frequencies = torch.empty_like(populations)
         for sample in range(populations.shape[0]):

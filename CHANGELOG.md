@@ -602,6 +602,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounds and how it was chosen. `examples/benchmark_rydberg_features.py` imports it from there
   instead of from `hqnn_forge.preprocessing.pca_normalizer`; no value or number changes
   (#780, #801)
+- `readout_times` on `RydbergFeatureMap`: strictly increasing times in µs, up to the
+  `evolution_time` (a later time is read by lengthening the pulse to it), at which the
+  features are read, time-major, `n_t` times as many. Each time
+  is one program of its own, as a device measures destructively: the square pulse of that
+  length, whose state is the long pulse's at that time, or the ramped drive with both edges
+  kept and the plateau shortened (`t_k >= 2 t_ramp`), listed by `RydbergFeatureMap.programs()`
+  for their `device_violations`. Shots are `S` per sample and time, independent between the
+  times; `states()` gains a time axis, `(n_samples, n_t, 2^N, 2^N)`, and `readout` accepts any
+  leading batch axes. `step_count` bounds every time's features (or states), and
+  `get_config()` records the times only when given. `None` and `(evolution_time,)` give the
+  features, shots and step counts of before bit for bit (#804, #807)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
