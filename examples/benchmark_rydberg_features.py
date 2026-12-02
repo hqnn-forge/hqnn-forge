@@ -133,7 +133,8 @@ The grid
 --------
 A grid point is ``(V/Ω, γ/Ω)`` at a fixed pulse area ``ΩT`` (default π,
 ``--omega-t``, "Readout times" below); ``--v-over-omega`` and
-``--gamma-over-omega`` list the values and the grid is their product.  The default γ list starts with ``γ = 0``, the noiseless map.
+``--gamma-over-omega`` list the values and the grid is their product.  The
+default γ list starts with ``γ = 0``, the noiseless map.
 
 * **``V/Ω`` is set through the spacing.**  The nearest-neighbour interaction
   of a chain at spacing ``a`` is ``V = C6/a⁶``, and the blockade radius
@@ -625,21 +626,31 @@ per sample of its own.
   - *Pulse*: the single-atom feature is ``sin²(ΩT s/2)/s²``, not
     ``f(s) = sin²(π s/2)/s²``, and so is arm B's closed form at ``γ = 0``
     ("What ``A − B`` measures" above).  ``f`` falling strictly from 1 at
-    ``Δ = 0`` to 0 at ``Δ_max``, the injectivity of the control, is lost: at
-    ``ΩT = kπ`` with an integer ``k >= 2`` the feature vanishes wherever
+    ``Δ = 0`` to 0 at ``Δ_max`` holds at π alone.  Below π the feature still
+    falls strictly over ``s ∈ [1, 2]``, so the control stays injective, but
+    from ``sin²(ΩT/2) < 1`` and not to 0 (0.0245 to 0.0239 at ``0.1π``).
+    Above π it vanishes at some ``s = 2mπ/ΩT < 2`` (``m`` an integer) and is
+    not monotone, so two inputs give one feature and the injectivity is
+    lost: at ``ΩT = kπ`` with an integer ``k >= 2`` it vanishes wherever
     ``k s`` is even, at ``s = 1`` and ``s = 2`` for ``k = 2`` and inside
-    ``(1, 2)`` for ``k >= 3``, so two inputs give one feature.  *Why
+    ``(1, 2)`` for ``k >= 3``.  *Why
     ``Δ_max = √3 Ω``* (``s = 2`` the first zero of ``f``), *Why ``ΩT = π``*
     and the flat ends ``f ≈ 1 − (Δ/Ω)²`` and ``(3π²/64)(√3 − Δ/Ω)²`` are
     statements about ``π`` as well.
-  - *Noise*: ``⟨n⟩ ≈ 1 − πγ/(8Ω)`` after the π pulse is the π pulse's.  The
+  - *Noise*: ``⟨n⟩ ≈ 1 − πγ/(8Ω)`` after the π pulse is the π pulse's, and
+    so are the control's range under dephasing (0.72 to 0.21 at ``γ = Ω``)
+    and its observed strict decrease in ``Δ_i`` at every rate checked.  The
     neglect of decay needs ``T ≪ τ_r``; ``T`` grows with ``ΩT``, and
     ``T <= τ_r/100 = 1.5`` µs holds for ``Ω >= 2.1 · ΩT/π`` rad/µs, at the
     reference Ω up to ``ΩT = 6π``, instead of ``Ω >= 2.1`` rad/µs.
   - *Readout*: says the same of the injectivity and the decay.  *Hardware
     realism*: Aquila's 4 µs bound the whole pulse, so under ``--device
     aquila`` at the reference Ω ``ΩT <= Ω (4 − t_ramp) = 49.63`` rad,
-    about ``15.8π``, refused before any dataset is loaded above it.
+    about ``15.8π``, refused before any dataset is loaded above it; the
+    ratio ``T/τ_r`` of its *No decay* row grows as ``ΩT/π``.  *Quantum
+    reservoir learning*: "the pulse is ``ΩT = π``, the area of one of the
+    paper's MNIST steps" describes the default; ``--omega-t 5π`` with five
+    readout times is #804's grid of five such steps.
 
   The statements that do not involve ``T`` (the Hamiltonian, the
   dephasing's rate, the strong-dephasing limit, the readout and the
