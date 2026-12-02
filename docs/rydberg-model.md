@@ -21,7 +21,9 @@ swept quantities, and so that the model without interactions stays a closed-form
 | Swept | `V/Ω` through the spacing, and `γ/Ω` | Geometry, Noise |
 
 Everything here is a simulation of an idealised model. Which assumptions a current device
-supports is listed under [Hardware realism](#hardware-realism).
+supports is listed under [Hardware realism](#hardware-realism). How the map relates to quantum
+reservoir learning on such a device (Kornjača, Hu et al. 2024) is under
+[Quantum reservoir learning](#quantum-reservoir-learning).
 
 ## Units
 
@@ -544,6 +546,127 @@ square pulse (see [Encoding](#encoding) and [Pulse](#pulse)):
   to enter global pulse parameters or the positions, and the control without interactions
   would no longer have features that each depend on one input.
 
+## Quantum reservoir learning
+
+With `readout_times`, `RydbergFeatureMap` has the shape of the quantum reservoir that
+Kornjača, Hu et al. (2024) run on Aquila: the data enter the parameters of fixed neutral-atom
+dynamics, nothing in the dynamics is trained, one- and two-point correlators read at several
+times form the embedding, and only a classical model on that embedding is trained. This
+section maps the steps of the paper's pipeline onto hqnn-forge's and states where the two
+differ. It compares pipelines, not results: no number of hqnn-forge is set beside one of the
+paper's (see [The paper's claims](#the-papers-claims)).
+
+Every value quoted from the paper was checked against the text of arXiv:2407.02553**v1**
+(2 July 2024), the only version listed on arXiv when this section was written. Section and
+figure numbers are those of that version; "Suppl." is its supplementary part (Secs. I–IV),
+and an italic name is a heading of its main text. The paper writes its Hamiltonian
+(Eqs. (1)–(2)) in the form of [Hamiltonian](#hamiltonian), with `Ω/2` on the drive and
+`−Δ n_j` for the detuning, so its "Ω = 2π MHz" is `Ω = 2π rad/µs` on this page. Its Pauli
+`Z` has the opposite sign of this page's: the paper's `Z_j = 2 n_j − I_j` is `+1` on `|r⟩`,
+where [Hamiltonian](#hamiltonian)'s `n_i = (1 − Z_i)/2` makes `Z_i` `+1` on `|g⟩`. Below,
+`Z` is the paper's.
+
+### The two pipelines
+
+| Step | Kornjača, Hu et al. (v1) | hqnn-forge |
+|---|---|---|
+| Dimension reduction | For MNIST, PCA fitted on the training data; the components are "shifted and scaled such that they fit [0,1] interval" (Suppl. I.1.1); the tomato-leaf images are downscaled and the time series cut into windows instead | `PCANormalizer`, fitted on the training rows: standardised components, squashed into `(−π, π)` by `π · tanh` (`scale_to_pi`, the default) |
+| Encoding | Local detuning, `α_i Δ_l(t) = Δ_l^max x_i` with a site pattern `α_j ∈ [0, 1]`, beside a global detuning `Δ_g` (Eq. (2), *Co-designed Algorithm*) | `PulseEncoding`, `Δ_i = Δ_max σ(x_i)`, or `GlobalDrivePulseEncoding`, `Δ_i = Δ_local h_i` with a pattern `0 ≤ h_i ≤ 1`, the paper's `α_i` ([Encoding](#encoding)) |
+| Fixed dynamics | From the all-ground state under the Hamiltonian of Eqs. (1)–(2); Ω "ramped up from zero in 0.05 µs" and "ramped down to zero in 0.05 µs" in each instance (Suppl. I.1.2) | `evolve`, the Lindblad equation of [Noise](#noise) with dephasing `γ ≥ 0`, called by `RydbergFeatureMap` with the square pulse or the ramped drive; nothing in it is trained |
+| Readout | `⟨Z_j⟩` and `⟨Z_j Z_k⟩`, `Z_j = 2 n_j − I_j`; the dynamics "is probed in several successive timesteps" (*Co-designed Algorithm*), for MNIST and the position- and local-detuning Santa Fe runs at "5 successive timesteps, each lasting Δt = 0.5 µs" (Suppl. I.1.2), for the tomato-leaf arrays at 5 steps of Δt = 0.3 µs, and for global pulse encoding at 10 steps of Δt = 0.35 µs (same section). Every pair `i < j` in the chain experiments, nearest-neighbour pairs only in 2D (Suppl. I.2.1) | `readout` with `pairs=True`, and `RydbergFeatureMap(..., correlations=True)`: `⟨n_i⟩` and every `⟨n_i n_j⟩`, `i < j`. `readout_times` reads them at several times, one program per time, time-major ([Readout](#readout)) |
+| Shots | "each instance repeated in `N_s` measurement shots" (*Co-designed Algorithm*); "we opt for `N_s ∼ 100` shots per data point" (*Image classification and qubit scaling performance*) | `RydbergFeatureMap.transform(X, shots=S)`: `S` bitstrings per sample and readout time, independent between the times; exact expectation values without `shots` |
+| Trained model | "linear support vector machine (SVM), with the C-SVC algorithm" for classification, linear support vector regression for the time series (Suppl. I.2.2) | The benchmark's linear head (`examples/benchmark_rydberg_features.py`): `LinearClassifier`, `d + 1` parameters on `d` features, trained with BCE by default, a logistic regression |
+
+- **The paper's MNIST grid on the map.** At Ω = 2π rad/µs a step of Δt = 0.5 µs is `ΩΔt = π`, so
+  the five steps are five π pulses. Reading step `k` at `t_k = k Δt` (this page's reading; the
+  paper gives the length of a step, not the times), the square pulse reads them as
+  `PulseEncoding(N, omega=2π, t=2.5)` with `readout_times=(0.5, 1.0, 1.5, 2.0, 2.5)`, that is
+  `T = 5π/Ω` and `(π/Ω, …, 5π/Ω)` at any Ω: no readout time lies after the end of the pulse,
+  so the pulse is lengthened to the last one ([Readout](#readout)). This reproduces the grid,
+  not the experiment: the detunings stay those of the encoding (`Δ_max = √3 Ω`, no global
+  detuning). The programs of `GlobalDrivePulseEncoding` keep both edges ([Pulse](#pulse)), as
+  the paper ramps Ω down at the end of each instance; whether its `Δt` counts the 0.05 µs
+  edges, v1 does not say.
+- **The correlators are the same block in another basis.** With the paper's `Z`,
+  `⟨Z_i⟩ = 2⟨n_i⟩ − 1` and `⟨Z_i Z_j⟩ = 4⟨n_i n_j⟩ − 2⟨n_i⟩ − 2⟨n_j⟩ + 1` (with this page's,
+  `⟨Z_i⟩` changes sign and `⟨Z_i Z_j⟩` does not), so at each time the paper's embedding is an
+  invertible affine map of the features with `correlations=True`. A linear model with a bias
+  represents the same functions of either; a regulariser such as the SVM's `C`, and so what a
+  fit finds, is not invariant under that map. The nearest-neighbour subset of the paper's 2D
+  experiments is not an option here: `correlations` appends every pair.
+
+### Differences
+
+- **Some of the paper's tasks encode into the interactions, not the detunings.** Its
+  *position encoding* moves the atoms so that `V_il = V^(0)(1 + λ x_i)` for a nearest
+  neighbour `l` of `i` (*Co-designed Algorithm*): MNIST puts 8 PCA components into the 8
+  nearest-neighbour interactions of a 9-qubit chain, and the tomato-leaf task encodes pixels
+  into a 2D array (Suppl. I.1.2). Its *global pulse encoding* puts a time window into the
+  profile of the global detuning `Δ_g(t)`. Local detuning, the encoding of this map, is used on
+  hardware for the Santa Fe laser time series (12-qubit chains) and in the simulations of
+  10-class MNIST (Suppl. II.1–II.2, Fig. 5(a), Fig. 6(a)). Here the positions, Ω and `T` are
+  fixed controls, the same for every sample ([Encoding](#encoding)), and the inputs enter the
+  local detunings only, one-signed and without a global detuning. The paper's Santa Fe run
+  sets "Δ_g = 4 MHz" and "Δ_l^max = −8 MHz" (Suppl. I.1.2), so its detuning
+  `Δ_g + Δ_l^max x_i` changes sign at `x_i = 1/2`.
+- **Up to 108 atoms on hardware, against at most 10 in dense simulation here.** The paper
+  reports "system sizes of up to 108 qubits" (abstract), a "9 × 12 rectangular geometry"
+  (*Image classification and qubit scaling performance*, Fig. 3(e)). Its chain experiments
+  run "in parallel on 6 identical parallel chains" of 9 or 12 atoms (Suppl. I.1.2), and it
+  validates its parameter regime in simulation "on small (<16 qubits) 2D QRC systems"
+  (*Image classification and qubit scaling performance*). hqnn-forge holds the density matrix
+  of the whole register, `4^N` entries: `MAX_ATOMS = 10` (16 MiB per matrix). The default
+  sizes of this page are 4 to 6 atoms, the benchmark's `n_atoms` defaults to 4, and the
+  Rydberg runs in `docs/results/` use 4. On hardware, the paper's 9-atom chains and its
+  smallest 2D array, `3 × 3`, are within `MAX_ATOMS`; its 12-atom chains and its larger 2D
+  arrays (up to `9 × 9` in a square, and `9 × 12`) are not. Of the small 2D arrays it
+  simulates for the tomato-leaf task, "3×2, 4×2, 3×3, 4×3, 3×4, 5×3, and 4×4" (Suppl. IV,
+  Fig. 11(a)), the first three are within `MAX_ATOMS` and the other four are not.
+- **Its "universal" regime against this model's defaults.** The paper places its parameters
+  where the mixing scale Ω, the interaction `V`, the encoding scale and the probing frequency
+  `1/Δt` are comparable, `Ω̄ ∼ V̄ ∼ λ̄ ∼ (Δt̄)^−1 ∼ (Δτ̄)^−1` (Suppl. II.2, Eq. (8)), with "up to
+  between a quarter and half a decade of difference between the ratios"; for local detuning
+  the optimum is "concentrated around both of the parameter ratios ∼1" in `Δ_l^max/Ω` and
+  `R_b/a = (V_n.n./Ω)^(1/6)` (Fig. 6(a)). This model does not fix a regime. `V/Ω` is swept
+  over 0.1, 0.3, 1, 3, 10, 30 and 100 ([Geometry](#geometry)), `R_b/a` from 0.68 to 2.15, so
+  only `V/Ω = 1` is `R_b/a = 1`; `Δ_max/Ω = √3`; and the pulse is `ΩT = π`, the area of one
+  of the paper's MNIST steps, with one readout at its end unless `readout_times` adds more.
+  Whether a point of that grid lies in the paper's regime is the paper's criterion, and
+  nothing here tests it.
+- **Its readout model against the heads.** The paper trains a linear SVM whose `C` is chosen
+  by grid search, its results "very weakly dependent on C close to C=1" (Suppl. I.2.2), on
+  10-class and 3-class tasks as well as binary ones, and compares it with a linear SVM on the
+  features it would otherwise encode, a feedforward network of "two hidden layers, each with
+  100 nodes" and a classical spin reservoir. The benchmark's heads are binary: the linear head
+  above and an MLP head `ClassicalBaseline(d, [hidden])`, trained with Adam, MCC early
+  stopping and a threshold that maximises MCC on validation rows, on features standardised per
+  column. The two linear models have the same role and different losses (hinge with `C`
+  against logistic, or focal with `--loss focal`), so they need not agree on the same
+  features.
+- **Time-series prediction, which hqnn-forge does not cover.** The paper predicts the Santa
+  Fe laser series one step ahead from sliding windows, with support vector regression
+  (Fig. 2, Suppl. III). hqnn-forge has no regression head, and end-to-end time-series
+  pipelines are outside its scope (README, *Scope*).
+
+### The paper's claims
+
+The paper reports "competitive performance across various categories of machine learning
+tasks", "Effective and improving learning" with "increasing system sizes of up to 108 qubits",
+and "comparative quantum kernel advantage" on synthetic datasets built from the geometric
+difference between a quantum and a classical kernel (abstract). It calls that advantage
+comparative and adds that "One can similarly construct a synthetic dataset where the classical
+kernel can outperform the quantum kernel" (*Comparative quantum kernel advantage*). Its
+classical kernel there is the classical spin reservoir, "the entanglement-less limit of the
+QRC" (Suppl. I.2.2), which keeps the interactions; the benchmark's arm B switches them off,
+so the two controls measure different things.
+
+These are the paper's statements about its own experiments and simulations; this page neither
+reproduces nor tests them. `RydbergFeatureMap` is a classical simulation of at most
+`MAX_ATOMS` atoms, and nothing it produces bears on computational advantage (see the
+benchmark's [Limits](results/rydberg-features-benchmark.md#limits)). That each step of the
+table has a counterpart says the two pipelines have the same shape, not that they perform
+alike.
+
 ## References
 
 - AWS (2024), "Submit an analog program using QuEra Aquila", *Amazon Braket Developer Guide*,
@@ -570,6 +693,10 @@ square pulse (see [Encoding](#encoding) and [Pulse](#pulse)):
   blackbody-radiation-induced depopulation rates and effective lifetimes of Rydberg nS, nP,
   and nD alkali-metal atoms with n ≤ 80", *Physical Review A* 79, 052504,
   doi:10.1103/PhysRevA.79.052504.
+- Kornjača, Hu, Zhao, Wurtz, Weinberg, Hamdan, Zhdanov, Cantu, Zhou, Bravo et al. (2024),
+  "Large-scale quantum reservoir learning with an analog quantum computer",
+  arXiv:2407.02553, version v1 of 2 July 2024 (53 authors; checked for
+  [Quantum reservoir learning](#quantum-reservoir-learning)).
 - Wurtz, Bylinskii, Braverman, Amato-Grill, Cantu, Huber, Lukin, Liu, Weinberg, Long, Wang,
   Gemelke & Keesling (2023), "Aquila: QuEra's 256-qubit neutral-atom quantum computer",
   arXiv:2306.11727.

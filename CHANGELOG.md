@@ -622,6 +622,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   times never change the pulse: a later time needs a larger `Settings.omega_t`, and the command
   line keeps `ΩT = π` (#810). Arms C and D keep their features and parameter counts. Without
   the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
+- `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
+  atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
+  section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
+  the two encodings, `evolve`, `readout` with `readout_times`, `shots`, the benchmark's linear
+  head), the differences (position and global-pulse encodings, 108 atoms on hardware against
+  `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
+  paper's claims reported as its own (#806, #811)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
