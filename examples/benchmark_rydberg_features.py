@@ -584,12 +584,14 @@ refused, and stale entries that cannot be removed are listed separately
 A power loss shortly after ``os.replace`` can still leave the final ``.npz`` entry empty or
 partially written.  On the next request, ``fetch`` treats an unreadable entry as a cache
 miss, warns, and recomputes the features, replacing the damaged entry.  This costs
-recomputation but does not return a false cache hit.  An entry with a member that does
-not decode (a damaged deflate, LZMA or Zstandard stream, an encrypted member) is
-unreadable too, for ``fetch`` as for ``--prune-cache``; the cache writes uncompressed
-entries, so only a file placed there by something else has one (#800).  Calling ``fsync`` on every
+recomputation but does not return a false cache hit.  Calling ``fsync`` on every
 temporary file and the cache directory would add overhead to every write to guard
 against this rare failure, so the cache does not do so.
+
+An entry with a member that does not decode (a damaged deflate, LZMA or Zstandard
+stream, an encrypted member) is unreadable too, for ``fetch`` as for ``--prune-cache``;
+the cache writes uncompressed entries, so only a file placed there by something else has
+one (#800).
 
 An entry that reads but whose ``features`` cannot be the request's is a miss
 too: ``fetch`` warns, recomputes and replaces it when they are not a matrix,
@@ -2822,6 +2824,10 @@ def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
     KeyError, ValueError, TypeError
         If there is no ``features`` field or it cannot be read as float64
         (the errors :data:`_ENTRY_ERRORS` holds).
+    zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError
+        If the ``features`` member does not decode: a damaged compressed
+        stream, an encrypted member, an unknown compression method
+        (:data:`_MEMBER_DECODE_ERRORS`, with ``ZstdError`` on 3.14+, #800).
     """
     features = np.asarray(stored["features"], dtype=np.float64)
     if features.ndim != 2:

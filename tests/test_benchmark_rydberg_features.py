@@ -2353,7 +2353,7 @@ def _write_damaged_npz(
         What reading the damaged member raises: the decoder's error.
     """
     if compression == "zstd":
-        # getattr: ZIP_ZSTANDARD only exists on 3.14+, which mypy and vermin -t=3.10- check against.
+        # getattr: ZIP_ZSTANDARD only exists on 3.14+, which mypy and vermin -t=3.11- check against.
         method = getattr(zipfile, "ZIP_ZSTANDARD")  # noqa: B009
     else:
         method = {"deflate": zipfile.ZIP_DEFLATED, "lzma": zipfile.ZIP_LZMA}[compression]
