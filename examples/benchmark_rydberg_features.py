@@ -600,6 +600,13 @@ depends on the rows of a request, which it does not have, and only
 ``fetch`` hands them on.  It removes such an entry when it is stale, keeps
 it when it is current, and does not list it as unreadable.
 
+The features a map returns are held to the same rule before they are
+stored: ``fetch`` refuses them with a ``ValueError`` that names the map's
+config, and writes no entry, so a map that returns a NaN or the wrong
+number of rows stops the run instead of leaving an entry that every later
+request rejects and computes again (#799).  It does so with ``--no-cache``
+too, so the heads never see such features, standardised or not.
+
 What the key does not see: the platform string (as ``compare_environment``),
 the packages ``environment()`` does not record, such as a dependency of
 PennyLane or the BLAS behind NumPy, and a change of a recorded package that
@@ -2803,11 +2810,31 @@ def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
     """
     The ``features`` of an entry, as float64, if they can be the features of ``rows`` inputs.
 
+    :func:`_valid_features` of the stored array.
+
+    Raises
+    ------
+    _InvalidFeatures
+        As :func:`_valid_features`.
+    KeyError, ValueError, TypeError
+        If there is no ``features`` field or it cannot be read as float64
+        (the errors :data:`_ENTRY_ERRORS` holds).
+    """
+    return _valid_features(stored["features"], rows)
+
+
+def _valid_features(features: npt.ArrayLike, rows: int) -> FloatArray:
+    """
+    ``features`` as float64, if they can be the features of ``rows`` inputs.
+
     :func:`features_of` hands the heads the features row for row: row ``r``
     is input row ``r``, and :func:`head_features` indexes them with the
-    split's row indices.  So the stored array must be a matrix of shape
+    split's row indices.  So the array must be a matrix of shape
     ``(rows, d)`` with every value finite.  ``d`` is not checked: it is
     known only once ``compute`` has run, and any ``d ≥ 0`` is accepted.
+    :meth:`FeatureCache.fetch` applies this one rule to a stored entry
+    (:func:`_stored_features`, #640) and to the features ``compute``
+    returns before it stores them (#799).
 
     Raises
     ------
@@ -2815,11 +2842,10 @@ def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
         If the array is not two-dimensional, has another number of rows
         than ``rows``, or holds a NaN or an infinity; checked in that
         order, and the message names the first that fails.
-    KeyError, ValueError, TypeError
-        If there is no ``features`` field or it cannot be read as float64
-        (the errors :data:`_ENTRY_ERRORS` holds).
+    ValueError, TypeError
+        If ``features`` cannot be read as float64.
     """
-    features = np.asarray(stored["features"], dtype=np.float64)
+    features = np.asarray(features, dtype=np.float64)
     if features.ndim != 2:
         raise _InvalidFeatures(f"an array of shape {features.shape}, not a matrix")
     if features.shape[0] != rows:
@@ -2922,6 +2948,17 @@ class FeatureCache:
         finite matrix with ``inputs.shape[0]`` rows (:func:`_stored_features`,
         #640), is a miss: it warns naming the file, and the features computed
         instead replace it.
+
+        The features ``compute`` returns are held to the same rule
+        (:func:`_valid_features`) before they are stored or returned, with
+        or without a directory (#799).
+
+        Raises
+        ------
+        ValueError
+            If ``compute(inputs)`` is not a finite matrix with
+            ``inputs.shape[0]`` rows.  The message names ``config`` and the
+            first check that fails; no entry and no ``.part`` file is written.
         """
         path = self.path(inputs, labels, config)
         if path is not None:
@@ -2951,6 +2988,13 @@ class FeatureCache:
         start = time.perf_counter()
         features = np.ascontiguousarray(compute(inputs), dtype=np.float64)
         seconds = time.perf_counter() - start
+        try:
+            _valid_features(features, inputs.shape[0])
+        except _InvalidFeatures as error:
+            raise ValueError(
+                f"the feature map {json.dumps(plain_data(config), sort_keys=True)} returned "
+                f"invalid features for {inputs.shape[0]} input rows ({error}); nothing was stored"
+            ) from error
         if path is not None:
             partial = path.with_name(f"{path.stem}.{os.getpid()}.part")
             with partial.open("wb") as fh:
