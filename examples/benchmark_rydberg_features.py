@@ -664,6 +664,11 @@ recomputation but does not return a false cache hit.  Calling ``fsync`` on every
 temporary file and the cache directory would add overhead to every write to guard
 against this rare failure, so the cache does not do so.
 
+An entry with a member that does not decode (a damaged deflate, LZMA or Zstandard
+stream, an encrypted member) is unreadable too, for ``fetch`` as for ``--prune-cache``;
+the cache writes uncompressed entries, so only a file placed there by something else has
+one (#800).
+
 An entry that reads but whose ``features`` cannot be the request's is a miss
 too: ``fetch`` warns, recomputes and replaces it when they are not a matrix,
 have another number of rows than the input matrix, or hold a NaN or an
@@ -3006,7 +3011,8 @@ try:
 except ImportError:  # compression.zstd is new in Python 3.14
     pass
 
-#: What :meth:`FeatureCache.prune` treats as an unreadable entry.
+#: What :meth:`FeatureCache.prune` and :meth:`FeatureCache.fetch` treat as an
+#: unreadable entry (#800).
 _PRUNE_READ_ERRORS: tuple[type[Exception], ...] = (*_ENTRY_ERRORS, *_MEMBER_DECODE_ERRORS)
 
 
@@ -3031,9 +3037,14 @@ def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
     ------
     _InvalidFeatures
         As :func:`_valid_features`.
-    KeyError, ValueError, TypeError
-        If there is no ``features`` field or it cannot be read as float64
-        (the errors :data:`_ENTRY_ERRORS` holds).
+    OSError, EOFError, zipfile.BadZipFile, KeyError, ValueError, TypeError
+        If there is no ``features`` field, its member fails the CRC check
+        or ends early (a stored entry as well as a compressed one), or it
+        cannot be read as float64 (the errors :data:`_ENTRY_ERRORS` holds).
+    zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError
+        If the ``features`` member does not decode: a damaged compressed
+        stream, an encrypted member, an unknown compression method
+        (:data:`_MEMBER_DECODE_ERRORS`, with ``ZstdError`` on 3.14+, #800).
     """
     return _valid_features(stored["features"], rows)
 
@@ -3159,7 +3170,7 @@ class FeatureCache:
         The stored features with the environment stored beside them, or
         ``compute(inputs)``, timed and stored with this cache's environment.
 
-        An entry that cannot be read (#621), or whose features are not a
+        An entry that cannot be read (#621, #800), or whose features are not a
         finite matrix with ``inputs.shape[0]`` rows (:func:`_stored_features`,
         #640), is a miss: it warns naming the file, and the features computed
         instead replace it.
@@ -3193,7 +3204,7 @@ class FeatureCache:
                     RuntimeWarning,
                     stacklevel=2,
                 )
-            except _ENTRY_ERRORS as error:
+            except _PRUNE_READ_ERRORS as error:
                 warnings.warn(
                     f"feature cache entry {path} is unreadable ({error!r}); recomputing",
                     RuntimeWarning,
