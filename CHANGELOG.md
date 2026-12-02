@@ -630,7 +630,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   summarisers refuse a row whose lines differ in the pulse (`omega_t` or the encoding's `t`).
   `--n-steps` stays the count over the whole pulse; the docstring gives the error at `2π`
   and `5π`, the count that keeps the step of `π`, and which statements of
-  `docs/rydberg-model.md` hold for `ΩT = π` only (#810)
+  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817)
 - `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
   atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
   section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
