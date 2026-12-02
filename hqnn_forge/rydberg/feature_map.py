@@ -2348,14 +2348,15 @@ class RydbergFeatureMap:
         (0.987 to 1.084 over #598's sweep); square, ramped and jittered cases
         do not differ.  For ``target="state"``, in the trace distance from
         the chained ``ρ̄``, the same cases gave 0.989 to 1.019 times a third
-        of ``D(ρ̄_n₀, ρ̄_2n₀)`` at ``2n₀`` and 0.998 to 1.001 times the
-        estimate at the count returned for ``tol = 1e-6``; every count met
-        ``tol`` (largest error ``0.9956 tol``), and it was the features'
-        count in 241 cases, twice it in 176 and four times it in 2.  The
-        opt-in tests ``test_the_count_meets_tol_over_the_sweep_of_768`` in
+        of ``D(ρ̄_n₀, ρ̄_2n₀)`` at ``2n₀`` (all 419 above ``1e-9``) and
+        0.998 to 1.001 times the estimate at the count returned for
+        ``tol = 1e-6``; every count met ``tol`` (largest error
+        ``0.9956 tol``), and it was the features' count in 241 cases, twice
+        it in 176 and four times it in 2.  The opt-in tests
+        ``test_the_count_meets_tol_over_the_sweep_of_768`` in
         ``tests/test_rydberg_lindblad.py`` (``HQNN_FORGE_REPRODUCE=1``) rerun
-        both, and the one for the features checks each of the features'
-        figures above to the digits given (#778).  Before #782, with ``n``
+        both and check each figure above to the digits given, the features'
+        (#778) and the state's with its split (#803).  Before #782, with ``n``
         steps on every segment, #768's 446 cases gave 0.987 to 1.018 at
         ``2n₀`` and 0.9994 to 1.0077 at the count, on inputs it did not
         record.  Under that rule the seeded inputs above kept 443 cases: in
