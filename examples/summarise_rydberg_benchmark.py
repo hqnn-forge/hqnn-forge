@@ -147,9 +147,10 @@ The times are compared as recorded, so a run with ``--readout-times`` of the
 pulse's own duration is kept apart from one without the option, although
 their features agree.
 
-**Two runs on the same folds** (``--against``, #784).  The last two guards
-keep an ideal run and a device run (the runner's ``--device aquila``) out of
-one row, so the two cannot be read as one input.  ``results --against IDEAL``
+**Two runs on the same folds** (``--against``, #784).  The guards of one
+measurement and one device model keep an ideal run and a device run (the
+runner's ``--device aquila``) out of one row, so the two cannot be read as
+one input.  ``results --against IDEAL``
 compares them instead: ``results`` is the device run and ``IDEAL`` a second
 run of the same data, seeds and folds, and **every difference is ``results``
 − ``IDEAL``, device − ideal**, as the output's first line of each section
@@ -162,9 +163,9 @@ unchanged, and ``--permutations`` and ``--seed`` (the mechanism table's) are
 not used.
 
 1. *Each file on its own* passes every guard above, with the messages above.
-   The measurement and the device model are checked per file, not across:
-   across the files they differ by design, and no line of one is pooled into
-   a row of the other.
+   The measurement, the device model and the readout times are checked per
+   file, not across: across the files they may differ by design, and no
+   line of one is pooled into a row of the other.
 2. *Across the files*, before printing anything, the guards of #742 and #753
    (:func:`_check_same_labels`, :func:`_check_same_folds`): a dataset of both
    must have a ``label_bonds`` in common, and each group of both the same
