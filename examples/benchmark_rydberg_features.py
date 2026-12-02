@@ -24,9 +24,11 @@ number of atoms.
     → the same head.
 ``C``
     The inputs themselves → the same two heads: the linear one is then a
-    logistic regression (with the default loss), and the MLP has the
-    parameter count of the MLP head in A, because inputs and features both
-    have width ``N``.
+    logistic regression (with the default loss).  Its heads have the
+    parameter counts of A's when A reads once, because inputs and features
+    then both have width ``N``; with ``--readout-times`` of ``n_t`` times
+    A's features have width ``n_t · N`` and its heads more parameters than
+    C's ("Readout times" below).
 ``D``
     ``⟨Z_i⟩`` of a frozen angle-embedding circuit of ``N`` qubits → the same
     head: the like-for-like gate-based feature map.  Its rotation angles are
@@ -56,9 +58,13 @@ handful of atoms, and no line of the output supports a statement about
 computational advantage.
 
 **Parameter counts are recorded, not offered as proof of a fair
-comparison.**  The heads of A, B, C and D have the same count by
-construction; ``D-hybrid`` has more (its circuit weights), and the fixed
-maps differ in what they compute before the first trainable parameter.
+comparison.**  Without ``--readout-times`` the heads of A, B, C and D have
+the same count by construction; with ``n_t`` readout times those of A and B
+have ``n_t · N + 1`` and ``hidden · (n_t · N + 2) + 1`` against ``N + 1``
+and ``hidden · (N + 2) + 1`` for C and D ("Readout times").  ``D-hybrid`` has
+more (its circuit weights), and the fixed maps differ in what they compute
+before the first trainable parameter.  Every line records its
+``n_parameters`` and ``feature_dim``.
 
 One fold, step by step
 ----------------------
@@ -531,6 +537,76 @@ refuse a row whose lines differ in the detection error, the jitter
 (``σ`` or ``K``) or the encoding (:func:`feature_realism`), as they refuse
 lines measured differently.
 
+Readout times
+-------------
+By default every map of arms A and B reads once, at the end of its pulse.
+``--readout-times t_1 … t_n`` (``Settings.readout_times``, #805) reads it
+at each of ``n_t`` times instead, in the form of
+:class:`~hqnn_forge.rydberg.RydbergFeatureMap`'s ``readout_times`` (#804):
+absolute times in µs from the start of the drive, strictly increasing,
+``0 <= t_1 < … < t_n <= T`` (``T + t_ramp`` with a ramped drive, the line's
+``evolution_time_us``), and with a ramp ``t_1 >= 2 t_ramp``.  Each time is
+a program of its own, as a device reads destructively: the square pulse of
+``t_k``, or the ramped drive with both edges kept and its plateau
+shortened to last ``t_k``
+(:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`; *Readout times*
+in :mod:`hqnn_forge.rydberg.feature_map`).  The features are the blocks of
+the times side by side, time-major: column ``k · N + i`` is ``⟨n_i⟩`` at
+``t_(k+1)``, ``n_t · N`` features in all, which a line records as
+``feature_dim``.  With ``--shots`` every time is read from ``S`` bitstrings
+per sample of its own.
+
+* *No time after the end of the pulse.*  A later time is refused, by
+  :class:`Settings` before any dataset is loaded, as by the map.  **The
+  times never change the pulse** (decided in #805): ``omega_t``, ``T`` and
+  a line's ``evolution_time_us`` are those of the run without them.  To
+  read later, the pulse is lengthened to the last time with a larger
+  ``Settings.omega_t``, and each block is then the features of the same
+  program (#804).  ``n_steps`` stays the count over the whole pulse, so at
+  the same count a longer pulse takes longer steps at every time: on the
+  chain of 4 at ``V/Ω = 1``, read at 0.125 and 0.25 µs with 200 steps, the
+  largest error is 4 times that of ``ΩT = π`` at ``2π`` and 16 times at
+  ``5π`` (1.6e-3 at ``γ = 10 Ω``), the second order of the solver.  The
+  command line keeps ``ΩT = π`` (an option for it is #810), so its times
+  end at ``T = π/Ω``, 0.25 µs at the reference Ω (0.3003 µs with the
+  preset's ramp).
+* *Records.*  The times are part of the map's ``get_config()``, so of every
+  A and B line's ``feature_map``, of its cache key and, with shots, of its
+  shot stream; ``settings`` records them on every line.  Without the option
+  neither holds the key (the map's ``get_config()`` leaves it out at
+  ``None``, and so does :meth:`Settings.as_dict`): a run writes the lines,
+  features, cache keys and shot streams of a run before #805.  The pulse's
+  own duration as the one time gives the same features bit for bit, under a
+  config and cache entries of its own.
+* *Arm B keeps its reuse* (*The grid*): without interactions each block is
+  still the single-atom solution, now at ``t_k`` (#804), a function of its
+  own atom's input alone.
+* *Arms C and D* read no Rydberg map: their features, width ``N``, do not
+  change with the option, and their heads keep their parameter counts
+  (*Arms*).  No count is matched (decided in #805): A − B, the difference
+  the benchmark is for, compares heads of the same count at any ``n_t``,
+  and C's or D's lines would otherwise change with an option their
+  ``feature_map`` does not record.
+* *Device limits.*  Under ``--device`` every program is checked against the
+  device's limits as the pulse is, and a run with a program that breaks one
+  is refused before any dataset is loaded, naming its time; the programs
+  are settings of the run, the same at every grid point.  A program
+  differs from the pulse only in a shorter plateau, so none breaks a bound
+  the pulse keeps (#807).  A line's ``device_violations`` stay the pulse's.
+* *Steps and cost.*  With dephasing each piece between two times takes
+  ``ceil(n_steps / 2^p)`` steps, ``p`` measured against ``T``, so no step is
+  longer than ``T / n_steps`` at any time, as with one readout (#804).  The
+  square pulse is evolved once and read at the times, the cost of its longest
+  program; a ramped drive adds a falling edge per time.  ``feature_seconds``
+  (and ``tuning["feature_seconds"]``) is the time of the whole matrix, every
+  time included.  Measured with ``--quick`` (#805), five times against one:
+  arms A and B's fold matrices took 0.08 s against 0.03 s on the square
+  pulse, and 3.8 s against 1.3 s under ``--device aquila --levels 8
+  --jitter-samples 2`` (its 32 segments per edge, so 4 more falling edges).
+* *Not pooled.*  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
+  refuse a row whose lines differ in their readout times
+  (:func:`feature_readout`), as they refuse lines of different device models.
+
 Feature cache
 -------------
 A fixed map has nothing to fit, so its features are a function of the input
@@ -588,6 +664,11 @@ recomputation but does not return a false cache hit.  Calling ``fsync`` on every
 temporary file and the cache directory would add overhead to every write to guard
 against this rare failure, so the cache does not do so.
 
+An entry with a member that does not decode (a damaged deflate, LZMA or Zstandard
+stream, an encrypted member) is unreadable too, for ``fetch`` as for ``--prune-cache``;
+the cache writes uncompressed entries, so only a file placed there by something else has
+one (#800).
+
 An entry that reads but whose ``features`` cannot be the request's is a miss
 too: ``fetch`` warns, recomputes and replaces it when they are not a matrix,
 have another number of rows than the input matrix, or hold a NaN or an
@@ -599,6 +680,13 @@ number of columns is not checked: it is known only once the map has run
 depends on the rows of a request, which it does not have, and only
 ``fetch`` hands them on.  It removes such an entry when it is stale, keeps
 it when it is current, and does not list it as unreadable.
+
+The features a map returns are held to the same rule before they are
+stored: ``fetch`` refuses them with a ``ValueError`` that names the map's
+config, and writes no entry, so a map that returns a NaN or the wrong
+number of rows stops the run instead of leaving an entry that every later
+request rejects and computes again (#799).  It does so with ``--no-cache``
+too, so the heads never see such features, standardised or not.
 
 What the key does not see: the platform string (as ``compare_environment``),
 the packages ``environment()`` does not record, such as a dependency of
@@ -683,7 +771,8 @@ point (``geometry``, ``grid_shape`` as ``[rows, cols]`` for a grid and
 ``omega``, ``omega_t``, ``evolution_time_us`` (the whole pulse, ``T`` or
 ``T + t_ramp``), ``n_steps``; all ``null`` for arms C, D and ``D-hybrid``)
 and the map's ``get_config()`` (``feature_map``, for a global drive with its
-``device_violations`` and ``register_violations``, "Device realism");
+``device_violations`` and ``register_violations``, "Device realism", and
+with ``--readout-times`` its ``readout_times``, "Readout times");
 ``reused_from_v_over_omega`` and ``reused_from_geometry``
 (identifying the interaction-grid value and the geometry from which an arm B
 record was reused across the grid, both ``null`` if the record was computed
@@ -708,7 +797,8 @@ of step 2 (:func:`pca_degeneracy`: the relative eigenvalue gaps among the
 retained components and at the cutoff, the smallest of them, the
 threshold and the flag ``degenerate``; a degenerate fit makes the
 assignment of components to atoms, and with it ``A − B``, arbitrary);
-every seed (``seeds``, with jitter also ``jitter_seed``); ``feature_dim``,
+every seed (``seeds``, with jitter also ``jitter_seed``); ``feature_dim``
+(``n_t · N`` for arms A and B with ``n_t`` readout times),
 ``raw_constant_columns`` (raw column indices only centred in step 2 despite
 nonzero computed variance) and ``feature_constant_columns`` (the analogous
 indices for step 4, empty when that standardisation is off);
@@ -788,10 +878,12 @@ one small grid point) on the positive control, explicitly selecting
 ``positive-control`` and ignoring conflicting grid, model, dataset-selection,
 and training options; only ``--out``, ``--cache-dir``, ``--no-cache``,
 ``--seed``, ``--standardise``/``--no-standardise``, ``--max-separation-rows``,
-``--separation-seed``, ``--geometry``, ``--grid-cols`` and the device options
-of "Device realism" still apply.  With several geometries it runs the control
-once per geometry, as above.  ``--quick --device aquila --levels L
---jitter-samples K`` is one fold of the preset, to time a run under it.
+``--separation-seed``, ``--geometry``, ``--grid-cols``, the device options
+of "Device realism" and ``--readout-times`` still apply.  With several
+geometries it runs the control once per geometry, as above.  ``--quick
+--device aquila --levels L --jitter-samples K`` is one fold of the preset, to
+time a run under it, and ``--quick --readout-times …`` one of several
+readout times.
 """
 
 from __future__ import annotations
@@ -1097,7 +1189,20 @@ class Settings:
         geometry and ``V/Ω``: a violation of ``min_spacing``, ``region`` or
         ``min_row_spacing``,
         named by :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`
-        with its grid point, is refused too.
+        with its grid point, is refused too.  So must every program of
+        ``readout_times`` (:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`).
+    readout_times:
+        ``None`` (default): every map of arms A and B reads once, at the
+        end of its pulse.  Or ``n_t >= 1`` strictly increasing times in µs
+        from the start of the drive, each a finite number ``>= 0`` (no
+        ``bool``), at most the duration of the pulse (``T = omega_t / omega``,
+        ``T + t_ramp`` with a ramped drive) and, with a ramp, at least
+        ``2 t_ramp``: the form and the bounds of
+        :class:`~hqnn_forge.rydberg.RydbergFeatureMap`'s ``readout_times``
+        (#804), stored as a tuple of floats.  The maps then read at each, and
+        their features are ``n_t`` blocks of ``N``, time-major ("Readout
+        times" in the module docstring).  The times never change the
+        pulse: a later time needs a larger ``omega_t`` (#805).
     arms:
         A subset of :data:`ARMS`.
     hidden:
@@ -1159,6 +1264,7 @@ class Settings:
     t_ramp: float | None = None
     n_ramp_segments: int | None = None
     device: str | None = None
+    readout_times: tuple[float, ...] | None = None
     arms: tuple[str, ...] = ARMS
     hidden: int = 8
     standardise: bool = True
@@ -1317,8 +1423,70 @@ class Settings:
                     )
         else:
             self._check_global_drive()
+        self._check_readout_times()
         if self.device is not None:
             self._check_device()
+
+    def _check_readout_times(self) -> None:
+        """
+        ``readout_times`` as :class:`~hqnn_forge.rydberg.RydbergFeatureMap` takes them (#804).
+
+        A tuple or a list of finite numbers ``>= 0``, at least one, strictly
+        increasing, each at most the duration of the pulse, ``T + t_ramp``
+        (``t_ramp = 0`` for the square pulse), the same sum as the maps'
+        ``evolution_time`` and the line's ``evolution_time_us``, and with a
+        ramp at least ``2 t_ramp``, the program of both edges without a
+        plateau; stored as a tuple of floats.  Checked here, after the
+        encoding, so that a refused run names the field and the index before
+        any dataset is loaded.
+        """
+        times = self.readout_times
+        if times is None:
+            return
+        if not isinstance(times, (tuple, list)):
+            # A TypeError, as the map raises it.
+            raise TypeError(
+                f"readout_times must be None or a tuple or list of times in µs; got {times!r}."
+            )
+        if not times:
+            raise ValueError(
+                "readout_times must hold at least one time; leave it out (None) to read once, "
+                "at the end of the pulse."
+            )
+        for k, t in enumerate(times):
+            if not (
+                isinstance(t, numbers.Real)
+                and not isinstance(t, bool)
+                and math.isfinite(t)
+                and t >= 0
+            ):
+                raise ValueError(
+                    f"readout_times[{k}] must be a finite number >= 0 (µs); got {t!r}."
+                )
+        for k in range(1, len(times)):
+            if times[k] <= times[k - 1]:
+                raise ValueError(
+                    f"readout_times must be strictly increasing; got readout_times[{k - 1}]="
+                    f"{times[k - 1]!r} and readout_times[{k}]={times[k]!r}."
+                )
+        # None with the square pulse, which _check_realism has already required.
+        t_ramp = 0.0 if self.t_ramp is None else float(self.t_ramp)
+        duration = self.evolution_time + t_ramp
+        for k, t in enumerate(times):
+            if t > duration:
+                raise ValueError(
+                    f"readout_times[{k}] must be at most the duration of the pulse, "
+                    f"{duration!r} µs (T = omega_t / omega = {self.evolution_time!r}, plus "
+                    f"t_ramp with a ramp); got {t!r}.  The readout times never change the "
+                    f"pulse: a later time needs a longer one, a larger Settings.omega_t (the "
+                    f"command line keeps omega_t = π, #810)."
+                )
+            if t < 2 * t_ramp:
+                raise ValueError(
+                    f"readout_times[{k}] must be at least 2 * t_ramp = {2 * t_ramp!r} µs, the "
+                    f"program of both edges without a plateau; got {t!r}."
+                )
+        object.__setattr__(self, "readout_times", tuple(float(t) for t in times))
 
     def _check_global_drive(self) -> None:
         """``levels``, ``t_ramp`` and ``n_ramp_segments`` of ``encoding="global-drive"``."""
@@ -1363,7 +1531,12 @@ class Settings:
             raise ValueError(f"n_ramp_segments must be an integer >= 1; got {segments!r}.")
 
     def _check_device(self) -> None:
-        """A device's preset values (:func:`device_preset`), then its limits on the pulse."""
+        """
+        A device's preset values (:func:`device_preset`), then its limits.
+
+        On the pulse, and with arm A or B on the programs of the readout
+        times (:meth:`_check_programs`) and on the register of every grid point.
+        """
         device = self.device
         if device not in DEVICES:
             raise ValueError(f"device must be None or one of {list(DEVICES)}; got {device!r}.")
@@ -1381,9 +1554,10 @@ class Settings:
                 f"settings of the run, the same at each): {'; '.join(violations)}."
             )
         # The register changes with the geometry and V/Ω (not γ/Ω), and is built only where
-        # arm A or B runs, as the shapes above are checked.
+        # arm A or B runs, as the shapes above are checked; so are the readout programs.
         if not {"A", "B"} & set(self.arms):
             return
+        self._check_programs(device)
         refused = [
             f"{geometry} at V/Ω = {v:g}: {'; '.join(found)}"
             for geometry in self.geometries
@@ -1396,6 +1570,46 @@ class Settings:
                 f"device={device!r} refuses the register of {len(refused)} {points}, at its "
                 f"nominal positions (the position jitter is the device's own spread about "
                 f"them, not a setting): {'; '.join(refused)}."
+            )
+
+    def _check_programs(self, device: str) -> None:
+        """
+        Every program of ``readout_times`` against the device's limits (#805).
+
+        A device reads destructively, so time ``t_k`` is a run of its own,
+        the program of :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`
+        (#804): the ramped drive with both edges kept and the plateau
+        shortened to last ``t_k``.  Each is checked with its own
+        :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`,
+        and the run is refused naming the time of every program that breaks a
+        bound.  The programs depend on Ω, ``T``, ``t_ramp`` and the times
+        alone, settings of the run, so they are the same at every grid point,
+        as the pulse is: they are read off the map of the first one.  A
+        program differs from the pulse only in a shorter plateau, so after the
+        pulse's own check none breaks a bound of :data:`DEVICES` (#807); the
+        check holds the run to the programs it reads all the same.
+        """
+        if self.readout_times is None:
+            return
+        programs = feature_map(
+            self,
+            self.v_over_omega[0],
+            self.gamma_over_omega[0],
+            interactions=False,
+            geometry=self.geometries[0],
+        ).programs()
+        refused = []
+        for k, (t, program) in enumerate(zip(self.readout_times, programs, strict=True)):
+            assert isinstance(program, GlobalDrivePulseEncoding)
+            found = program.device_violations(DEVICES[device])
+            if found:
+                refused.append(f"readout_times[{k}] = {t:g} µs: {'; '.join(found)}")
+        if refused:
+            times = "readout time" if len(refused) == 1 else "readout times"
+            raise ValueError(
+                f"device={device!r} refuses the programs of {len(refused)} {times} at every "
+                f"grid point (Ω, T, t_ramp and the readout times are settings of the run, the "
+                f"same at each): {'; '.join(refused)}."
             )
 
     @property
@@ -1421,12 +1635,21 @@ class Settings:
         }
 
     def as_dict(self) -> dict[str, Any]:
-        """Every field as plain data."""
+        """
+        Every field as plain data; ``readout_times`` only when given.
+
+        Without readout times the record is that of a run before #805, as the
+        map's ``get_config()`` leaves the key out then (#804).
+        """
         plain: dict[str, Any] = dataclasses.asdict(self)
         plain["search_space"] = {k: list(v) for k, v in self.search_space.items()}
         plain["geometries"] = list(self.geometries)
         if self.readout_error is not None:
             plain["readout_error"] = list(self.readout_error)
+        if self.readout_times is None:
+            del plain["readout_times"]
+        else:
+            plain["readout_times"] = list(self.readout_times)
         return plain
 
 
@@ -2251,8 +2474,11 @@ def feature_map(
     ``settings.position_jitter`` it averages ``settings.jitter_samples``
     displaced registers drawn from :func:`jitter_seed` of the run; without
     them the map is the one of every run before #775, argument for argument.
-    The two arms differ in the ``interactions`` flag and in nothing else:
-    the same encoding, detection error and jitter, the jitter seed included.
+    With ``settings.readout_times`` it reads at each of them (#804); without,
+    ``readout_times=None``, which its ``get_config()`` leaves out, is the map
+    of before #805.  The two arms differ in the ``interactions`` flag and in
+    nothing else: the same encoding, detection error, jitter and readout
+    times, the jitter seed included.
     """
     gamma = gamma_over_omega * settings.omega
     jitter: dict[str, Any] = (
@@ -2272,6 +2498,7 @@ def feature_map(
         n_steps=settings.n_steps if gamma > 0 else None,
         interactions=interactions,
         readout_error=settings.readout_error,
+        readout_times=settings.readout_times,
         **jitter,
     )
 
@@ -2784,7 +3011,8 @@ try:
 except ImportError:  # compression.zstd is new in Python 3.14
     pass
 
-#: What :meth:`FeatureCache.prune` treats as an unreadable entry.
+#: What :meth:`FeatureCache.prune` and :meth:`FeatureCache.fetch` treat as an
+#: unreadable entry (#800).
 _PRUNE_READ_ERRORS: tuple[type[Exception], ...] = (*_ENTRY_ERRORS, *_MEMBER_DECODE_ERRORS)
 
 
@@ -2803,11 +3031,36 @@ def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
     """
     The ``features`` of an entry, as float64, if they can be the features of ``rows`` inputs.
 
+    :func:`_valid_features` of the stored array.
+
+    Raises
+    ------
+    _InvalidFeatures
+        As :func:`_valid_features`.
+    OSError, EOFError, zipfile.BadZipFile, KeyError, ValueError, TypeError
+        If there is no ``features`` field, its member fails the CRC check
+        or ends early (a stored entry as well as a compressed one), or it
+        cannot be read as float64 (the errors :data:`_ENTRY_ERRORS` holds).
+    zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError
+        If the ``features`` member does not decode: a damaged compressed
+        stream, an encrypted member, an unknown compression method
+        (:data:`_MEMBER_DECODE_ERRORS`, with ``ZstdError`` on 3.14+, #800).
+    """
+    return _valid_features(stored["features"], rows)
+
+
+def _valid_features(features: npt.ArrayLike, rows: int) -> FloatArray:
+    """
+    ``features`` as float64, if they can be the features of ``rows`` inputs.
+
     :func:`features_of` hands the heads the features row for row: row ``r``
     is input row ``r``, and :func:`head_features` indexes them with the
-    split's row indices.  So the stored array must be a matrix of shape
+    split's row indices.  So the array must be a matrix of shape
     ``(rows, d)`` with every value finite.  ``d`` is not checked: it is
     known only once ``compute`` has run, and any ``d ≥ 0`` is accepted.
+    :meth:`FeatureCache.fetch` applies this one rule to a stored entry
+    (:func:`_stored_features`, #640) and to the features ``compute``
+    returns before it stores them (#799).
 
     Raises
     ------
@@ -2815,11 +3068,10 @@ def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
         If the array is not two-dimensional, has another number of rows
         than ``rows``, or holds a NaN or an infinity; checked in that
         order, and the message names the first that fails.
-    KeyError, ValueError, TypeError
-        If there is no ``features`` field or it cannot be read as float64
-        (the errors :data:`_ENTRY_ERRORS` holds).
+    ValueError, TypeError
+        If ``features`` cannot be read as float64.
     """
-    features = np.asarray(stored["features"], dtype=np.float64)
+    features = np.asarray(features, dtype=np.float64)
     if features.ndim != 2:
         raise _InvalidFeatures(f"an array of shape {features.shape}, not a matrix")
     if features.shape[0] != rows:
@@ -2918,10 +3170,21 @@ class FeatureCache:
         The stored features with the environment stored beside them, or
         ``compute(inputs)``, timed and stored with this cache's environment.
 
-        An entry that cannot be read (#621), or whose features are not a
+        An entry that cannot be read (#621, #800), or whose features are not a
         finite matrix with ``inputs.shape[0]`` rows (:func:`_stored_features`,
         #640), is a miss: it warns naming the file, and the features computed
         instead replace it.
+
+        The features ``compute`` returns are held to the same rule
+        (:func:`_valid_features`) before they are stored or returned, with
+        or without a directory (#799).
+
+        Raises
+        ------
+        ValueError
+            If ``compute(inputs)`` is not a finite matrix with
+            ``inputs.shape[0]`` rows.  The message names ``config`` and the
+            first check that fails; no entry and no ``.part`` file is written.
         """
         path = self.path(inputs, labels, config)
         if path is not None:
@@ -2941,7 +3204,7 @@ class FeatureCache:
                     RuntimeWarning,
                     stacklevel=2,
                 )
-            except _ENTRY_ERRORS as error:
+            except _PRUNE_READ_ERRORS as error:
                 warnings.warn(
                     f"feature cache entry {path} is unreadable ({error!r}); recomputing",
                     RuntimeWarning,
@@ -2951,6 +3214,13 @@ class FeatureCache:
         start = time.perf_counter()
         features = np.ascontiguousarray(compute(inputs), dtype=np.float64)
         seconds = time.perf_counter() - start
+        try:
+            _valid_features(features, inputs.shape[0])
+        except _InvalidFeatures as error:
+            raise ValueError(
+                f"the feature map {json.dumps(plain_data(config), sort_keys=True)} returned "
+                f"invalid features for {inputs.shape[0]} input rows ({error}); nothing was stored"
+            ) from error
         if path is not None:
             partial = path.with_name(f"{path.stem}.{os.getpid()}.part")
             with partial.open("wb") as fh:
@@ -4064,6 +4334,77 @@ def _check_one_realism(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]
     )
 
 
+def feature_readout(record: Mapping[str, Any]) -> tuple[float, ...] | None:
+    """
+    The readout times of a line's features, in µs, or ``None`` for one readout at the end.
+
+    Read from the map's settings in the line's ``feature_map``
+    (``feature_map["config"]["readout_times"]``, which the map's
+    ``get_config()`` records only when given, #804).  **A key the line does
+    not have is one readout at the end of the pulse**, as for
+    :func:`feature_realism`: a line written before #805, or by a run without
+    ``--readout-times``, read there, and so do the lines of arms C, D and
+    ``D-hybrid``, which read no Rydberg map.  The times are compared as
+    recorded: ``(T,)`` is kept apart from ``None`` although its features are
+    the same bit for bit, as the drive with continuous levels and
+    ``t_ramp = 0`` is kept apart from the square pulse (#775).
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    times = config.get("readout_times")
+    return None if times is None else tuple(float(t) for t in times)
+
+
+def readout_text(value: tuple[float, ...] | None) -> str:
+    """
+    A :func:`feature_readout` in words, for a refusal.
+
+    ``readout_times [0.125, 0.25] µs``, or ``readout_times none, once at the
+    end of the pulse``.
+    """
+    if value is None:
+        return "readout_times none, once at the end of the pulse"
+    return f"readout_times [{', '.join(format(t, 'g') for t in value)}] µs"
+
+
+def _check_one_readout(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each were read at the same times.
+
+    As :func:`_check_one_measurement`, for :func:`feature_readout` (#805):
+    every line of a row of :func:`summarise` must have the same readout
+    times; otherwise the ``ValueError`` names the dataset, its label bonds,
+    the first such row and each value found there (:func:`readout_text`)
+    with its number of lines, in the order first seen, and how many rows
+    have more than one.  Per row, as there: arms C, D and ``D-hybrid`` read
+    no Rydberg map, and the lines of A and B of one run all have the run's
+    times.
+    """
+    per_row: dict[tuple[Any, ...], dict[tuple[float, ...] | None, int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_readout(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    found_text = "; ".join(
+        f"{readout_text(value)} ({count} lines)" for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} readouts (readout_times) in row "
+        f"{row}: {found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  Its "
+        "mean and spread would pool lines whose features were read at different times; "
+        "summarise each run's lines on their own."
+    )
+
+
 def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     """
     Mean and fold spread of MCC and PR-AUC per dataset, label, geometry, arm, head and grid point.
@@ -4102,17 +4443,21 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     of one since (a stream per matrix), would be of neither kind
     ("Measurement" in the module docstring).  Nor may a row pool lines of
     different device models (#775): another detection error, jitter or
-    encoding gives other features ("Device realism").
+    encoding gives other features ("Device realism"), nor lines read at
+    different times (#805): their features are other blocks, and with
+    ``--readout-times`` of another length another number of them ("Readout
+    times").
 
     Raises
     ------
     ValueError
         If the lines of one row differ in :func:`feature_measurement`,
         ``(measurement, shots, shot_stream)`` (:func:`_check_one_measurement`),
-        or in :func:`feature_realism`, ``(readout_error, position_jitter,
-        jitter_samples, encoding)`` (:func:`_check_one_realism`), naming the
-        dataset, its label bonds, the row and each value found with its
-        number of lines.  Lines of one run never do.
+        in :func:`feature_realism`, ``(readout_error, position_jitter,
+        jitter_samples, encoding)`` (:func:`_check_one_realism`), or in
+        :func:`feature_readout`, ``readout_times`` (:func:`_check_one_readout`),
+        naming the dataset, its label bonds, the row and each value found
+        with its number of lines.  Lines of one run never do.
     """
     labels: dict[str, set[Any]] = {}
     for record in records:
@@ -4135,6 +4480,7 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
         groups.setdefault(key, []).append(record)
     _check_one_measurement(groups)
     _check_one_realism(groups)
+    _check_one_readout(groups)
     total = any(_times_tuning(r) for r in records)
     header = (
         f"{'dataset':22s} {'geometry':10s} {'V/Ω':>6s} {'γ/Ω':>6s} {'arm':8s} {'head':6s} "
@@ -4432,9 +4778,9 @@ def _parser() -> argparse.ArgumentParser:
             "smoke test: run QUICK (one fold, one small grid point) on the positive control, "
             "ignoring conflicting grid, model, dataset-selection, and training options; "
             "only --out, --cache-dir, --no-cache, --seed, --standardise/--no-standardise, "
-            "--max-separation-rows, --separation-seed, --geometry, --grid-cols and the device "
+            "--max-separation-rows, --separation-seed, --geometry, --grid-cols, the device "
             "options (--readout-error, --position-jitter, --jitter-samples, --encoding, "
-            "--levels, --t-ramp, --n-ramp-segments, --device) still apply"
+            "--levels, --t-ramp, --n-ramp-segments, --device) and --readout-times still apply"
         ),
     )
     parser.add_argument(
@@ -4607,6 +4953,20 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--readout-times",
+        type=float,
+        nargs="+",
+        default=None,
+        metavar="T",
+        help=(
+            "times in µs from the start of the drive at which arms A and B read, strictly "
+            "increasing, each at most the duration of the pulse (omega_t / omega, plus t_ramp "
+            "with a ramp) and at least 2 t_ramp; their features are one block of N per time, "
+            "time-major, each time a program of its own (module docstring, Readout times); "
+            "omit to read once, at the end of the pulse"
+        ),
+    )
+    parser.add_argument(
         "--arms",
         nargs="+",
         choices=ARMS,
@@ -4736,8 +5096,9 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     dataset-selection, and training options; only ``--out``, ``--cache-dir``,
     ``--no-cache``, ``--seed``, ``--standardise``/``--no-standardise``,
     ``--max-separation-rows``, ``--separation-seed``, ``--geometry``,
-    ``--grid-cols`` and the device options of "Device realism" still apply
-    (so ``--quick --device aquila`` times a preset run).  With
+    ``--grid-cols``, the device options of "Device realism" and
+    ``--readout-times`` still apply (so ``--quick --device aquila`` times a
+    preset run, and ``--quick --readout-times …`` a run of ``K`` times).  With
     ``positive-control`` among the datasets and several geometries, the
     control is run once per geometry (:func:`labels_of`).
 
@@ -4805,6 +5166,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     max_sep = args.max_separation_rows or None
     geometries = tuple(dict.fromkeys(args.geometry))
     realism = _realism(args, parser)
+    readout_times = None if args.readout_times is None else tuple(args.readout_times)
     if args.quick:
         settings = dataclasses.replace(
             QUICK,
@@ -4814,6 +5176,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             standardise=args.standardise,
             max_separation_rows=max_sep,
             separation_seed=args.separation_seed,
+            readout_times=readout_times,
             **realism,
         )
         names = ["positive-control"]
@@ -4826,6 +5189,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             grid_cols=args.grid_cols,
             n_steps=args.n_steps,
             **{"shots": args.shots, **realism},
+            readout_times=readout_times,
             arms=tuple(args.arms),
             hidden=args.hidden,
             standardise=args.standardise,

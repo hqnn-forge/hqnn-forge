@@ -229,9 +229,30 @@ class TestReadout:
         rho = torch.diag(torch.tensor([0.1, 0.2, 0.3, 0.4], dtype=F64))
         assert readout(rho).tolist() == pytest.approx([0.7, 0.6], rel=1e-15)
 
+    def test_leading_batch_axes_are_read_matrix_by_matrix(self) -> None:
+        """
+        ``(..., 2^N, 2^N)``, e.g. the ``(n_samples, n_times, 2^N, 2^N)`` states of a
+        feature map with readout times (#804): each matrix as if read alone.
+        """
+        generator = torch.Generator().manual_seed(4)
+        a = torch.randn(2, 3, 2, 8, 8, generator=generator, dtype=C128)
+        rho = a @ a.mH
+        features = readout(rho, pairs=True)
+        assert features.shape == (2, 3, 2, 6)
+        for index in np.ndindex(2, 3, 2):
+            assert torch.equal(features[index], readout(rho[index], pairs=True))
+
     @pytest.mark.parametrize(
         "shape",
-        [(4,), (3, 3), (4, 2), (2, 2, 4, 4), (1, 1), (2 ** (MAX_ATOMS + 1), 2 ** (MAX_ATOMS + 1))],
+        [
+            (4,),
+            (3, 3),
+            (4, 2),
+            (2, 2, 4, 2),
+            (2, 2, 3, 3),
+            (1, 1),
+            (2 ** (MAX_ATOMS + 1), 2 ** (MAX_ATOMS + 1)),
+        ],
     )
     def test_rejects_a_matrix_of_the_wrong_shape(self, shape: tuple[int, ...]) -> None:
         with pytest.raises(ValueError, match=r"rho must have shape \(2\^n, 2\^n\)"):

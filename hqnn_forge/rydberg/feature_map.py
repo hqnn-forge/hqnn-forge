@@ -22,7 +22,10 @@ With ``position_jitter`` the third step evolves ``K`` displaced registers and
 reads their mixture ``ρ̄(T)`` (see *Position jitter*).  With a
 :class:`GlobalDrivePulseEncoding` the first step quantises the pattern,
 ``Δ_i = Δ_local · h_i``, and Ω ramps up and down over ``T + t_ramp`` with
-the pulse area ``ΩT`` kept (see *A device-compatible pulse*).
+the pulse area ``ΩT`` kept (see *A device-compatible pulse*).  With
+``readout_times`` the last three steps are taken at each of several times,
+one program per time, and the features of the times stand side by side (see
+*Readout times*).
 
 * **Which input feeds which atom.**  Column ``i`` of ``X`` sets the detuning
   of atom ``i``, the atom at row ``i`` of the register's positions, which is
@@ -307,6 +310,132 @@ up.  Each segment's splitting error is of second order in its own ``dt_k``
 * **Without dephasing** :func:`evolve` is exact and uses no steps; the
   counts change nothing.
 
+Readout times
+-------------
+By default the map reads once, at the end of the drive, at
+:attr:`RydbergFeatureMap.evolution_time` (``T``, or ``T + t_ramp`` for a
+ramped drive).  With ``readout_times=(t_1, …, t_m)``, ``n_t = m`` strictly
+increasing times in µs on the same clock, from the start of the drive to the
+measurement, with ``0 <= t_1 < … < t_m <= evolution_time``, it reads at each
+of them, and the features are the blocks of the single readout side by side,
+**time-major**::
+
+    F = (F(t_1), F(t_2), …, F(t_m)),     F(t_k) = ⟨n_0⟩, …, ⟨n_{N−1}⟩ [, ⟨n_0 n_1⟩, …, ⟨n_{N−2} n_{N−1}⟩]
+
+each block in the order of *Readout and its order*, so column
+``k · w + j`` (``k`` counted from 0) is feature ``j`` at ``t_(k+1)``, with
+``w = N``, or ``N + N(N−1)/2`` with ``correlations``, and ``n_t · w``
+features in all.
+
+**One program per time.**  A device measures destructively: reading the
+atoms ends the run, so a feature at ``t_k`` comes from a run of its own, a
+program that lasts ``t_k`` and is read at its end.  The map simulates these
+programs (:meth:`RydbergFeatureMap.programs`):
+
+* :class:`PulseEncoding`: the square pulse of ``t_k``,
+  ``PulseEncoding(..., t=t_k)``.
+* :class:`GlobalDrivePulseEncoding`: the encoding's drive with **both edges
+  kept and the plateau shortened**, ``GlobalDrivePulseEncoding(..., t=t_k −
+  t_ramp)``: a rising edge of ``t_ramp``, a plateau of ``t_k − 2 t_ramp`` and a
+  falling edge of ``t_ramp``, so it lasts ``t_k`` and has the area
+  ``Ω (t_k − t_ramp)``.  Ω, ``Δ_local``, ``levels``, ``t_ramp`` and
+  ``n_ramp_segments`` are the encoding's, so the slope of the edges, the
+  device's bounded quantity, stays ``Ω / t_ramp``.  The shortest such program
+  is the two edges without a plateau: ``t_k >= 2 t_ramp`` is required, which
+  is the encoding's own ``t_ramp <= t`` for ``t = t_k − t_ramp``.
+* The program of ``t_k = evolution_time`` is the encoding itself, with its
+  own ``T`` (``evolution_time − t_ramp`` rounds and need not give it back).
+
+**No time after the end of the pulse.**  ``t_m <= evolution_time`` is
+required, because the encoding's ``T`` is the unit of two guarantees.  The
+solver steps (*Solver steps per segment*): a segment of ``τ <= T`` takes
+``ceil(n / 2^p)`` steps with ``p >= 0``, none longer than ``T / n``, while a
+longer one would take ``n`` steps longer than that.  And the device check:
+every program lies within the encoding's pulse, which its own
+``device_violations`` checks.  The bound limits no feature.  Program ``k`` is
+built from ``t_k`` and the encoding's settings other than ``T``, none of
+which depends on ``T`` (``Δ_max`` and ``Δ_local`` default to ``√3 Ω``), so
+to read later the pulse is lengthened to the last time,
+``PulseEncoding(..., t=t_m)`` or ``GlobalDrivePulseEncoding(..., t=t_m −
+t_ramp)``: every block is the features of the same program as with a shorter
+pulse, to rounding without dephasing and to the solver's error with it (the
+steps are measured against the longer ``T``).  Five π pulses at Ω, for
+example, are ``PulseEncoding(N, omega=Ω, t=5π/Ω)`` with
+``readout_times=(π/Ω, 2π/Ω, …, 5π/Ω)``.  The injectivity of *Pulse* in
+``docs/rydberg-model.md`` and the neglect of decay (``T ≪ τ_r``) are stated
+for ``ΩT = π``; a longer pulse is a choice of ``T`` like any other.
+
+**Snapshots and programs.**  Under a square pulse the generator ``𝓛`` of the
+master equation is constant, so for ``ρ₀ = |g…g⟩⟨g…g|``::
+
+    ρ(t_k) = e^(𝓛 t_k) ρ₀ = e^(𝓛 (t_k − t_(k−1))) e^(𝓛 t_(k−1)) ρ₀ = e^(𝓛 τ_k) ρ(t_(k−1))
+
+with ``τ_k = t_k − t_(k−1)`` and ``t_0 = 0``: the state at ``t_k`` of one long
+pulse is the state at the end of the program of ``t_k``, and the two readings
+coincide.  The map evolves one pulse, in the pieces ``τ_1, τ_2, …``, each
+from the state the one before returned (:func:`evolve` with ``rho0``), and
+reads after each; so does a :class:`GlobalDrivePulseEncoding` with
+``t_ramp = 0``, whose drive is that square pulse.  Under a ramp they do not
+coincide: the program of ``t_k`` ramps Ω down before it is read, where a
+snapshot of the long pulse would read on the plateau (or an edge).  The programs share the rising edge and the start
+of the plateau, though: program ``k`` is the rising edge, the plateau
+``Ω`` for ``P_k = T_k − t_ramp`` with ``T_k = t_k − t_ramp``, and the falling
+edge.  On the plateau the generator is constant again, so
+``e^(𝓛 P_k) = e^(𝓛 (P_k − P_(k−1))) e^(𝓛 P_(k−1))`` (``P_0 = 0``), and the map
+evolves the rising edge and the plateau in the pieces ``P_1, P_2 − P_1, …``
+and, from the state after piece ``k``, the falling edge, which it reads:
+program ``k``, up to the cut of its plateau.  A plateau piece of zero length
+in the first program (``t_1 = 2 t_ramp``) is left out, as
+:meth:`GlobalDrivePulseEncoding.segments` leaves out a plateau of zero.  The
+cost is that of the longest program and ``n_t`` falling edges, not of all
+programs; the working memory holds the ``n_t`` states of one chunk.
+
+* **How exact.**  Each piece and each segment of an edge is one
+  :func:`evolve` call.  Without dephasing every call is exact, and block
+  ``k`` is the features of program ``k`` to rounding; the first block, whose
+  calls are those of its program, bit for bit.  With dephasing each call is a
+  splitting with its own steps, and block ``k`` is program ``k``'s to the
+  solver's error, which :meth:`RydbergFeatureMap.step_count` bounds on every
+  time.
+* **Steps.**  Every piece and edge segment takes ``ceil(n / 2^p)`` steps by
+  *Solver steps per segment*, ``p`` measured against the encoding's ``T``.
+  No piece is longer than ``T`` (``t_k <= evolution_time``; a plateau piece is
+  at most ``T − t_ramp``), so ``p >= 0`` and **no step is longer than
+  ``T / n_steps`` at any readout time**, and every count is a fixed fraction
+  ``2^(−p)`` of ``n``: the chain of each time is one of the chains
+  :meth:`~RydbergFeatureMap.step_count` derives its estimate for.
+* **The default is unchanged.**  ``readout_times=None`` reads at
+  ``evolution_time`` alone: the encoding's own program, as the one piece
+  ``(Ω, T)`` of a square pulse, or the rising edge, the plateau
+  ``T − t_ramp`` and the falling edge, the :func:`evolve` calls of the map
+  before readout times existed, with the same steps, bit for bit.
+  ``readout_times=(evolution_time,)`` makes the same calls and differs only in
+  :meth:`~RydbergFeatureMap.states` (below) and :meth:`~RydbergFeatureMap.get_config`.
+* **Shots.**  Each time is read from its own runs: ``S`` bitstrings per sample
+  *and* time, ``S · n_t`` per sample in all, drawn from the diagonal of that
+  time's state, independently of the other times.  They are drawn sample by
+  sample and, within a sample, time by time from ``t_1`` on, so the stream
+  does not depend on the chunking, and with one time it is the stream of the
+  map without readout times.  With a detection error the flips follow every
+  bitstring of the call as before, sample by sample and time by time, one
+  ``torch.rand((S, N))`` each, on the shots of that time sorted by basis
+  index.
+* **Jitter.**  The ``K`` registers drawn at construction serve every time;
+  each time reads the mixture ``ρ̄(t_k) = (1/K) Σ_r ρ_r(t_k)``.
+* **The states.**  With readout times :meth:`RydbergFeatureMap.states`
+  returns ``(n_samples, n_t, 2^N, 2^N)``, entry ``[b, k]`` the state read at
+  ``t_(k+1)``, and :func:`readout` of it, flattened behind the sample axis,
+  ``readout(states, pairs=correlations).flatten(start_dim=1)``, is
+  :meth:`~RydbergFeatureMap.transform` (without a detection error): the
+  ``(n_samples, n_t, w)`` features read out row by row are the time-major
+  blocks above.  Without readout times the shape is that of before,
+  ``(n_samples, 2^N, 2^N)``.
+* **Device limits.**  Each program is a pulse of its own, checked by its own
+  :meth:`GlobalDrivePulseEncoding.device_violations` (on request, as the
+  encoding is).  Program ``k`` differs from the encoding only by a plateau
+  shorter by ``evolution_time − t_k``: the same Ω, ``Δ_local`` and slope, and a
+  duration ``t_k <= T + t_ramp``, so it breaks no limit the encoding keeps.
+
 Not an encoding layer
 ---------------------
 :class:`RydbergFeatureMap` is a preprocessing step, like
@@ -359,6 +488,11 @@ __all__ = [
     "PulseEncoding",
     "RydbergFeatureMap",
 ]
+
+#: One readout time as the map evolves it: the ``(Ω, τ)`` segments of its piece,
+#: continued by the next time, and those of its tail, evolved from the end of the
+#: piece and then read (``RydbergFeatureMap._schedule``).
+_Read = tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]
 
 #: Matrix entries one chunk may hold per tensor when ``chunk_size`` is not
 #: given: ``2^20`` ``complex128`` entries are 16 MiB.  A sample of ``N`` atoms
@@ -420,6 +554,49 @@ def _segment_steps(
     module docstring.
     """
     return tuple(-(-n_steps >> _halvings(tau, t)) for _, tau in segments)
+
+
+def _readout_times(value: Any, evolution_time: float, t_ramp: float) -> tuple[float, ...] | None:
+    """
+    ``value`` as the strictly increasing readout times in µs, or ``None``.
+
+    A tuple or a list of finite numbers ``>= 0`` (no tensor, array or bool, as
+    for the times of :func:`evolve`), at least one, each at most
+    ``evolution_time`` and at least ``2 t_ramp``, the program of two edges
+    without a plateau (*Readout times* in the module docstring).
+    """
+    if value is None:
+        return None
+    if not isinstance(value, (tuple, list)):
+        raise TypeError(
+            f"readout_times must be None, a tuple or a list of times in µs; "
+            f"got {type(value).__name__}."
+        )
+    if not value:
+        raise ValueError(
+            "readout_times must hold at least one time; pass None to read at the evolution "
+            "time alone."
+        )
+    times = tuple(_non_negative_number(t, f"readout_times[{k}]") for k, t in enumerate(value))
+    for k in range(1, len(times)):
+        if times[k] <= times[k - 1]:
+            raise ValueError(
+                f"readout_times must be strictly increasing; got readout_times[{k - 1}]="
+                f"{times[k - 1]!r} and readout_times[{k}]={times[k]!r}."
+            )
+    for k, t in enumerate(times):
+        if t > evolution_time:
+            raise ValueError(
+                f"readout_times[{k}] must be at most the evolution time {evolution_time!r} µs, "
+                f"the end of the encoding's pulse; got {t!r}.  To read later, lengthen the "
+                f"encoding's pulse to the last time."
+            )
+        if t < 2 * t_ramp:
+            raise ValueError(
+                f"readout_times[{k}] must be at least 2 * t_ramp = {2 * t_ramp!r} µs, the "
+                f"program of both edges without a plateau; got {t!r}."
+            )
+    return times
 
 
 class PulseEncoding:
@@ -1172,22 +1349,39 @@ class RydbergFeatureMap:
         is: there is no unseeded draw, so ``get_config()`` fixes the
         positions, a map rebuilt from it draws the same ones, and building
         the map takes nothing from torch's global generator.
+    readout_times:
+        ``None`` (default): read once, at :attr:`evolution_time`.  A tuple
+        or list of ``n_t >= 1`` strictly increasing times in µs, from the
+        start of the drive to the measurement, each finite, ``>= 0`` and at
+        most :attr:`evolution_time` (and, with a ramped drive, at least
+        ``2 t_ramp``): the map reads at each, from the program of that time
+        (:meth:`programs`: the square pulse of ``t_k``, or the ramped drive
+        with both edges kept and the plateau shortened to last ``t_k``), and
+        the features are the blocks of the times side by side, time-major
+        (see *Readout times* in the module docstring).
+        ``(evolution_time,)`` gives the features of ``None`` bit for bit.
+        To read after the end of the pulse, lengthen the encoding's ``t`` to
+        the last time; the programs of the earlier times stay the same.
 
     Attributes
     ----------
     n_features_in : int
         Width of the inputs, the number of atoms ``N``.
     n_features_out : int
-        Width of the features: ``N``, or ``N + N(N−1)/2`` with
-        ``correlations=True``.
+        Width of the features: ``n_t · N``, or ``n_t · (N + N(N−1)/2)`` with
+        ``correlations=True``, ``n_t = 1`` without readout times.
     evolution_time : float
         The pulse duration in µs: ``encoding.t``, or ``encoding.duration``
-        (``T + t_ramp``) for a :class:`GlobalDrivePulseEncoding`.
+        (``T + t_ramp``) for a :class:`GlobalDrivePulseEncoding`.  The read
+        time without ``readout_times``, and the latest one allowed with them.
+    readout_times : tuple of float or None
+        The times as given, ``None`` without them.
     register, encoding, c6, gamma, n_steps, interactions, correlations, readout_error
         The settings, read-only; ``readout_error`` as a tuple of two
         ``float`` or ``None``.
     segment_steps : tuple of int or None
-        The step count of each segment of the drive, from ``n_steps``.
+        The step count of each segment of the encoding's drive, from
+        ``n_steps``.
     position_jitter, jitter_samples, jitter_seed
         The jitter settings, read-only: a ``float``, and an ``int`` each or
         ``None`` without jitter.  ``register`` stays the undisplaced one.
@@ -1200,7 +1394,8 @@ class RydbergFeatureMap:
         key the encoding it builds does not take or without one it requires
         (``n_features``, ``omega``; also ``levels`` with ``t_ramp``), or
         ``interactions`` or
-        ``correlations`` is not a ``bool``.
+        ``correlations`` is not a ``bool``, or ``readout_times`` is neither
+        ``None``, a tuple nor a list.
     ValueError
         If the register has more than
         :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms or another number of
@@ -1213,7 +1408,10 @@ class RydbergFeatureMap:
         integer in ``[0, 2^64)``, or either of the two is missing with
         ``position_jitter > 0`` or given with ``position_jitter = 0``; if a
         displaced register has a coupling that is not finite (the message
-        names the realisation); or if positions or an encoding config are
+        names the realisation); if ``readout_times`` is empty, not strictly
+        increasing, or holds a time that is not a finite number ``>= 0``,
+        exceeds :attr:`evolution_time` or is below ``2 t_ramp`` (the message
+        names its index); or if positions or an encoding config are
         refused by :class:`~hqnn_forge.rydberg.AtomRegister`,
         :class:`PulseEncoding` or :class:`GlobalDrivePulseEncoding`.
 
@@ -1247,6 +1445,22 @@ class RydbergFeatureMap:
     >>> rebuilt = RydbergFeatureMap(**noisy.get_config())
     >>> torch.equal(rebuilt.transform(X), noisy.transform(X))
     True
+
+    Read at half the pulse and at its end, one block of ``N`` features per time
+    (``+ 0.0`` prints a last feature that rounds to ``-0.0`` as ``0.0``):
+
+    >>> timed = RydbergFeatureMap(
+    ...     AtomRegister.chain(4, spacing),
+    ...     PulseEncoding(4, omega=omega),
+    ...     c6=DEFAULT_C6,
+    ...     gamma=0.0,
+    ...     interactions=False,
+    ...     readout_times=(0.125, 0.25),
+    ... )
+    >>> [round(v, 3) + 0.0 for v in timed.transform(X)[0].tolist()]  # sin²(π/4) = 0.5 at Δ = 0
+    [0.5, 0.424, 0.424, 0.25, 1.0, 0.437, 0.437, 0.0]
+    >>> timed.states(X).shape  # (n_samples, n_t, 2^N, 2^N)
+    torch.Size([1, 2, 16, 16])
     """
 
     def __init__(
@@ -1263,6 +1477,7 @@ class RydbergFeatureMap:
         position_jitter: float = 0.0,
         jitter_samples: int | None = None,
         jitter_seed: int | None = None,
+        readout_times: tuple[float, ...] | list[float] | None = None,
     ) -> None:
         # Imported here: hqnn_forge.noise imports PennyLane, which the rest of
         # hqnn_forge.rydberg does not need.
@@ -1327,6 +1542,9 @@ class RydbergFeatureMap:
             self._jitter_samples = _positive_integer(jitter_samples, "jitter_samples")
             self._jitter_seed = _seed(jitter_seed, "jitter_seed")
         self._jitter_registers = self._draw_registers()
+        t_ramp = encoding.t_ramp if isinstance(encoding, GlobalDrivePulseEncoding) else 0.0
+        self._readout_times = _readout_times(readout_times, self.evolution_time, t_ramp)
+        self._programs = tuple(self._program(t) for t in self._times())
 
     def _draw_registers(self) -> tuple[AtomRegister, ...]:
         """
@@ -1397,7 +1615,10 @@ class RydbergFeatureMap:
         :meth:`GlobalDrivePulseEncoding.segments`, or ``(Ω, T)`` alone.  A
         function of ``n_steps`` and the encoding, so of :meth:`get_config`.
         With ``gamma = 0`` the counts are given but not used: the evolution
-        is exact.
+        is exact.  With ``readout_times`` these are the counts of the
+        encoding's own program; the map cuts the drive at the readout times
+        and gives every piece its count by the same rule (*Readout times* in
+        the module docstring).
         """
         if self._n_steps is None:
             return None
@@ -1440,9 +1661,100 @@ class RydbergFeatureMap:
 
     @property
     def n_features_out(self) -> int:
-        """Width of the features: ``N``, or ``N + N(N−1)/2`` with ``correlations``."""
+        """
+        Width of the features: ``n_t · N``, or ``n_t · (N + N(N−1)/2)`` with ``correlations``.
+
+        ``n_t`` is the number of readout times, 1 without them.
+        """
+        return len(self._times()) * self._block_width()
+
+    def _block_width(self) -> int:
+        """``N``, or ``N + N(N−1)/2`` with ``correlations``: the features of one readout time."""
         n = self._register.n_atoms
         return n + n * (n - 1) // 2 if self._correlations else n
+
+    @property
+    def readout_times(self) -> tuple[float, ...] | None:
+        """The readout times in µs, as given; ``None`` reads at :attr:`evolution_time` alone."""
+        return self._readout_times
+
+    def _times(self) -> tuple[float, ...]:
+        """The times read, ``(evolution_time,)`` without ``readout_times``."""
+        return (self.evolution_time,) if self._readout_times is None else self._readout_times
+
+    def _program(self, t: float) -> PulseEncoding | GlobalDrivePulseEncoding:
+        """
+        The encoding of the program read at ``t`` µs (*Readout times* in the module docstring).
+
+        The encoding itself at :attr:`evolution_time`; otherwise its square
+        pulse of ``t``, or its ramped drive with ``T = t − t_ramp``, which
+        lasts ``t``.
+        """
+        encoding = self._encoding
+        if t == self.evolution_time:
+            return encoding
+        if isinstance(encoding, GlobalDrivePulseEncoding):
+            return GlobalDrivePulseEncoding(**{**encoding.get_config(), "t": t - encoding.t_ramp})
+        return PulseEncoding(**{**encoding.get_config(), "t": t})
+
+    def programs(self) -> tuple[PulseEncoding | GlobalDrivePulseEncoding, ...]:
+        """
+        The program read at each readout time, as an encoding, in the order of the times.
+
+        For ``t_k``: ``PulseEncoding(..., t=t_k)`` for a square pulse, and
+        ``GlobalDrivePulseEncoding(..., t=t_k − t_ramp)`` for a ramped drive,
+        both edges kept and the plateau shortened so that it lasts ``t_k``
+        (``duration = t_k``), with every other setting the encoding's.  At
+        :attr:`evolution_time`, and without ``readout_times``, it is
+        :attr:`encoding` itself.  Block ``k`` of :meth:`transform` is the
+        features of program ``k`` (*Readout times* in the module docstring):
+        a map built on ``programs()[k]`` without readout times gives them, to
+        rounding without dephasing and to the solver's error with it.  A
+        device runs each program on its own, so each is checked against a
+        device's limits by its own
+        :meth:`GlobalDrivePulseEncoding.device_violations`.
+        """
+        return self._programs
+
+    def _schedule(self) -> tuple[_Read, ...]:
+        """
+        The drive as the map evolves it: one ``(piece, tail)`` per readout time, in order.
+
+        ``piece`` holds the ``(Ω_k, τ_k)`` segments evolved from the state the
+        previous piece left (``|g…g⟩`` for the first), and ``tail`` the
+        segments evolved from the state after ``piece`` before the read; the
+        state after ``piece``, not after ``tail``, goes on to the next piece.
+        A square pulse (or a drive without ramp) is cut at the times, with an
+        empty tail: pieces ``(Ω, t_k − t_(k−1))``.  A ramped drive is the
+        rising edge and the plateau pieces ``P_k − P_(k−1)``, with
+        ``P_k = T_k − t_ramp`` the plateau of program ``k`` (``T_k`` its
+        ``T``), and the falling edge as every tail; a first plateau of zero is
+        left out, as :meth:`GlobalDrivePulseEncoding.segments` leaves it out.
+        With one time at :attr:`evolution_time` these are the encoding's
+        segments in order, each the same pair of floats.
+        """
+        encoding = self._encoding
+        omega = encoding.omega
+        program_t = [program.t for program in self._programs]
+        reads: list[_Read] = []
+        previous = 0.0
+        if isinstance(encoding, GlobalDrivePulseEncoding) and encoding.n_ramp_segments is not None:
+            edges = encoding.n_ramp_segments
+            drive = encoding.segments()
+            rising, falling = drive[:edges], drive[-edges:]
+            for k, t in enumerate(program_t):
+                plateau = t - encoding.t_ramp  # P_k, as segments() computes it
+                if k == 0:
+                    piece = rising + (((omega, plateau),) if plateau > 0 else ())
+                else:
+                    piece = ((omega, plateau - previous),)
+                reads.append((piece, falling))
+                previous = plateau
+            return tuple(reads)
+        for t in program_t:
+            reads.append((((omega, t - previous),), ()))
+            previous = t
+        return tuple(reads)
 
     @property
     def evolution_time(self) -> float:
@@ -1475,48 +1787,73 @@ class RydbergFeatureMap:
     @torch.no_grad()
     def _evolve_with(self, delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
         """
-        ``ρ(T)`` for the detunings of one chunk, shape ``(chunk, N)``, at ``n_steps``.
+        ``ρ(t_k)`` at every readout time for the detunings of one chunk, at ``n_steps``.
 
-        With jitter and interactions, the mixture ``ρ̄ = (1/K) Σ_k ρ_k(T)``
-        of the displaced registers, summed in the order ``k = 0, …, K − 1``
-        and divided by ``K`` once (not at all for ``K = 1``).  Without
+        ``delta`` has shape ``(chunk, N)``, the result
+        ``(chunk, n_t, 2^N, 2^N)``, ``n_t = 1`` without readout times.  With
+        jitter and interactions, the mixture ``ρ̄ = (1/K) Σ_k ρ_k`` of the
+        displaced registers, summed in the order ``k = 0, …, K − 1`` and
+        divided by ``K`` once (not at all for ``K = 1``).  Without
         interactions the positions do not enter, and the register's own
         positions are evolved once, as without jitter.
 
-        Each register is evolved through the drive's segments in time order,
-        segment ``k`` by :func:`evolve` with ``ceil(n_steps / 2^p_k)`` steps
-        (``_segment_steps``, *Solver steps per segment* in the module
-        docstring) from the state the previous one returned; the first starts
-        from ``|g…g⟩``.  A square pulse is one segment with ``n_steps``, the
-        single ``evolve`` call of the map without a ramp.  :meth:`step_count`
-        runs it at other counts than the map's.
+        Each register is evolved through :meth:`_schedule` in time order:
+        every segment of a piece by :func:`evolve` with
+        ``ceil(n_steps / 2^p_k)`` steps (``_segment_steps``, *Solver steps
+        per segment* in the module docstring) from the state the previous one
+        returned, the first from ``|g…g⟩``, and from the state after each
+        piece the segments of its tail, whose end is read.  A square pulse
+        without readout times is one segment with ``n_steps``, the single
+        ``evolve`` call of the map without a ramp.  The Hamiltonian of each
+        Ω is built once per register and chunk.  :meth:`step_count` runs this
+        at other counts than the map's.
         """
         registers = self._registers()
-        segments = self._segments()
-        steps: tuple[int | None, ...] = (
-            (None,) * len(segments)
-            if n_steps is None
-            else _segment_steps(segments, self._encoding.t, n_steps)
-        )
+        schedule = self._schedule()
+        t = self._encoding.t
+
+        def counts(segments: tuple[tuple[float, float], ...]) -> tuple[int | None, ...]:
+            if n_steps is None:
+                return (None,) * len(segments)
+            return _segment_steps(segments, t, n_steps)
+
         total: torch.Tensor | None = None
         for register in registers:
-            rho: torch.Tensor | None = None
-            for (omega, tau), segment_steps in zip(segments, steps, strict=True):
-                hamiltonian = rydberg_hamiltonian(
-                    register,
-                    omega,
-                    delta,
-                    c6=self._c6,
-                    interactions=self._interactions,
-                )
-                if rho is None:  # from |g…g⟩: the one call of a square pulse, unchanged
-                    rho = evolve(hamiltonian, tau, gamma=self._gamma, n_steps=segment_steps)
-                else:
-                    rho = evolve(
-                        hamiltonian, tau, gamma=self._gamma, n_steps=segment_steps, rho0=rho
+            hamiltonians: dict[float, torch.Tensor] = {}
+
+            def step(
+                rho: torch.Tensor | None,
+                segment: tuple[float, float],
+                segment_steps: int | None,
+                register: AtomRegister = register,
+                hamiltonians: dict[float, torch.Tensor] = hamiltonians,
+            ) -> torch.Tensor:
+                omega, tau = segment
+                if omega not in hamiltonians:
+                    hamiltonians[omega] = rydberg_hamiltonian(
+                        register,
+                        omega,
+                        delta,
+                        c6=self._c6,
+                        interactions=self._interactions,
                     )
-            assert rho is not None
-            total = rho if total is None else total + rho
+                hamiltonian = hamiltonians[omega]
+                if rho is None:  # from |g…g⟩: the one call of a square pulse, unchanged
+                    return evolve(hamiltonian, tau, gamma=self._gamma, n_steps=segment_steps)
+                return evolve(hamiltonian, tau, gamma=self._gamma, n_steps=segment_steps, rho0=rho)
+
+            rho: torch.Tensor | None = None
+            reads: list[torch.Tensor] = []
+            for piece, tail in schedule:
+                for segment, segment_steps in zip(piece, counts(piece), strict=True):
+                    rho = step(rho, segment, segment_steps)
+                read = rho
+                for segment, segment_steps in zip(tail, counts(tail), strict=True):
+                    read = step(read, segment, segment_steps)
+                assert read is not None
+                reads.append(read)
+            states = torch.stack(reads, dim=1)
+            total = states if total is None else total + states
         assert total is not None
         return total if len(registers) == 1 else total / len(registers)
 
@@ -1555,36 +1892,42 @@ class RydbergFeatureMap:
     @torch.no_grad()
     def _counts(self, rho: torch.Tensor, shots: int, generator: torch.Generator) -> torch.Tensor:
         """
-        How often each basis state was drawn in ``shots`` bitstrings per sample.
+        How often each basis state was drawn in ``shots`` bitstrings per sample and time.
 
-        The outcome probabilities are the diagonal of ρ; ``counts[b, k]`` is
-        how often basis state ``k`` was drawn for sample ``b`` of the chunk,
-        as ``int64`` on the generator's device.  The samples are drawn one at
-        a time, in order, so the generator's stream does not depend on how
-        they are chunked.
+        ``rho`` has shape ``(chunk, n_t, 2^N, 2^N)``.  The outcome
+        probabilities are the diagonal of ρ; ``counts[b, t, k]`` is how often
+        basis state ``k`` was drawn for sample ``b`` of the chunk at readout
+        time ``t``, as ``int64`` on the generator's device.  The samples are
+        drawn one at a time, in order, and within a sample the times in order,
+        so the generator's stream does not depend on how the samples are
+        chunked, and with one time it is that of the map without readout
+        times.
         """
         # A population can come out of the splitting as −1e-17; a probability cannot.
         populations = rho.diagonal(dim1=-2, dim2=-1).real.clamp(min=0.0).to(generator.device)
         counts = torch.empty(populations.shape, dtype=torch.int64, device=generator.device)
         for sample in range(populations.shape[0]):
-            outcomes = torch.multinomial(
-                populations[sample], shots, replacement=True, generator=generator
-            )
-            counts[sample] = torch.bincount(outcomes, minlength=populations.shape[1])
+            for time in range(populations.shape[1]):
+                outcomes = torch.multinomial(
+                    populations[sample, time], shots, replacement=True, generator=generator
+                )
+                counts[sample, time] = torch.bincount(outcomes, minlength=populations.shape[2])
         return counts
 
     def _estimates(self, counts: torch.Tensor, shots: int) -> torch.Tensor:
         """
         The features estimated from the counts of the basis states.
 
-        The integer counts of each feature are summed first, ``counts @ bits``
+        ``counts`` has shape ``(chunk, n_t, 2^N)``, the result
+        ``(chunk, n_t · w)``: the blocks of the times side by side.  The
+        integer counts of each feature are summed first, ``counts @ bits``
         and the same for the pairs, converted to ``float64``, and divided by
         ``shots`` once without building a dense diagonal state: the estimates
         are the correctly rounded value of ``count / S``, the same bit for bit
         in every chunk as long as the drawn bitstrings are the same.
         """
         features = _populations_to_features(counts.to(torch.float64), pairs=self._correlations)
-        return features / shots
+        return (features / shots).flatten(start_dim=1)
 
     @torch.no_grad()
     def _flip(
@@ -1598,13 +1941,14 @@ class RydbergFeatureMap:
         """
         The counts of the bitstrings read, each bit of each shot flipped.
 
-        For each sample in order: its ``S`` shots as basis indices in
-        ascending order, their bits ``b_i(k)`` (atom 0 the most significant),
-        one ``torch.rand((S, N))`` from ``generator``, row ``s`` for shot
-        ``s`` and column ``i`` for atom ``i``; a 0 reads 1 when ``u < p01``
-        and a 1 reads 0 when ``u < p10`` (it stays 1 when ``u >= p10``).
-        The bits read are put back together into a basis index with the same
-        ordering and counted.
+        ``counts`` has shape ``(n_samples, n_t, 2^N)``.  For each sample in
+        order, and within it each readout time in order: its ``S`` shots as
+        basis indices in ascending order, their bits ``b_i(k)`` (atom 0 the
+        most significant), one ``torch.rand((S, N))`` from ``generator``, row
+        ``s`` for shot ``s`` and column ``i`` for atom ``i``; a 0 reads 1
+        when ``u < p01`` and a 1 reads 0 when ``u < p10`` (it stays 1 when
+        ``u >= p10``).  The bits read are put back together into a basis
+        index with the same ordering and counted.
         """
         n = self._register.n_atoms
         device = counts.device
@@ -1613,11 +1957,12 @@ class RydbergFeatureMap:
         states = torch.arange(2**n, device=device)
         read_counts = torch.empty_like(counts)
         for sample in range(counts.shape[0]):
-            true_bits = bits[torch.repeat_interleave(states, counts[sample])]
-            u = torch.rand((shots, n), generator=generator, dtype=torch.float64, device=device)
-            read = torch.where(true_bits, u >= p10, u < p01)
-            index = (read.to(torch.int64) * weights).sum(dim=1)
-            read_counts[sample] = torch.bincount(index, minlength=2**n)
+            for time in range(counts.shape[1]):
+                true_bits = bits[torch.repeat_interleave(states, counts[sample, time])]
+                u = torch.rand((shots, n), generator=generator, dtype=torch.float64, device=device)
+                read = torch.where(true_bits, u >= p10, u < p01)
+                index = (read.to(torch.int64) * weights).sum(dim=1)
+                read_counts[sample, time] = torch.bincount(index, minlength=2**n)
         return read_counts
 
     @torch.no_grad()
@@ -1641,7 +1986,8 @@ class RydbergFeatureMap:
             ``None`` (default): exact expectation values.  An integer
             ``S >= 1``: each feature is estimated from ``S`` bitstrings
             sampled from the diagonal of that sample's ρ, as the mean of
-            ``b_i`` (and of ``b_i b_j``).  The estimate is unbiased with
+            ``b_i`` (and of ``b_i b_j``); with ``readout_times``, ``S`` per
+            sample and time, independent between the times.  The estimate is unbiased with
             standard error ``√(F(1 − F)/S) ≤ 1/(2√S)`` for a feature of
             value ``F``.  There is no default number of shots.  With a
             ``readout_error`` each bit is flipped as read by a device, and
@@ -1664,7 +2010,8 @@ class RydbergFeatureMap:
             Shape ``(n_samples, n_features_out)``, ``float64``, on the device
             of ``X``, without a gradient: ``⟨n_0⟩, …, ⟨n_{N−1}⟩`` and, with
             ``correlations=True``, the pairs in the order
-            ``(0,1), (0,2), …, (N−2,N−1)``.
+            ``(0,1), (0,2), …, (N−2,N−1)``.  With ``readout_times`` one such
+            block per time, time-major: the block of ``t_1`` first.
 
         Raises
         ------
@@ -1685,11 +2032,12 @@ class RydbergFeatureMap:
           ``complex128`` tensors of ``chunk_size · 4^N`` entries
           (``16 · 4^N`` bytes per sample each; 16 MiB each at the default).
           With ``shots`` and a ``readout_error`` the counts of every sample,
-          ``n_samples · 2^N`` ``int64``, are also held until all bitstrings
-          are drawn, since the flips are drawn after them.  With
+          ``n_samples · n_t · 2^N`` ``int64``, are also held until all
+          bitstrings are drawn, since the flips are drawn after them.  With
           ``position_jitter`` (and interactions) the solver runs once per
           realisation, and the chunk's mixture is one more tensor of that
-          size.
+          size.  With ``readout_times`` the chunk's states at the ``n_t``
+          times are held, ``n_t`` tensors of that size.
         * **Chunked and unchunked results are equal to rounding, not bit for
           bit.**  Every sample is evolved with the same ``T``, γ and
           ``n_steps`` whatever the chunk, and bitstrings are drawn sample by
@@ -1732,12 +2080,13 @@ class RydbergFeatureMap:
         )
         if shots is None or generator is None:
             for start in range(0, n_samples, size):
-                chunk = readout(
-                    self._evolve(delta[start : start + size]), pairs=self._correlations
-                )
-                features[start : start + size] = (
-                    chunk if error is None else self._read_exact(chunk, *error)
-                )
+                rho = self._evolve(delta[start : start + size])
+                # One row per sample and time, (chunk · n_t, 2^N, 2^N): with one time
+                # the (chunk, 2^N, 2^N) read before readout times existed.
+                chunk = readout(rho.flatten(0, 1), pairs=self._correlations)
+                if error is not None:
+                    chunk = self._read_exact(chunk, *error)
+                features[start : start + size] = chunk.reshape(rho.shape[0], -1)
             return features
         if error is None:
             for start in range(0, n_samples, size):
@@ -1747,7 +2096,9 @@ class RydbergFeatureMap:
         # The flips are drawn after every bitstring of the call, so the
         # bitstrings are those drawn without the error (see the module docstring).
         dim = 2**self._register.n_atoms
-        all_counts = torch.empty(n_samples, dim, dtype=torch.int64, device=generator.device)
+        all_counts = torch.empty(
+            n_samples, len(self._times()), dim, dtype=torch.int64, device=generator.device
+        )
         for start in range(0, n_samples, size):
             rho = self._evolve(delta[start : start + size])
             all_counts[start : start + size] = self._counts(rho, shots, generator)
@@ -1761,7 +2112,9 @@ class RydbergFeatureMap:
 
         Without a ``readout_error`` (or with ``(0, 0)``),
         ``readout(feature_map.states(X), pairs=feature_map.correlations)``
-        equals ``feature_map.transform(X)``.  With one, ``readout`` gives the
+        equals ``feature_map.transform(X)``; with ``readout_times`` the
+        states have a time axis, and the readout flattened behind the sample
+        axis, ``readout(...).flatten(start_dim=1)``, equals it.  With one, ``readout`` gives the
         error-free ``⟨n_i⟩`` and ``⟨n_i n_j⟩`` of these states, and
         ``transform`` (without ``shots``) applies the detection error on top:
         ``p01 + c ⟨n_i⟩`` and ``p01² + p01 c (⟨n_i⟩ + ⟨n_j⟩) + c² ⟨n_i n_j⟩``
@@ -1781,7 +2134,7 @@ class RydbergFeatureMap:
         chunk_size:
             Samples evolved at a time, as for :meth:`transform`: it changes
             the states by rounding only.  It bounds the solver's working
-            memory, not the result, which holds ``n_samples · 4^N`` entries.
+            memory, not the result, which holds ``n_samples · n_t · 4^N`` entries.
 
         Returns
         -------
@@ -1790,7 +2143,11 @@ class RydbergFeatureMap:
             ``X``, without a gradient.  Entry ``[b, k, l]`` is ``⟨k|ρ|l⟩`` of
             sample ``b`` in the basis of
             :func:`~hqnn_forge.rydberg.rydberg_hamiltonian` (atom 0 the most
-            significant bit of the index).
+            significant bit of the index).  With ``readout_times``, shape
+            ``(n_samples, n_t, 2^N, 2^N)``: entry ``[b, t]`` is the state of
+            sample ``b`` read at readout time ``t`` (counted from 0), the end
+            of its program (*Readout times* in the module docstring); also for
+            a single time.
 
         Raises
         ------
@@ -1805,10 +2162,13 @@ class RydbergFeatureMap:
         size = self._chunk_size(chunk_size)
         n_samples = delta.shape[0]
         dim = 2**self._register.n_atoms
-        states = torch.empty(n_samples, dim, dim, dtype=torch.complex128, device=delta.device)
+        states = torch.empty(
+            n_samples, len(self._times()), dim, dim, dtype=torch.complex128, device=delta.device
+        )
         for start in range(0, n_samples, size):
             states[start : start + size] = self._evolve(delta[start : start + size])
-        return states
+        # Without readout times the shape of before, (n_samples, 2^N, 2^N).
+        return states[:, 0] if self._readout_times is None else states
 
     @torch.no_grad()
     def step_count(
@@ -1854,6 +2214,20 @@ class RydbergFeatureMap:
         of order ``1/√K``, nor the detection error, which acts after the
         state (``⟨n̂_i⟩ = p01 + c ⟨n_i⟩``: an error ``e`` of ``⟨n_i⟩`` is
         ``c e`` there).
+
+        **With readout times** the target covers every time: the largest error
+        over the samples and the times of every time's ``⟨n_i⟩`` and
+        ``⟨n_i n_j⟩`` (or the largest trace distance of every time's state),
+        so ``tol`` holds for each block of :meth:`transform` and each state
+        of :meth:`states`.  The state read at ``t_k`` is that of a chain of
+        segments too, the pieces of the drive up to ``t_k`` and the tail of
+        ``t_k`` (*Readout times* in the module docstring), each a segment of
+        the encoding's drive or a plateau piece at Ω no longer than ``T``,
+        and so in a band ``p_k >= 0`` with ``n / 2^p_k`` steps: what follows
+        holds for each time's chain, and the starting count is taken over
+        every segment of every chain.  Two times ``τ`` apart make a piece of
+        ``τ``, so close times cost as a short segment does (*The starting
+        count* below): ``n₀`` is at least ``2^P > T/(2τ)``.
 
         **Why the two-run estimate carries over to the chain.**  Segment
         ``k`` (``Ω_k`` for ``τ_k`` µs, Liouvillian ``𝓛_k`` of register
@@ -2120,25 +2494,29 @@ class RydbergFeatureMap:
             return 1
         n_atoms = self._register.n_atoms
         registers = self._registers()
-        segments = self._segments()
+        # Every segment the map evolves: the pieces and tails of every readout time.
+        segments = [segment for read in self._schedule() for part in read for segment in part]
         halvings = [_halvings(tau, self._encoding.t) for _, tau in segments]
+        spreads: dict[float, float] = {}  # W of each Ω, which alone sets the Hamiltonian
         # n₀: the smallest multiple of 2^P at which every segment k, which takes
         # n / 2^p_k steps there, meets its resolution count, from the largest spread W
         # over the registers and samples.
         start = 1
         for (omega, tau), p in zip(segments, halvings, strict=True):
-            spread = 0.0
-            for register in registers:
-                for first in range(0, n_samples, size):
-                    hamiltonian = rydberg_hamiltonian(
-                        register,
-                        omega,
-                        delta[first : first + size],
-                        c6=self._c6,
-                        interactions=self._interactions,
-                    )
-                    spread = max(spread, _spread(_hermitian(hamiltonian)))
-            start = max(start, _starting_count(spread, tau, n_atoms, self._gamma) << p)
+            if omega not in spreads:
+                spread = 0.0
+                for register in registers:
+                    for first in range(0, n_samples, size):
+                        hamiltonian = rydberg_hamiltonian(
+                            register,
+                            omega,
+                            delta[first : first + size],
+                            c6=self._c6,
+                            interactions=self._interactions,
+                        )
+                        spread = max(spread, _spread(_hermitian(hamiltonian)))
+                spreads[omega] = spread
+            start = max(start, _starting_count(spreads[omega], tau, n_atoms, self._gamma) << p)
         unit = 1 << max(halvings)
         start = -(-start // unit) * unit
 
@@ -2150,12 +2528,15 @@ class RydbergFeatureMap:
             )
 
         def features(n_steps: int) -> torch.Tensor:
-            # ⟨n_i⟩ and ⟨n_i n_j⟩ of the state the map reads, whatever `correlations`
-            width = n_atoms + n_atoms * (n_atoms - 1) // 2
+            # ⟨n_i⟩ and ⟨n_i n_j⟩ of the states the map reads at every readout time,
+            # whatever `correlations`
+            width = len(self._times()) * (n_atoms + n_atoms * (n_atoms - 1) // 2)
             out = torch.empty(n_samples, width, dtype=torch.float64, device=delta.device)
             for first in range(0, n_samples, size):
                 rho = self._evolve_with(delta[first : first + size], n_steps)
-                out[first : first + size] = readout(rho, pairs=True)
+                out[first : first + size] = readout(rho.flatten(0, 1), pairs=True).reshape(
+                    rho.shape[0], -1
+                )
             return out
 
         return _doubling_count(start, features, tol)
@@ -2186,11 +2567,18 @@ class RydbergFeatureMap:
             ``σ`` in µm, ``K`` and the seed, or ``0.0``, ``None`` and
             ``None`` without jitter.  The seed fixes the displacements, so
             the rebuilt map draws the same registers.
+        ``readout_times``
+            The times in µs as a list, **only when given**: without them the
+            key is left out, so the config of a map without readout times is
+            the one from before they existed, and so is everything built from
+            it (the cache keys and shot streams of
+            ``examples/benchmark_rydberg_features.py``).  The constructor's
+            default, ``None``, rebuilds it.
 
         The number of shots and the chunk size are arguments of
         :meth:`transform`, not settings of the map, and are not recorded.
         """
-        return {
+        config: dict[str, Any] = {
             "register": self._register.positions.tolist(),
             "encoding": self._encoding.get_config(),
             "c6": self._c6,
@@ -2203,6 +2591,9 @@ class RydbergFeatureMap:
             "jitter_samples": self._jitter_samples,
             "jitter_seed": self._jitter_seed,
         }
+        if self._readout_times is not None:
+            config["readout_times"] = list(self._readout_times)
+        return config
 
     def __repr__(self) -> str:
         return (
@@ -2211,5 +2602,5 @@ class RydbergFeatureMap:
             f"interactions={self._interactions}, correlations={self._correlations}, "
             f"readout_error={self._readout_error!r}, "
             f"position_jitter={self._position_jitter!r}, jitter_samples={self._jitter_samples!r}, "
-            f"jitter_seed={self._jitter_seed!r})"
+            f"jitter_seed={self._jitter_seed!r}, readout_times={self._readout_times!r})"
         )

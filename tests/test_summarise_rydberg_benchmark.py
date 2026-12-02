@@ -1422,6 +1422,70 @@ def test_the_runner_and_the_summariser_read_one_model_alike() -> None:
 
 
 # ---------------------------------------------------------------------------
+# One row, one readout (#805)
+# ---------------------------------------------------------------------------
+
+#: The tail of every refusal of :func:`summary._check_one_readout`.
+READOUT_ADVICE = (
+    "Its spread, intervals and paired tests would pool lines whose features were read at "
+    "different times; summarise each run's lines on their own."
+)
+ONCE_TEXT = "readout_times none, once at the end of the pulse"
+
+
+def test_lines_read_at_other_times_are_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    """
+    A run without ``--readout-times`` and one with two times, of the same data, label, folds,
+    measurement and device model: each of the 3 rows of A and B would pool both.  Refused at
+    the first row of the scores table, naming each value with its number of lines.
+    """
+    once = _modelled(_records())
+    timed = _modelled(_records(), readout_times=[0.125, 0.25])
+    assert _refusal(once + timed, capsys) == (
+        "dataset 'toy' has lines of 2 readouts (readout_times) in row A/linear chain V/Ω=1 "
+        f"γ/Ω=0: {ONCE_TEXT} ({N_FOLDS} lines); readout_times [0.125, 0.25] µs ({N_FOLDS} "
+        "lines) (rows with more than one: 3 of 5).  " + READOUT_ADVICE
+    )
+    five = _modelled(_records(), readout_times=[0.05, 0.1, 0.15, 0.2, 0.25])
+    assert "readout_times [0.05, 0.1, 0.15, 0.2, 0.25] µs (13 lines)" in _refusal(
+        timed + five, capsys
+    )
+    # The end of the pulse given as a time is kept apart from no time, as recorded.
+    assert "readout_times [0.25] µs" in _refusal(
+        once + _modelled(_records(), readout_times=[0.25]), capsys
+    )
+
+
+def test_one_run_with_times_summarises_as_its_lines_without_a_config() -> None:
+    """
+    Per row: in one run with times A and B read at them and C at none, and the output is
+    that of the same lines without any config.  A line without the key, written before
+    #805 or without the option, reads once at the end of the pulse.
+    """
+    timed = _modelled(_records(), readout_times=[0.125, 0.25])
+    before = summary.summarise(_records(), permutations=99, long=True)
+    assert summary.summarise(timed, permutations=99, long=True) == before
+    assert {summary.feature_readout(r) for r in timed} == {(0.125, 0.25), None}
+    assert {summary.feature_readout(r) for r in _modelled(_records()) + _records()} == {None}
+
+
+def test_the_runner_and_the_summariser_read_one_readout_alike() -> None:
+    settings = dataclasses.replace(bench.QUICK, readout_times=(0.05, 0.1, 0.25))
+    found = {}
+    for rep in bench.representations(settings):
+        line = {"feature_map": rep.config}
+        assert summary.feature_readout(line) == bench.feature_readout(line)
+        found[rep.arm] = summary.feature_readout(line)
+    assert found == {
+        "A": (0.05, 0.1, 0.25),
+        "B": (0.05, 0.1, 0.25),
+        "C": None,
+        "D": None,
+        "D-hybrid": None,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Two runs on the same folds (#784)
 # ---------------------------------------------------------------------------
 
