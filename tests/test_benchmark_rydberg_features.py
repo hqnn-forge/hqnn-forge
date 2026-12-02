@@ -2322,6 +2322,66 @@ def _change_id(change: dict[str, Any]) -> str:
     return "-".join(names) + ("-absent" if None in packages.values() else "")
 
 
+#: The compressions :func:`_write_damaged_npz` takes, Zstandard on 3.14+ only.
+_DAMAGED_COMPRESSIONS = [
+    "deflate",
+    "lzma",
+    pytest.param(
+        "zstd",
+        marks=[
+            pytest.mark.may_skip,
+            pytest.mark.skipif(
+                sys.version_info < (3, 14), reason="ZIP_ZSTANDARD needs Python 3.14+"
+            ),
+        ],
+    ),
+]
+
+
+def _write_damaged_npz(
+    path: Path, members: dict[str, Any], compression: str, damaged: str
+) -> type[Exception]:
+    """
+    Write ``members`` to the ``.npz`` file ``path``, each compressed with
+    ``compression`` (``"deflate"``, ``"lzma"`` or, on 3.14+, ``"zstd"``), and
+    damage the start of member ``damaged``'s stream; the other members still
+    read (#634, #800).
+
+    Returns
+    -------
+    type[Exception]
+        What reading the damaged member raises: the decoder's error.
+    """
+    if compression == "zstd":
+        # getattr: ZIP_ZSTANDARD only exists on 3.14+, which mypy and vermin -t=3.10- check against.
+        method = getattr(zipfile, "ZIP_ZSTANDARD")  # noqa: B009
+    else:
+        method = {"deflate": zipfile.ZIP_DEFLATED, "lzma": zipfile.ZIP_LZMA}[compression]
+    with zipfile.ZipFile(path, "w", method) as zf:
+        for name, array in members.items():
+            with zf.open(f"{name}.npy", "w") as member:
+                np.lib.format.write_array(member, np.asanyarray(array), allow_pickle=False)
+    with zipfile.ZipFile(path) as zf:
+        offset = zf.getinfo(f"{damaged}.npy").header_offset
+    raw = bytearray(path.read_bytes())
+    name_len, extra_len = struct.unpack("<HH", raw[offset + 26 : offset + 30])
+    start = offset + 30 + name_len + extra_len
+    if compression == "deflate":
+        # The first byte of the deflate stream: final block of the reserved type 3.
+        raw[start] = 0xFF
+        error: type[Exception] = zlib.error
+    elif compression == "lzma":
+        # Byte 4 of a zip LZMA stream is the lc/lp/pb properties byte; 0xFF is invalid.
+        raw[start + 4] = 0xFF
+        error = lzma.LZMAError
+    else:
+        # The first four bytes of a Zstandard frame are its magic number.
+        raw[start : start + 4] = b"\xff\xff\xff\xff"
+        error = importlib.import_module("compression.zstd").ZstdError
+    path.write_bytes(bytes(raw))
+    return error
+
+
 class TestCache:
     inputs = np.random.default_rng(8).uniform(-3, 3, size=(12, 4))
     labels = np.array([0, 1] * 6)
@@ -2462,6 +2522,117 @@ class TestCache:
             recovered.features,
             _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs),
         )
+
+    @pytest.mark.parametrize("compression", _DAMAGED_COMPRESSIONS)
+    def test_an_entry_whose_features_cannot_be_decoded_is_recomputed(
+        self, tmp_path: Path, compression: str
+    ) -> None:
+        """
+        An entry whose ``features`` member is a damaged compressed stream,
+        one :meth:`FeatureCache.prune` lists as unreadable (#634), is a miss:
+        it warns naming the file, recomputes, and leaves a readable entry in
+        its place (#800).
+        """
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        path = cache.path(self.inputs, self.labels, config)
+        assert path is not None
+        uncached = bench.FeatureCache(None).fetch(self.inputs, self.labels, config, compute)
+        assert calls == [12]
+        np.testing.assert_array_equal(
+            uncached.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+
+        # An entry as fetch writes one, but compressed, with the features
+        # member damaged: only that member fails, with the decoder's error.
+        members = {
+            "features": np.full((12, 4), 7.0),
+            "seconds": np.float64(1.0),
+            "environment": np.array(json.dumps(cache.environment, sort_keys=True)),
+            "code_sha256": np.array(cache.code_sha256),
+        }
+        error = _write_damaged_npz(path, members, compression, "features")
+        assert not issubclass(error, bench._ENTRY_ERRORS)
+        with np.load(path, allow_pickle=False) as stored:
+            assert bench._stored_environment(stored) == cache.environment
+            assert float(stored["seconds"]) == 1.0
+            assert str(stored["code_sha256"]) == cache.code_sha256
+            with pytest.raises(error):
+                stored["features"]
+
+        with pytest.warns(RuntimeWarning, match=re.escape(str(path))) as record:
+            recovered = cache.fetch(self.inputs, self.labels, config, compute)
+        assert len(record) == 1
+        message = str(record[0].message)
+        assert message.startswith(f"feature cache entry {path} is unreadable ({error.__name__}(")
+        assert message.endswith("); recomputing")
+
+        assert recovered.hit is False
+        assert calls == [12, 12]
+        np.testing.assert_array_equal(recovered.features, uncached.features)
+
+        # The entry left behind: one file, no leftover part, written afresh
+        # (uncompressed) and read back as the uncached features.
+        assert list(tmp_path.iterdir()) == [path]
+        with zipfile.ZipFile(path) as zf:
+            assert {info.compress_type for info in zf.infolist()} == {zipfile.ZIP_STORED}
+        with np.load(path, allow_pickle=False) as stored:
+            features = bench._stored_features(stored, self.inputs.shape[0])
+            assert bench._stored_environment(stored) == cache.environment
+            assert str(stored["code_sha256"]) == cache.code_sha256
+        np.testing.assert_array_equal(features, uncached.features)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            again = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (again.hit, calls) == (True, [12, 12])
+        np.testing.assert_array_equal(again.features, uncached.features)
+
+    @pytest.mark.parametrize("raised", [RuntimeError, NotImplementedError])
+    @pytest.mark.parametrize("entry", ["none", "undecodable"])
+    def test_an_error_of_compute_is_not_taken_for_an_unreadable_entry(
+        self, tmp_path: Path, raised: type[Exception], entry: str
+    ) -> None:
+        """
+        ``fetch`` catches the decoders' ``RuntimeError`` and
+        ``NotImplementedError`` only while it reads an entry (#800): raised by
+        ``compute``, with or without an entry it could not read first, they
+        propagate, and nothing is written.
+        """
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        path = cache.path(self.inputs, self.labels, config)
+        assert path is not None
+        calls: list[int] = []
+
+        def compute(x: np.ndarray) -> np.ndarray:
+            calls.append(x.shape[0])
+            raise raised("the feature map failed")
+
+        if entry == "none":
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                with pytest.raises(raised, match="^the feature map failed$"):
+                    cache.fetch(self.inputs, self.labels, config, compute)
+            assert list(tmp_path.iterdir()) == []
+        else:
+            members = {
+                "features": np.full((12, 4), 7.0),
+                "seconds": np.float64(1.0),
+                "environment": np.array(json.dumps(cache.environment, sort_keys=True)),
+                "code_sha256": np.array(cache.code_sha256),
+            }
+            _write_damaged_npz(path, members, "deflate", "features")
+            damaged = path.read_bytes()
+            with (
+                pytest.warns(RuntimeWarning, match="unreadable"),
+                pytest.raises(raised, match="^the feature map failed$"),
+            ):
+                cache.fetch(self.inputs, self.labels, config, compute)
+            assert list(tmp_path.iterdir()) == [path]
+            assert path.read_bytes() == damaged
+        assert calls == [12]
 
     @staticmethod
     def _invalid_features(true: np.ndarray, damage: str) -> np.ndarray:
@@ -3535,20 +3706,9 @@ class TestCache:
             "code_sha256": np.array("0" * 64),
             "environment": np.array(json.dumps({})),
         }
-        # getattr: ZIP_ZSTANDARD only exists on 3.14+, which mypy and vermin -t=3.10- check against.
-        zstd = getattr(zipfile, "ZIP_ZSTANDARD")  # noqa: B009
-        with zipfile.ZipFile(path, "w", zstd) as zf:
-            for name, array in members.items():
-                with zf.open(f"{name}.npy", "w") as member:
-                    np.lib.format.write_array(member, np.asanyarray(array), allow_pickle=False)
-        # The first four bytes of a Zstandard frame are its magic number.
-        with zipfile.ZipFile(path) as zf:
-            offset = zf.getinfo("code_sha256.npy").header_offset
-        raw = bytearray(path.read_bytes())
-        name_len, extra_len = struct.unpack("<HH", raw[offset + 26 : offset + 30])
-        start = offset + 30 + name_len + extra_len
-        raw[start : start + 4] = b"\xff\xff\xff\xff"
-        path.write_bytes(bytes(raw))
+        error = _write_damaged_npz(path, members, "zstd", "code_sha256")
+        with pytest.raises(error), np.load(path, allow_pickle=False) as stored:
+            stored["code_sha256"]
 
         report = bench.FeatureCache(tmp_path).prune()
         assert report.unreadable == (path,)
@@ -3564,17 +3724,7 @@ class TestCache:
             "code_sha256": np.array("0" * 64),
             "environment": np.array(json.dumps({})),
         }
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_LZMA) as zf:
-            for name, array in members.items():
-                with zf.open(f"{name}.npy", "w") as member:
-                    np.lib.format.write_array(member, np.asanyarray(array), allow_pickle=False)
-        # Byte 4 of a zip LZMA stream is the lc/lp/pb properties byte; 0xFF is invalid.
-        with zipfile.ZipFile(path) as zf:
-            offset = zf.getinfo("code_sha256.npy").header_offset
-        raw = bytearray(path.read_bytes())
-        name_len, extra_len = struct.unpack("<HH", raw[offset + 26 : offset + 30])
-        raw[offset + 30 + name_len + extra_len + 4] = 0xFF
-        path.write_bytes(bytes(raw))
+        assert _write_damaged_npz(path, members, "lzma", "code_sha256") is lzma.LZMAError
         with pytest.raises(lzma.LZMAError), np.load(path, allow_pickle=False) as stored:
             stored["code_sha256"]
 
@@ -3586,21 +3736,13 @@ class TestCache:
     def test_prune_lists_a_corrupt_compressed_entry_as_unreadable(self, tmp_path: Path) -> None:
         """A compressed member that fails to inflate does not abort the prune (#634)."""
         path = tmp_path / "compressed.npz"
-        np.savez_compressed(
-            path,
-            features=np.full((12, 4), 1.0),
-            seconds=np.float64(0.5),
-            code_sha256=np.array("0" * 64),
-            environment=np.array(json.dumps({})),
-        )
-        # Overwrite the first byte of the code_sha256 member's deflate stream with
-        # the reserved block type, so reading it raises zlib.error.
-        with zipfile.ZipFile(path) as zf:
-            offset = zf.getinfo("code_sha256.npy").header_offset
-        raw = bytearray(path.read_bytes())
-        name_len, extra_len = struct.unpack("<HH", raw[offset + 26 : offset + 30])
-        raw[offset + 30 + name_len + extra_len] = 0xFF
-        path.write_bytes(bytes(raw))
+        members = {
+            "features": np.full((12, 4), 1.0),
+            "seconds": np.float64(0.5),
+            "code_sha256": np.array("0" * 64),
+            "environment": np.array(json.dumps({})),
+        }
+        assert _write_damaged_npz(path, members, "deflate", "code_sha256") is zlib.error
         with pytest.raises(zlib.error), np.load(path, allow_pickle=False) as stored:
             stored["code_sha256"]
 

@@ -584,7 +584,10 @@ refused, and stale entries that cannot be removed are listed separately
 A power loss shortly after ``os.replace`` can still leave the final ``.npz`` entry empty or
 partially written.  On the next request, ``fetch`` treats an unreadable entry as a cache
 miss, warns, and recomputes the features, replacing the damaged entry.  This costs
-recomputation but does not return a false cache hit.  Calling ``fsync`` on every
+recomputation but does not return a false cache hit.  An entry with a member that does
+not decode (a damaged deflate, LZMA or Zstandard stream, an encrypted member) is
+unreadable too, for ``fetch`` as for ``--prune-cache``; the cache writes uncompressed
+entries, so only a file placed there by something else has one (#800).  Calling ``fsync`` on every
 temporary file and the cache directory would add overhead to every write to guard
 against this rare failure, so the cache does not do so.
 
@@ -2784,7 +2787,8 @@ try:
 except ImportError:  # compression.zstd is new in Python 3.14
     pass
 
-#: What :meth:`FeatureCache.prune` treats as an unreadable entry.
+#: What :meth:`FeatureCache.prune` and :meth:`FeatureCache.fetch` treat as an
+#: unreadable entry (#800).
 _PRUNE_READ_ERRORS: tuple[type[Exception], ...] = (*_ENTRY_ERRORS, *_MEMBER_DECODE_ERRORS)
 
 
@@ -2918,7 +2922,7 @@ class FeatureCache:
         The stored features with the environment stored beside them, or
         ``compute(inputs)``, timed and stored with this cache's environment.
 
-        An entry that cannot be read (#621), or whose features are not a
+        An entry that cannot be read (#621, #800), or whose features are not a
         finite matrix with ``inputs.shape[0]`` rows (:func:`_stored_features`,
         #640), is a miss: it warns naming the file, and the features computed
         instead replace it.
@@ -2941,7 +2945,7 @@ class FeatureCache:
                     RuntimeWarning,
                     stacklevel=2,
                 )
-            except _ENTRY_ERRORS as error:
+            except _PRUNE_READ_ERRORS as error:
                 warnings.warn(
                     f"feature cache entry {path} is unreadable ({error!r}); recomputing",
                     RuntimeWarning,
