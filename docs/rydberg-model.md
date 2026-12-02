@@ -561,7 +561,10 @@ Every value quoted from the paper was checked against the text of arXiv:2407.025
 figure numbers are those of that version; "Suppl." is its supplementary part (Secs. I–IV),
 and an italic name is a heading of its main text. The paper writes its Hamiltonian
 (Eqs. (1)–(2)) in the form of [Hamiltonian](#hamiltonian), with `Ω/2` on the drive and
-`−Δ n_j` for the detuning, so its "Ω = 2π MHz" is `Ω = 2π rad/µs` on this page.
+`−Δ n_j` for the detuning, so its "Ω = 2π MHz" is `Ω = 2π rad/µs` on this page. Its Pauli
+`Z` has the opposite sign of this page's: the paper's `Z_j = 2 n_j − I_j` is `+1` on `|r⟩`,
+where [Hamiltonian](#hamiltonian)'s `n_i = (1 − Z_i)/2` makes `Z_i` `+1` on `|g⟩`. Below,
+`Z` is the paper's.
 
 ### The two pipelines
 
@@ -584,8 +587,9 @@ and an italic name is a heading of its main text. The paper writes its Hamiltoni
   detuning). The programs of `GlobalDrivePulseEncoding` keep both edges ([Pulse](#pulse)), as
   the paper ramps Ω down at the end of each instance; whether its `Δt` counts the 0.05 µs
   edges, v1 does not say.
-- **The correlators are the same block in another basis.** `⟨Z_i⟩ = 2⟨n_i⟩ − 1` and
-  `⟨Z_i Z_j⟩ = 4⟨n_i n_j⟩ − 2⟨n_i⟩ − 2⟨n_j⟩ + 1`, so at each time the paper's embedding is an
+- **The correlators are the same block in another basis.** With the paper's `Z`,
+  `⟨Z_i⟩ = 2⟨n_i⟩ − 1` and `⟨Z_i Z_j⟩ = 4⟨n_i n_j⟩ − 2⟨n_i⟩ − 2⟨n_j⟩ + 1` (with this page's,
+  `⟨Z_i⟩` changes sign and `⟨Z_i Z_j⟩` does not), so at each time the paper's embedding is an
   invertible affine map of the features with `correlations=True`. A linear model with a bias
   represents the same functions of either; a regulariser such as the SVM's `C`, and so what a
   fit finds, is not invariant under that map. The nearest-neighbour subset of the paper's 2D
