@@ -1033,6 +1033,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the seeded inputs gave 0.953 for a single atom. The opt-in features sweep
   (`HQNN_FORGE_REPRODUCE=1`) now checks each figure the paragraph quotes for the features to its
   last digit, where it had allowed any ratio from 0.9 to 1.1 (#778, #802)
+- The opt-in state sweep behind the *Measured* paragraph of `RydbergFeatureMap.step_count`
+  (`HQNN_FORGE_REPRODUCE=1`) now checks each figure the paragraph quotes for `target="state"`
+  to its last digit, and the split of the state's count against the features' count (241, 176
+  and 2 cases), where it had allowed any ratio from 0.9 to 1.1 and not checked the split. Its
+  recorded run reproduces every figure, under the declared floors as well, and the paragraph
+  now says that both opt-in tests check their figures (#803, #814)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
