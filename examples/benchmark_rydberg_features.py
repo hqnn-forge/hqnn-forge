@@ -2821,9 +2821,10 @@ def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
         If the array is not two-dimensional, has another number of rows
         than ``rows``, or holds a NaN or an infinity; checked in that
         order, and the message names the first that fails.
-    KeyError, ValueError, TypeError
-        If there is no ``features`` field or it cannot be read as float64
-        (the errors :data:`_ENTRY_ERRORS` holds).
+    OSError, EOFError, zipfile.BadZipFile, KeyError, ValueError, TypeError
+        If there is no ``features`` field, its member fails the CRC check
+        or ends early (a stored entry as well as a compressed one), or it
+        cannot be read as float64 (the errors :data:`_ENTRY_ERRORS` holds).
     zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError
         If the ``features`` member does not decode: a damaged compressed
         stream, an encrypted member, an unknown compression method
