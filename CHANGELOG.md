@@ -1068,6 +1068,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and 2 cases), where it had allowed any ratio from 0.9 to 1.1 and not checked the split. Its
   recorded run reproduces every figure, under the declared floors as well, and the paragraph
   now says that both opt-in tests check their figures (#803, #814)
+- `RydbergFeatureMap.step_count` raises a `RuntimeError` before its first run when the smallest
+  count it can return takes so many solver steps that their rounding, about one machine epsilon
+  (`2^-52`) per step, is above `tol`: no count it tries could then be backed by the two-run
+  estimate, which does not see rounding. The message names the shortest segment, its `p` and the
+  start `n₀`. A segment far shorter than the pulse forces `n₀ >= 2^p` (every count a multiple
+  of `2^P`), and such a map had run `n₀` steps without end and without an error: a ramp edge of
+  `6e-17` µs (`p = 51`), or readout times one float apart (`p = 52`). Below that line the count
+  is unchanged (#808)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

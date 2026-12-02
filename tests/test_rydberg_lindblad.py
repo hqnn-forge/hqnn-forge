@@ -15,7 +15,9 @@ subset (the whole sweep opt-in, ``HQNN_FORGE_REPRODUCE=1``), and
 jittered register, against the chained exponential of the Liouvillian per
 segment, with the per-segment step counts of #782, and with
 ``target="state"`` (#774) by the trace distance of the mixture ``ρ̄`` there
-(#768's sweep opt-in for both, ``HQNN_FORGE_REPRODUCE=1``).
+(#768's sweep opt-in for both, ``HQNN_FORGE_REPRODUCE=1``), and its refusal
+of a start whose rounding, one machine epsilon per solver step, is above
+``tol`` (#808), with a short ramp edge and with close readout times.
 
 Every expected value is obtained another way than the solver obtains it:
 
@@ -2881,6 +2883,225 @@ class TestFeatureMapStepCountForTheState:
         feature_map, x = self.MAPS.build(self.CASES[0])
         with pytest.raises(TypeError, match="positional"):
             feature_map.step_count(x, 1e-6, "state")  # type: ignore[misc, arg-type]
+
+
+class TestFeatureMapStepCountRefusesAnUnbackedStart:
+    """
+    ``RydbergFeatureMap.step_count`` (#808) refuses, before its first run, a
+    start ``n₀`` at which ``ε S(2n₀) > tol``: ``S(n)`` the solver steps of
+    the chain read last at ``n``, ``Σ_k n / 2^p_k`` over its segments, and
+    ``ε = 2^-52`` the rounding of a step (*Counts the estimate cannot back*
+    in its docstring).  A short ramp edge and two close readout times are
+    the two ways to a short segment, whose ``p`` forces ``n₀ >= 2^p``.
+    Every ``S`` is typed in from the segments, with ``p`` from
+    :func:`halvings`; the solver is replaced, so a test that would run the
+    unfixed doubling fails at its first run instead of running ``2^51``
+    steps.
+    """
+
+    OMEGA = 4.0 * math.pi
+    T = math.pi / OMEGA
+    EPS = 2.0**-52  # float64's machine epsilon, the rounding of a step
+
+    def one_atom(self, encoding: GlobalDrivePulseEncoding, **kwargs: object) -> RydbergFeatureMap:
+        return RydbergFeatureMap(
+            ONE_ATOM,
+            encoding,
+            c6=DEFAULT_C6,
+            gamma=self.OMEGA,
+            n_steps=1,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    def plateau_count(self, tau: float, x: float) -> int:
+        """``c = ceil(2τ (W + γ/2))`` of one atom at Ω, ``W = √(Ω² + Δ²)``, ``Δ = √3 σ(x) Ω``."""
+        delta = math.sqrt(3) * self.OMEGA / (1 + math.exp(-x))
+        return math.ceil(2 * tau * (math.hypot(self.OMEGA, delta) + self.OMEGA / 2))
+
+    @staticmethod
+    def no_run(delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
+        raise AssertionError(f"step_count ran the map at {n_steps} steps before refusing")
+
+    def assert_refused(
+        self,
+        feature_map: RydbergFeatureMap,
+        target: Literal["features", "state"],
+        tol: float,
+        *,
+        tau: float,
+        p: int,
+        steps: int,
+    ) -> None:
+        with pytest.raises(RuntimeError, match="the two-run estimate does not see it") as info:
+            feature_map.step_count([[0.3]], tol=tol, target=target)
+        message = str(info.value)
+        start = 2**p
+        assert f"shortest segment, {tau!r} µs" in message
+        assert f"has p = {p} " in message
+        assert f"n₀ = {start} steps" in message
+        assert f"smallest count it can return, {2 * start}, takes {steps} solver steps" in message
+        assert f"is {self.EPS * steps:.3g}" in message
+        assert f"tol={tol:g}" in message
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_a_short_ramp_edge_is_refused_before_any_run(
+        self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
+    ) -> None:
+        """
+        ``main``'s path (#808): one segment per edge of ``6e-17`` µs at
+        ``T = π/Ω = 0.25`` µs, so ``p = 51``.  The plateau (``p = 0``) needs
+        ``c ≈ 12`` steps and each edge 1, both below ``2^51``, so
+        ``n₀ = 2^51``; at ``2n₀`` the plateau takes ``2^52`` steps and each
+        edge ``2^52 / 2^51 = 2``: ``S = 2^52 + 4`` and ``ε S = 1 + 2^-50``,
+        above any ``tol`` below 1.
+        """
+        t_ramp = 6e-17
+        encoding = GlobalDrivePulseEncoding(
+            1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=1
+        )
+        p = halvings(t_ramp, self.T)
+        assert (p, halvings(self.T - t_ramp, self.T)) == (51, 0)
+        assert self.plateau_count(self.T - t_ramp, 0.3) < 2**p
+        steps = 2**52 + 4
+        assert self.EPS * steps == 1 + 2.0**-50
+        feature_map = self.one_atom(encoding)
+        monkeypatch.setattr(feature_map, "_evolve_with", self.no_run)
+        self.assert_refused(feature_map, target, 1e-6, tau=t_ramp, p=p, steps=steps)
+        self.assert_refused(feature_map, target, 0.5, tau=t_ramp, p=p, steps=steps)
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_close_readout_times_are_refused_before_any_run(
+        self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
+    ) -> None:
+        """
+        #804's path (#808): Aquila's edge, ``t_ramp = 0.0503`` µs in 4
+        segments (``τ_e = 0.012575``, ``p = 4``), read at ``0.2``, the float
+        below ``evolution_time = 0.3003`` and ``evolution_time``.  The
+        plateau of program ``k`` is ``P_k = (t_k − t_ramp) − t_ramp``, of
+        the last the encoding's ``T − t_ramp``, and the pieces are
+        ``P_1``, ``P_2 − P_1`` and ``P_3 − P_2``, the last one ulp of the
+        clock: ``5.55e-17`` µs, ``p = 52``.  The chain read last is the
+        rising edge, the three pieces and the falling edge; every segment
+        needs less than ``2^52`` (the longest, ``P_1``, has ``p = 1``).
+        """
+        t_ramp, end = 0.0503, self.T + 0.0503
+        encoding = GlobalDrivePulseEncoding(
+            1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=4
+        )
+        assert encoding.duration == end
+        times = (0.2, math.nextafter(end, 0.0), end)
+        plateaus = [(times[0] - t_ramp) - t_ramp, (times[1] - t_ramp) - t_ramp, self.T - t_ramp]
+        pieces = [plateaus[0], plateaus[1] - plateaus[0], plateaus[2] - plateaus[1]]
+        edge = [t_ramp / 4] * 4
+        chain = edge + pieces + edge
+        p = halvings(pieces[2], self.T)
+        assert (p, halvings(pieces[1], self.T), halvings(edge[0], self.T)) == (52, 1, 4)
+        assert pieces[2] == math.ulp(end)
+        assert max(halvings(tau, self.T) for tau in chain) == p
+        assert self.plateau_count(pieces[1], 0.3) * 2 < 2**p
+        steps = sum(2 ** (p + 1) >> halvings(tau, self.T) for tau in chain)
+        feature_map = self.one_atom(encoding, readout_times=times)
+        monkeypatch.setattr(feature_map, "_evolve_with", self.no_run)
+        self.assert_refused(feature_map, target, 1e-6, tau=pieces[2], p=p, steps=steps)
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_the_line_is_one_epsilon_per_step_at_tol(
+        self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
+    ) -> None:
+        """
+        An edge of ``0.9 T/2^23`` (``p = 23``) gives ``n₀ = 2^23`` and, at
+        ``2n₀ = 2^24``, ``S = 2^24 + 2 · 2``, so ``ε S = 2^-28 + 2^-50``
+        exactly.  At that ``tol`` the start is kept and the doubling runs
+        from ``n₀``; one float below it, the start is refused before any
+        run.  The solver is replaced by one that returns ``|g⟩⟨g|`` at every
+        count (an estimate of 0), so the kept start returns ``2n₀`` after
+        the two runs at ``n₀`` and ``2n₀``, without ``2^24`` real steps.
+        """
+        t_ramp = 0.9 * self.T / 2**23
+        encoding = GlobalDrivePulseEncoding(
+            1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=1
+        )
+        p = halvings(t_ramp, self.T)
+        assert p == 23
+        steps = 2**24 + 2 * 2
+        line = self.EPS * steps
+        assert line == 2.0**-28 + 2.0**-50
+        runs: list[int | None] = []
+
+        def ground(delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
+            runs.append(n_steps)
+            rho = torch.zeros(delta.shape[0], 1, 2, 2, dtype=C128)
+            rho[..., 0, 0] = 1.0
+            return rho
+
+        feature_map = self.one_atom(encoding)
+        monkeypatch.setattr(feature_map, "_evolve_with", ground)
+        assert feature_map.step_count([[0.3]], tol=line, target=target) == 2**24
+        assert runs == [2**23, 2**24]
+        runs.clear()
+        below = math.nextafter(line, 0.0)
+        self.assert_refused(feature_map, target, below, tau=t_ramp, p=p, steps=steps)
+        assert runs == []
+
+    @pytest.mark.slow
+    def test_a_short_edge_below_the_line_keeps_its_count(self) -> None:
+        """
+        The docstring's edge of ``1e-5`` µs (``p = 14``): ``n₀ = 2^14``, as the
+        plateau needs ``c ≈ 12``, and ``S(2n₀) = 2^15 + 2 · 2``, so
+        ``ε S ≈ 7.3e-12`` is far below ``tol = 1e-6``.  The real doubling
+        runs, and the estimate at ``2n₀`` already meets ``tol``.
+        """
+        t_ramp = 1e-5
+        encoding = GlobalDrivePulseEncoding(
+            1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=1
+        )
+        p = halvings(t_ramp, self.T)
+        assert p == 14
+        assert self.plateau_count(self.T - t_ramp, 0.3) < 2**p
+        assert f"{self.EPS * (2**15 + 4):.2g}" == "7.3e-12"
+        assert self.one_atom(encoding).step_count([[0.3]], tol=1e-6) == 2 ** (p + 1) == 32768
+
+    @pytest.mark.slow
+    def test_the_rounding_of_a_step_is_of_order_epsilon_and_unseen_by_the_estimate(
+        self,
+    ) -> None:
+        """
+        The measurement behind the line: one atom, ``Ω = 4π``, ``ΩT = π``,
+        ``γ = Ω``, ``Δ = √3 σ(x) Ω`` for seven ``x``, at ``n = 2^18`` steps.
+        The splitting's own error there is ``a/n²``, ``a`` read off the
+        error at ``2^10`` steps, where rounding is negligible: below a
+        twentieth of the error at ``2^18``, so what is left of the error
+        against :func:`liouvillian_reference` is rounding.  It is of order
+        ``n ε`` (0.24 to 1.20 times it when recorded), and the two-run
+        estimate from ``2^17`` and ``2^18`` steps is a fraction of it (0.020
+        to 0.33): the estimate does not see rounding.  The bounds asserted
+        are wider than the recorded figures, which depend on the platform's
+        arithmetic.
+        """
+        omega = self.OMEGA
+        x = torch.tensor([[-2.0], [-1.0], [0.0], [0.3], [0.4], [1.0], [2.0]], dtype=F64)
+        h = rydberg_hamiltonian(
+            ONE_ATOM, omega, math.sqrt(3) * omega * torch.sigmoid(x), c6=DEFAULT_C6
+        )
+        exact = readout(
+            torch.stack([liouvillian_reference(hk, self.T, omega) for hk in h]), pairs=True
+        )
+
+        def error_at(steps: int) -> torch.Tensor:
+            features = readout(evolve(h, self.T, gamma=omega, n_steps=steps), pairs=True)
+            return (features - exact).abs().amax(dim=-1)
+
+        n = 2**18
+        splitting = error_at(2**10) * (2**10 / n) ** 2  # a / n², a = error · n² at 2^10
+        coarse = readout(evolve(h, self.T, gamma=omega, n_steps=n // 2), pairs=True)
+        fine = readout(evolve(h, self.T, gamma=omega, n_steps=n), pairs=True)
+        error = (fine - exact).abs().amax(dim=-1)
+        assert (splitting < error / 20).all()
+        estimate = (coarse - fine).abs().amax(dim=-1) / 3
+        ratio = error / (n * self.EPS)
+        assert 0.1 <= ratio.min().item() and ratio.max().item() <= 2.0
+        assert ratio.max().item() >= 0.5  # it reaches the order of n ε
+        assert (estimate < error / 2).all()
 
 
 class TestStepCountRefusesANonFiniteEstimate:
