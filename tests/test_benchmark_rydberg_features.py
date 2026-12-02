@@ -2580,6 +2580,95 @@ class TestCache:
         assert hit.features.shape == (12, columns)
         np.testing.assert_array_equal(hit.features, marked)
 
+    @pytest.mark.parametrize(
+        ("damage", "reason"),
+        [
+            ("one_row_too_many", "13 rows for 12 input rows"),
+            ("one_row_too_few", "11 rows for 12 input rows"),
+            ("one_dimensional", "an array of shape (12,), not a matrix"),
+            ("nan", "1 non-finite value"),
+            ("inf", "1 non-finite value"),
+            ("minus_inf", "1 non-finite value"),
+        ],
+        ids=["one_row_too_many", "one_row_too_few", "one_dimensional", "nan", "inf", "minus_inf"],
+    )
+    def test_computed_features_it_would_reject_are_refused_and_not_stored(
+        self, tmp_path: Path, damage: str, reason: str
+    ) -> None:
+        """
+        Features ``compute`` returns that :func:`_stored_features` would
+        reject on reading raise an error naming the map's config, and leave
+        neither an entry nor a ``.part`` file behind (#799).
+        """
+        fmap = _map_by_hand(4, 1.0, 0.0, 1)
+        true = np.asarray(fmap.transform(self.inputs).numpy())
+        bad = self._invalid_features(true, damage)
+        calls: list[int] = []
+
+        def compute(x: np.ndarray) -> np.ndarray:
+            calls.append(x.shape[0])
+            return bad
+
+        config = {"feature_map": "RydbergFeatureMap", "config": fmap.get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        named = json.dumps(bench.plain_data(config), sort_keys=True)
+        expected = (
+            f"the feature map {named} returned invalid features for 12 input rows "
+            f"({reason}); nothing was stored"
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(expected)}$") as raised:
+            cache.fetch(self.inputs, self.labels, config, compute)
+        assert not isinstance(raised.value, bench._InvalidFeatures)
+        assert isinstance(raised.value.__cause__, bench._InvalidFeatures)
+        assert calls == [12]
+        assert not list(tmp_path.glob("*.npz"))
+        assert not list(tmp_path.glob("*.part"))
+        assert list(tmp_path.iterdir()) == []
+
+        # Nothing was stored, so the next request computes again and refuses again.
+        with pytest.raises(ValueError, match=re.escape(reason)):
+            cache.fetch(self.inputs, self.labels, config, compute)
+        assert calls == [12, 12]
+        assert list(tmp_path.iterdir()) == []
+
+        # Without a cache directory (--no-cache) the same features are refused
+        # the same way, so the heads never see them either way.
+        with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
+            bench.FeatureCache(None).fetch(self.inputs, self.labels, config, compute)
+        assert calls == [12, 12, 12]
+
+    @pytest.mark.parametrize("columns", [4, 0])
+    def test_valid_computed_features_are_stored_and_read_back_unchanged(
+        self, tmp_path: Path, columns: int
+    ) -> None:
+        """
+        The check of #799 lets a finite matrix with one row per input through,
+        whatever its width: it is returned, written, and read back bit for
+        bit by the next request, which does not compute.
+        """
+        fmap = _map_by_hand(4, 1.0, 0.0, 1)
+        returned = np.asarray(fmap.transform(self.inputs).numpy())[:, :columns]
+        calls: list[int] = []
+
+        def compute(x: np.ndarray) -> np.ndarray:
+            calls.append(x.shape[0])
+            return returned.copy()
+
+        config = {"config": fmap.get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        path = cache.path(self.inputs, self.labels, config)
+        assert path is not None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            first = cache.fetch(self.inputs, self.labels, config, compute)
+            second = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, second.hit, calls) == (False, True, [12])
+        assert first.features.shape == second.features.shape == (12, columns)
+        assert first.features.tobytes() == second.features.tobytes() == returned.tobytes()
+        assert list(tmp_path.iterdir()) == [path]
+        with np.load(path, allow_pickle=False) as stored:
+            assert stored["features"].tobytes() == returned.tobytes()
+
     def test_a_change_of_the_data_is_a_miss(self, tmp_path: Path) -> None:
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
