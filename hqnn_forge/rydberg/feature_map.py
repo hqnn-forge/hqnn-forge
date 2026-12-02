@@ -2578,6 +2578,16 @@ class RydbergFeatureMap:
             # zero has p = 0); with S(2n₀) above 1e-9 / 2^-52 steps one exists.
             omega, tau = min((s for s in segments if s[1] > 0), key=lambda s: s[1])
             p = _halvings(tau, self._encoding.t)
+            if start == unit:  # n₀ = 2^P: the short segment set it
+                remedy = (
+                    "Lengthen that segment (t_ramp, n_ramp_segments, or readout times further "
+                    "apart) or raise tol"
+                )
+            else:  # n₀ > 2^P: a resolution count set it, which a longer segment only raises
+                remedy = (
+                    f"n₀ is above 2^{p}, so it is set by the resolution count "
+                    "ceil(2τ_k (W_k + Nγ/2)) of a segment, not by that segment's p: raise tol"
+                )
             raise RuntimeError(
                 f"no count step_count can try for this map is backed at tol={tol:g}: its "
                 f"shortest segment, {tau!r} µs at Ω = {omega!r} rad/µs, has p = {p} "
@@ -2585,9 +2595,8 @@ class RydbergFeatureMap:
                 f"of 2^{p}, and the first run takes n₀ = {start} steps.  The smallest count "
                 f"it can return, {2 * start}, takes {steps} solver steps on the chain read "
                 "last, and their rounding, about one machine epsilon (2^-52) per step, is "
-                f"{rounding:.3g}, above tol; the two-run estimate does not see it.  Lengthen "
-                "that segment (t_ramp, n_ramp_segments, or readout times further apart) or "
-                "raise tol; transform at the map's own n_steps is not affected."
+                f"{rounding:.3g}, above tol; the two-run estimate does not see it.  {remedy}; "
+                "transform at the map's own n_steps is not affected."
             )
 
         if target == "state":

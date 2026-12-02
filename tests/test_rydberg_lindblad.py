@@ -2942,6 +2942,7 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         assert f"smallest count it can return, {2 * start}, takes {steps} solver steps" in message
         assert f"is {self.EPS * steps:.3g}" in message
         assert f"tol={tol:g}" in message
+        assert "Lengthen that segment" in message  # n₀ = 2^p: the short segment set it
 
     @pytest.mark.parametrize("target", ["features", "state"])
     def test_a_short_ramp_edge_is_refused_before_any_run(
@@ -3042,6 +3043,44 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         below = math.nextafter(line, 0.0)
         self.assert_refused(feature_map, target, below, tau=t_ramp, p=p, steps=steps)
         assert runs == []
+
+    def test_a_start_set_by_the_spread_is_refused_without_the_segment_advice(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        No short segment: a square pulse of ``T = 1`` µs (``p = 0``) on two
+        atoms 0.5 µm apart, ``V = C6/0.5⁶ ≈ 3.5e8`` rad/µs.  ``W`` is the
+        spread of ``H = Ω/2 (X₁ + X₂) − Δ (n₁ + n₂) + V n₁n₂``, built here
+        with numpy, so ``n₀ = c = ceil(2T (W + 2γ/2))`` and ``S(2n₀) = 2n₀``:
+        ``ε S ≈ 3e-7 > 1e-9``.  The start is refused before any run, and as
+        ``n₀ > 2^0`` the message does not advise lengthening the segment,
+        which would only raise ``c``.
+        """
+        omega = self.OMEGA
+        register = AtomRegister.chain(2, 0.5)
+        feature_map = RydbergFeatureMap(
+            register, PulseEncoding(2, omega=omega, t=1.0), c6=DEFAULT_C6, gamma=omega, n_steps=1
+        )
+        delta = feature_map.encoding.detunings(torch.tensor([[0.3, 0.3]], dtype=F64))[0]
+        x_gate, n_gate, eye = np.array([[0, 1], [1, 0]]), np.diag([0.0, 1.0]), np.eye(2)
+        h = (
+            omega / 2 * (np.kron(x_gate, eye) + np.kron(eye, x_gate))
+            - delta[0].item() * np.kron(n_gate, eye)
+            - delta[1].item() * np.kron(eye, n_gate)
+            + DEFAULT_C6 / 0.5**6 * np.kron(n_gate, n_gate)
+        )
+        energies = np.linalg.eigvalsh(h)
+        start = math.ceil(2 * 1.0 * (energies[-1] - energies[0] + 2 * omega / 2))
+        assert self.EPS * 2 * start > 1e-9
+        monkeypatch.setattr(feature_map, "_evolve_with", self.no_run)
+        with pytest.raises(RuntimeError, match="the two-run estimate does not see it") as info:
+            feature_map.step_count([[0.3, 0.3]], tol=1e-9)
+        message = str(info.value)
+        assert "has p = 0 " in message
+        assert f"n₀ = {start} steps" in message
+        assert f"takes {2 * start} solver steps" in message
+        assert "Lengthen" not in message
+        assert "not by that segment's p: raise tol" in message
 
     @pytest.mark.slow
     def test_a_short_edge_below_the_line_keeps_its_count(self) -> None:
