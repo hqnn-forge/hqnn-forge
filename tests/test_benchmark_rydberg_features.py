@@ -2751,6 +2751,95 @@ class TestCache:
         assert hit.features.shape == (12, columns)
         np.testing.assert_array_equal(hit.features, marked)
 
+    @pytest.mark.parametrize(
+        ("damage", "reason"),
+        [
+            ("one_row_too_many", "13 rows for 12 input rows"),
+            ("one_row_too_few", "11 rows for 12 input rows"),
+            ("one_dimensional", "an array of shape (12,), not a matrix"),
+            ("nan", "1 non-finite value"),
+            ("inf", "1 non-finite value"),
+            ("minus_inf", "1 non-finite value"),
+        ],
+        ids=["one_row_too_many", "one_row_too_few", "one_dimensional", "nan", "inf", "minus_inf"],
+    )
+    def test_computed_features_it_would_reject_are_refused_and_not_stored(
+        self, tmp_path: Path, damage: str, reason: str
+    ) -> None:
+        """
+        Features ``compute`` returns that :func:`_stored_features` would
+        reject on reading raise an error naming the map's config, and leave
+        neither an entry nor a ``.part`` file behind (#799).
+        """
+        fmap = _map_by_hand(4, 1.0, 0.0, 1)
+        true = np.asarray(fmap.transform(self.inputs).numpy())
+        bad = self._invalid_features(true, damage)
+        calls: list[int] = []
+
+        def compute(x: np.ndarray) -> np.ndarray:
+            calls.append(x.shape[0])
+            return bad
+
+        config = {"feature_map": "RydbergFeatureMap", "config": fmap.get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        named = json.dumps(bench.plain_data(config), sort_keys=True)
+        expected = (
+            f"the feature map {named} returned invalid features for 12 input rows "
+            f"({reason}); nothing was stored"
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(expected)}$") as raised:
+            cache.fetch(self.inputs, self.labels, config, compute)
+        assert not isinstance(raised.value, bench._InvalidFeatures)
+        assert isinstance(raised.value.__cause__, bench._InvalidFeatures)
+        assert calls == [12]
+        assert not list(tmp_path.glob("*.npz"))
+        assert not list(tmp_path.glob("*.part"))
+        assert list(tmp_path.iterdir()) == []
+
+        # Nothing was stored, so the next request computes again and refuses again.
+        with pytest.raises(ValueError, match=re.escape(reason)):
+            cache.fetch(self.inputs, self.labels, config, compute)
+        assert calls == [12, 12]
+        assert list(tmp_path.iterdir()) == []
+
+        # Without a cache directory (--no-cache) the same features are refused
+        # the same way, so the heads never see them either way.
+        with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
+            bench.FeatureCache(None).fetch(self.inputs, self.labels, config, compute)
+        assert calls == [12, 12, 12]
+
+    @pytest.mark.parametrize("columns", [4, 0])
+    def test_valid_computed_features_are_stored_and_read_back_unchanged(
+        self, tmp_path: Path, columns: int
+    ) -> None:
+        """
+        The check of #799 lets a finite matrix with one row per input through,
+        whatever its width: it is returned, written, and read back bit for
+        bit by the next request, which does not compute.
+        """
+        fmap = _map_by_hand(4, 1.0, 0.0, 1)
+        returned = np.asarray(fmap.transform(self.inputs).numpy())[:, :columns]
+        calls: list[int] = []
+
+        def compute(x: np.ndarray) -> np.ndarray:
+            calls.append(x.shape[0])
+            return returned.copy()
+
+        config = {"config": fmap.get_config()}
+        cache = bench.FeatureCache(tmp_path)
+        path = cache.path(self.inputs, self.labels, config)
+        assert path is not None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            first = cache.fetch(self.inputs, self.labels, config, compute)
+            second = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, second.hit, calls) == (False, True, [12])
+        assert first.features.shape == second.features.shape == (12, columns)
+        assert first.features.tobytes() == second.features.tobytes() == returned.tobytes()
+        assert list(tmp_path.iterdir()) == [path]
+        with np.load(path, allow_pickle=False) as stored:
+            assert stored["features"].tobytes() == returned.tobytes()
+
     def test_a_change_of_the_data_is_a_miss(self, tmp_path: Path) -> None:
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
@@ -8264,3 +8353,425 @@ class TestSummaryRealism:
             "D": ((0.01, 0.08), 0.0, None, None),
             "D-hybrid": (None, 0.0, None, None),
         }
+
+
+# ---------------------------------------------------------------------------
+# Readout times (#805)
+# ---------------------------------------------------------------------------
+
+#: Five readout times of ``--quick``'s square pulse, ``T = π/Ω = 0.25`` µs, a fifth of it apart.
+FIVE_TIMES = (0.05, 0.1, 0.15, 0.2, 0.25)
+#: The whole pulse of the Aquila preset at the reference Ω: ``T + t_ramp = 0.25 + 0.0503`` µs.
+PRESET_DURATION = 0.3003
+
+
+class TestReadoutTimes:
+    """
+    ``--readout-times`` (``Settings.readout_times``) hands the times to every map of arms A
+    and B, whose features are then ``K`` blocks of ``N``, time-major (#804).
+    """
+
+    def test_arm_b_reads_the_one_atom_rabi_formula_at_every_time(self) -> None:
+        """
+        ``γ = 0``, no interactions: feature ``i`` at ``t_k`` is
+        ``Ω²/Ω_eff² · sin²(Ω_eff t_k/2) = sin²(Ω t_k s_i/2)/s_i²`` with ``Ω_eff = Ω s_i``,
+        ``s_i = √(1 + 3 σ(x_i)²)`` (``Δ_i = √3 Ω σ(x_i)``), in column ``k·N + i``.  The last
+        block, at ``T = π/Ω``, is the page's ``f(s)``.
+        """
+        settings = _replace(QUICK, gamma_over_omega=(0.0,), readout_times=FIVE_TIMES)
+        features = _rep(settings, "B").compute(REALISM_X)
+        s = np.sqrt(1.0 + 3.0 / (1.0 + np.exp(-REALISM_X)) ** 2)
+        expected = np.concatenate(
+            [np.sin(OMEGA * t * s / 2) ** 2 / s**2 for t in FIVE_TIMES], axis=1
+        )
+        assert features.shape == (4, 20)
+        np.testing.assert_allclose(features, expected, rtol=0, atol=1e-14)
+        np.testing.assert_allclose(features[:, 16:], _single_atom_feature(REALISM_X), atol=1e-14)
+
+    def test_each_block_of_arm_a_is_the_map_of_a_pulse_of_that_length(self) -> None:
+        """
+        ``γ = 0`` with interactions: block ``k`` is the features of a map built here on
+        ``PulseEncoding(4, omega=Ω, t=t_k)`` without readout times, to rounding (#804's
+        programs; the square pulse's state at ``t_k`` is the program's).
+        """
+        settings = _replace(QUICK, gamma_over_omega=(0.0,), readout_times=FIVE_TIMES)
+        features = _rep(settings, "A").compute(REALISM_X)
+        a = (DEFAULT_C6 / OMEGA) ** (1 / 6)
+        for k, t in enumerate(FIVE_TIMES):
+            program = RydbergFeatureMap(
+                AtomRegister.chain(4, a),
+                PulseEncoding(4, omega=OMEGA, t=t),
+                c6=DEFAULT_C6,
+                gamma=0.0,
+            ).transform(REALISM_X)
+            block = features[:, 4 * k : 4 * (k + 1)]
+            np.testing.assert_allclose(block, program.numpy(), rtol=0, atol=1e-13)
+        # The blocks differ: the times are read, not one time repeated.
+        assert np.abs(features[:, :4] - features[:, 16:]).max() > 0.1
+
+    @pytest.mark.parametrize("encoding", ["square", "global-drive"])
+    def test_the_times_never_change_the_pulse(self, encoding: str) -> None:
+        """
+        Times that end before the pulse leave ``omega_t``, ``T``, the encoding's ``t`` and a
+        line's ``evolution_time_us`` those of the run without them (#805's decision): ``π``,
+        ``π/Ω = 0.25`` µs, and ``0.25 + 0.0503 = 0.3003`` µs with the ramp.  A later time is
+        refused, and the refusal says how to read it.
+        """
+        base = _replace(QUICK) if encoding == "square" else _realistic()
+        times = (0.11, 0.2)
+        timed = _replace(base, readout_times=times)
+        assert timed.omega_t == math.pi
+        assert timed.evolution_time == 0.25
+        for arm in ("A", "B"):
+            rep = _rep(timed, arm)
+            assert rep.config["config"]["encoding"]["t"] == 0.25
+            fields = bench._grid_fields(rep, timed)
+            assert fields["omega_t"] == math.pi
+            assert fields["evolution_time_us"] == (0.25 if encoding == "square" else 0.3003)
+        with pytest.raises(ValueError, match=re.escape("a larger Settings.omega_t")):
+            _replace(base, readout_times=(0.2, 0.31))
+
+    def test_a_longer_pulse_reads_after_the_default_one(self) -> None:
+        """
+        ``Settings.omega_t = 5π`` reads #804's grid of five π pulses, at the reference Ω
+        ``0.25, 0.5, …, 1.25`` µs: at ``γ = 0`` arm B's block ``k`` is
+        ``sin²(Ω t_k s_i/2)/s_i²``, and the first, ``Ω t_1 = π``, is the page's ``f(s)``.
+        """
+        times = (0.25, 0.5, 0.75, 1.0, 1.25)
+        settings = _replace(
+            QUICK, gamma_over_omega=(0.0,), omega_t=5 * math.pi, readout_times=times
+        )
+        assert settings.evolution_time == 1.25
+        features = _rep(settings, "B").compute(REALISM_X)
+        s = np.sqrt(1.0 + 3.0 / (1.0 + np.exp(-REALISM_X)) ** 2)
+        expected = np.concatenate([np.sin(OMEGA * t * s / 2) ** 2 / s**2 for t in times], axis=1)
+        assert features.shape == (4, 20)
+        np.testing.assert_allclose(features, expected, rtol=0, atol=1e-13)
+        np.testing.assert_allclose(features[:, :4], _single_atom_feature(REALISM_X), atol=1e-14)
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.1])
+    @pytest.mark.parametrize("encoding", ["square", "global-drive"])
+    @pytest.mark.parametrize("arm", ["A", "B"])
+    def test_the_end_of_the_pulse_alone_is_the_features_without_the_option(
+        self, arm: str, encoding: str, gamma: float
+    ) -> None:
+        """
+        ``--readout-times`` of the pulse's own duration, ``T`` or ``T + t_ramp``, gives the
+        features of a run without it bit for bit; only its config records the time.  The
+        global drive with the detection error and jitter as well (without shots: the time in
+        the config gives the matrix another shot stream).
+        """
+        base = _replace(QUICK, gamma_over_omega=(gamma,))
+        if encoding == "global-drive":
+            base = _realistic(gamma_over_omega=(gamma,))
+        end = 0.25 if encoding == "square" else PRESET_DURATION
+        timed = _replace(base, readout_times=(end,))
+        np.testing.assert_array_equal(
+            _rep(timed, arm).compute(REALISM_X), _rep(base, arm).compute(REALISM_X)
+        )
+        assert _rep(timed, arm).config["config"]["readout_times"] == [end]
+        assert "readout_times" not in _rep(base, arm).config["config"]
+
+    def test_the_times_are_in_the_cache_key_and_the_shot_stream(self) -> None:
+        """
+        The times enter the map's ``get_config()``, so its line's ``feature_map``, its cache
+        key and, with shots, its stream seed; without them the config holds no such key.
+        """
+        plain = _replace(QUICK, shots=16)
+        timed = _replace(plain, readout_times=(0.125, 0.25))
+        for arm in ("A", "B"):
+            config, without = _rep(timed, arm).config, _rep(plain, arm).config
+            assert config["config"]["readout_times"] == [0.125, 0.25]
+            assert {**config["config"], "readout_times": None} == {
+                **without["config"],
+                "readout_times": None,
+            }
+            key = bench.cache_key("0" * 64, config, TestGeometry.KEY_ENV, "c" * 64)
+            assert key != bench.cache_key("0" * 64, without, TestGeometry.KEY_ENV, "c" * 64)
+            assert bench.shot_stream_seed(config, PIN_X) != bench.shot_stream_seed(without, PIN_X)
+        # Arm D reads no Rydberg map: its config does not change.
+        assert _rep(timed, "D").config == _rep(plain, "D").config
+
+    @pytest.mark.slow
+    def test_the_lines_of_a_run_record_the_times_and_the_wider_features(self) -> None:
+        """
+        A and B: ``feature_dim = K·N = 8``, the linear head ``K·N + 1 = 9`` parameters and
+        the MLP ``hidden · (K·N + 2) + 1 = 4 · 10 + 1 = 41``, the separation measures of
+        the test rows from a map built here with the times; C keeps ``N + 1 = 5`` and
+        ``4 · 6 + 1 = 25``.  ``settings`` records the times on every line.
+        """
+        times = (0.125, 0.25)
+        settings = _replace(QUICK, arms=FAST, n_trials=0, readout_times=times)
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        fold = _fold_by_hand(X, y, settings, 0)
+        test = fold.inputs[fold.test_idx]
+        assert {(r["arm"], r["head"]): r["n_parameters"] for r in records} == {
+            ("A", "linear"): 9,
+            ("A", "mlp"): 41,
+            ("B", "linear"): 9,
+            ("B", "mlp"): 41,
+            ("C", "linear"): 5,
+            ("C", "mlp"): 25,
+        }
+        for record in records:
+            assert record["settings"]["readout_times"] == [0.125, 0.25]
+            if record["arm"] == "C":
+                assert record["feature_dim"] == 4
+                continue
+            assert record["feature_dim"] == 8
+            assert record["feature_map"]["config"]["readout_times"] == [0.125, 0.25]
+            assert record["evolution_time_us"] == 0.25
+            interactions = record["arm"] == "A"
+            once = _map_by_hand(4, 1.0, 0.1, 40, interactions=interactions)
+            timed = _map_by_hand(4, 1.0, 0.1, 40, interactions=interactions, readout_times=times)
+            read = timed.transform(test).numpy()
+            # The last block is the map without times: the same 40 steps of T/40, cut in two
+            # calls of 20 (#804), so to rounding.
+            np.testing.assert_allclose(read[:, 4:], once.transform(test).numpy(), atol=1e-13)
+            expected = separation_measures(read, y[fold.test_idx]).to_dict()
+            assert record["separation"]["test"] == pytest.approx(expected, rel=1e-7, abs=1e-12)
+
+    def test_a_run_without_the_option_records_no_times(self, quick: Any) -> None:
+        """A default line's ``settings`` and map config are those of before (#805)."""
+        for record in quick.lines:
+            assert "readout_times" not in record["settings"]
+            assert "readout_times" not in ((record["feature_map"] or {}).get("config") or {})
+        assert "readout_times" not in QUICK.as_dict()
+
+    def test_the_record_of_the_times(self) -> None:
+        settings = _replace(QUICK, readout_times=[0.05, 0.25])
+        assert settings.readout_times == (0.05, 0.25)
+        recorded = json.loads(json.dumps(settings.as_dict()))
+        assert recorded["readout_times"] == [0.05, 0.25]
+        assert {k: v for k, v in recorded.items() if k != "readout_times"} == json.loads(
+            json.dumps(QUICK.as_dict())
+        )
+
+    DRIVE: ClassVar[dict[str, Any]] = {
+        "encoding": "global-drive",
+        "levels": 4,
+        "t_ramp": 0.0503,
+        "n_ramp_segments": 2,
+    }
+
+    @pytest.mark.parametrize(
+        ("changes", "match"),
+        [
+            ({"readout_times": ()}, "readout_times must hold at least one time"),
+            ({"readout_times": (0.2, 0.1)}, "strictly increasing; got readout_times\\[0\\]=0.2"),
+            ({"readout_times": (0.1, 0.1)}, "strictly increasing; got readout_times\\[0\\]=0.1"),
+            ({"readout_times": (-0.1,)}, "readout_times\\[0\\] must be a finite number >= 0"),
+            ({"readout_times": (0.1, math.nan)}, "readout_times\\[1\\] must be a finite number"),
+            ({"readout_times": (True,)}, "readout_times\\[0\\] must be a finite number >= 0"),
+            (
+                {"readout_times": (0.1, 0.3)},
+                re.escape(
+                    "readout_times[1] must be at most the duration of the pulse, 0.25 µs "
+                    "(T = omega_t / omega"
+                ),
+            ),
+            (
+                {**DRIVE, "readout_times": (0.1006, 0.3004)},
+                re.escape("readout_times[1] must be at most the duration of the pulse, 0.3003 µs"),
+            ),
+            (
+                {**DRIVE, "readout_times": (0.1, 0.2)},
+                re.escape("readout_times[0] must be at least 2 * t_ramp = 0.1006 µs"),
+            ),
+        ],
+    )
+    def test_invalid_times_are_refused_naming_the_field(
+        self, changes: dict[str, Any], match: str
+    ) -> None:
+        with pytest.raises(ValueError, match=match):
+            _replace(QUICK, **changes)
+
+    def test_a_time_that_is_not_in_a_tuple_or_list_is_a_type_error(self) -> None:
+        """As the map refuses it."""
+        with pytest.raises(TypeError, match="readout_times must be None or a tuple or list"):
+            _replace(QUICK, readout_times=0.25)
+
+    def test_the_bounds_are_those_of_the_map(self) -> None:
+        """Both ends of each bound are kept, as by ``RydbergFeatureMap``."""
+        square = _replace(QUICK, readout_times=(0.0, 0.25))
+        assert bench.feature_map(square, 1.0, 0.1, interactions=True).readout_times == (0.0, 0.25)
+        drive = _replace(QUICK, **self.DRIVE, readout_times=(0.1006, PRESET_DURATION))
+        fmap = bench.feature_map(drive, 1.0, 0.1, interactions=True)
+        assert fmap.readout_times == (0.1006, PRESET_DURATION)
+        assert fmap.evolution_time == PRESET_DURATION
+
+    def test_the_command_line_passes_the_times(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        def mock_run(datasets: Any, settings: Any, out: Any, *, cache_dir: Any = None) -> list:
+            captured["settings"] = settings
+            return []
+
+        monkeypatch.setattr(bench, "run", mock_run)
+        out = ["--out", str(tmp_path / "o.jsonl")]
+        bench.main(["--readout-times", "0.05", "0.25", *out])
+        assert captured["settings"] == bench.Settings(readout_times=(0.05, 0.25))
+        bench.main(["--quick", "--readout-times", *map(str, FIVE_TIMES), *out])
+        assert captured["settings"] == _replace(QUICK, readout_times=FIVE_TIMES)
+        bench.main(["--quick", *out])
+        assert captured["settings"] == QUICK
+        quick = next(a for a in bench._parser()._actions if "--quick" in a.option_strings)
+        assert "--readout-times" in str(quick.help)
+        with pytest.raises(ValueError, match=re.escape("must be at most the duration")):
+            bench.main(["--readout-times", "0.3", *out])
+        assert not (tmp_path / "o.jsonl").exists()
+
+
+class TestReadoutProgramsUnderThePreset:
+    """
+    #805: under ``--device aquila`` every program a run reads (#804's ``programs()``) is
+    checked against ``AQUILA_LIMITS``, as the pulse is.
+    """
+
+    TIMES = (0.1006, 0.15, 0.2, 0.25, PRESET_DURATION)
+
+    def test_every_program_of_the_preset_keeps_the_limits(self) -> None:
+        """
+        Program ``k`` lasts ``t_k`` (both edges of ``t_ramp = 0.0503`` µs and a plateau of
+        ``t_k − 2 t_ramp``), at ``Ω = 4π = 12.566 <= 15.8`` rad/µs, ``Δ_local = √3 Ω =
+        21.766 <= 125`` rad/µs and the slope ``Ω/t_ramp = 249.83 <= 250`` rad/µs²: no
+        program breaks a limit, and the run is built.  The last is the pulse itself.
+        """
+        settings = TestDevicePreset._preset(readout_times=self.TIMES)
+        fmap = bench.feature_map(settings, 1.0, 0.1, interactions=True)
+        programs = fmap.programs()
+        assert [p.duration for p in programs] == pytest.approx(list(self.TIMES), abs=1e-15)
+        for program in programs:
+            assert isinstance(program, GlobalDrivePulseEncoding)
+            assert (program.omega, program.t_ramp) == (OMEGA, 0.0503)
+            assert program.delta_local == pytest.approx(math.sqrt(3) * OMEGA, abs=1e-12)
+            assert program.device_violations(AQUILA_LIMITS) == []
+        assert OMEGA / 0.0503 == pytest.approx(249.8284, abs=1e-4)
+        assert programs[-1] is fmap.encoding
+
+    def test_a_program_that_breaks_a_limit_is_refused_naming_its_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        No program can break a limit its pulse keeps (#807), so a bound is planted: a
+        program shorter than 0.16 µs breaks it.  The run is refused before any data is
+        loaded, naming the time of each such program, for every grid point as the pulse is.
+        """
+        checked = GlobalDrivePulseEncoding.device_violations
+
+        def planted(self: GlobalDrivePulseEncoding, limits: Any) -> list[str]:
+            found = checked(self, limits)
+            if self.duration < 0.16:
+                found.append(f"duration_min: T + t_ramp = {self.duration:g} µs is below 0.16 µs")
+            return found
+
+        monkeypatch.setattr(GlobalDrivePulseEncoding, "device_violations", planted)
+        with pytest.raises(ValueError) as caught:
+            TestDevicePreset._preset(readout_times=self.TIMES, v_over_omega=(1.0, 3.0))
+        assert str(caught.value) == (
+            "device='aquila' refuses the programs of 2 readout times at every grid point (Ω, "
+            "T, t_ramp and the readout times are settings of the run, the same at each): "
+            "readout_times[0] = 0.1006 µs: duration_min: T + t_ramp = 0.1006 µs is below "
+            "0.16 µs; readout_times[1] = 0.15 µs: duration_min: T + t_ramp = 0.15 µs is "
+            "below 0.16 µs."
+        )
+        # The same times outside the preset build: the refusal is the preset's.
+        _replace(QUICK, **TestReadoutTimes.DRIVE, readout_times=self.TIMES[:2])
+
+    def test_the_programs_are_checked_only_where_a_map_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without arm A or B no program is run, so none is checked, as for the register."""
+        calls: list[float] = []
+        checked = GlobalDrivePulseEncoding.device_violations
+
+        def counted(self: GlobalDrivePulseEncoding, limits: Any) -> list[str]:
+            calls.append(self.duration)
+            return checked(self, limits)
+
+        monkeypatch.setattr(GlobalDrivePulseEncoding, "device_violations", counted)
+        TestDevicePreset._preset(readout_times=self.TIMES, arms=("C", "D"))
+        assert calls == [PRESET_DURATION]  # the pulse alone
+        calls.clear()
+        TestDevicePreset._preset(readout_times=self.TIMES)
+        assert calls == [PRESET_DURATION, *self.TIMES]
+
+
+class TestSummaryReadoutTimes:
+    """#805: a row of :func:`summarise` must not pool lines read at different times."""
+
+    ADVICE = (
+        "Its mean and spread would pool lines whose features were read at different times; "
+        "summarise each run's lines on their own."
+    )
+
+    def _run(self, times: list[float] | None) -> list[dict[str, Any]]:
+        """Two folds of A and B at ``V/Ω = 1`` read at ``times``, and two of C."""
+        config = dict(TestSummaryRealism.IDEAL)
+        if times is not None:
+            config["readout_times"] = times
+        feature_map = {"feature_map": "RydbergFeatureMap", "config": config}
+        lines = [
+            TestSummary._line(v, arm, 1.0, 1.0, feature_map=feature_map)
+            for arm, v in (("A", 1.0), ("B", 1.0))
+            for _ in range(2)
+        ]
+        return lines + [TestSummary._line(None, "C", 0.0, 1.0, feature_map=None)] * 2
+
+    def test_lines_read_at_other_times_are_refused(self) -> None:
+        with pytest.raises(ValueError) as caught:
+            bench.summarise(self._run(None) + self._run([0.125, 0.25]))
+        assert str(caught.value) == (
+            "dataset 'positive-control' has lines of 2 readouts (readout_times) in row "
+            "A/linear chain V/Ω=1 γ/Ω=0.1: readout_times none, once at the end of the pulse "
+            "(2 lines); readout_times [0.125, 0.25] µs (2 lines) (rows with more than one: 2 "
+            "of 3).  " + self.ADVICE
+        )
+        with pytest.raises(ValueError, match=re.escape("[0.05, 0.25] µs (2 lines)")):
+            bench.summarise(self._run([0.125, 0.25]) + self._run([0.05, 0.25]))
+
+    def test_the_end_of_the_pulse_given_as_a_time_is_kept_apart(self) -> None:
+        """
+        As the drive with continuous levels and ``t_ramp = 0`` is kept apart from the square
+        pulse (#775), although their features agree bit for bit: a line says what was run.
+        """
+        with pytest.raises(ValueError, match=re.escape("readout_times [0.25] µs (2 lines)")):
+            bench.summarise(self._run(None) + self._run([0.25]))
+
+    def test_one_run_with_times_summarises_and_lines_of_before_join_lines_without(
+        self,
+    ) -> None:
+        """
+        Per row: C reads no map and A and B read at the run's times, so one run never fails
+        the check.  A line without the key (written before #805) reads at the end of the
+        pulse, so it joins a line of today without the option.
+        """
+        timed = self._run([0.125, 0.25])
+        assert len(bench.summarise(timed + timed).splitlines()) == 4
+        old = [
+            {**r, "feature_map": {"config": {"encoding": TestSummaryRealism.IDEAL["encoding"]}}}
+            if r["feature_map"] is not None
+            else r
+            for r in self._run(None)
+        ]
+        assert bench.summarise(old + self._run(None)) == bench.summarise(
+            self._run(None) + self._run(None)
+        )
+        assert bench.feature_readout(old[0]) is None
+        assert bench.feature_readout(timed[0]) == (0.125, 0.25)
+        assert bench.feature_readout(timed[-1]) is None
+
+    def test_the_representations_of_a_run_read_alike_per_arm(self) -> None:
+        settings = _replace(QUICK, readout_times=FIVE_TIMES)
+        found = {
+            r.arm: bench.feature_readout({"feature_map": r.config})
+            for r in bench.representations(settings)
+        }
+        assert found == {"A": FIVE_TIMES, "B": FIVE_TIMES, "C": None, "D": None, "D-hybrid": None}

@@ -276,13 +276,14 @@ def _step_count(n_steps: Any) -> int:
     return int(n_steps)
 
 
-def _atom_count(matrix: Any, name: str) -> int:
+def _atom_count(matrix: Any, name: str, *, batch_axes: bool = False) -> int:
     """
     The number of atoms ``n`` of a ``(2^n, 2^n)`` or ``(batch, 2^n, 2^n)`` tensor.
 
-    Raises ``TypeError`` for anything but a real or complex floating tensor and
-    ``ValueError`` for another shape, more than :data:`MAX_ATOMS` atoms, or a
-    NaN or an infinity.
+    With ``batch_axes=True`` any number of leading batch axes is accepted,
+    ``(..., 2^n, 2^n)`` (:func:`readout`).  Raises ``TypeError`` for anything
+    but a real or complex floating tensor and ``ValueError`` for another
+    shape, more than :data:`MAX_ATOMS` atoms, or a NaN or an infinity.
     """
     if not isinstance(matrix, torch.Tensor):
         raise TypeError(f"{name} must be a torch.Tensor; got {type(matrix).__name__}.")
@@ -293,13 +294,18 @@ def _atom_count(matrix: Any, name: str) -> int:
     dim = matrix.shape[-1] if matrix.ndim else 0
     n = dim.bit_length() - 1
     if (
-        matrix.ndim not in (2, 3)
+        (matrix.ndim < 2 if batch_axes else matrix.ndim not in (2, 3))
         or matrix.shape[-2] != dim
         or dim != 2**n
         or not 1 <= n <= MAX_ATOMS
     ):
+        shapes = (
+            "(2^n, 2^n) with any number of leading batch axes, (..., 2^n, 2^n),"
+            if batch_axes
+            else "(2^n, 2^n) or (batch, 2^n, 2^n)"
+        )
         raise ValueError(
-            f"{name} must have shape (2^n, 2^n) or (batch, 2^n, 2^n) for 1 to {MAX_ATOMS} "
+            f"{name} must have shape {shapes} for 1 to {MAX_ATOMS} "
             f"atoms; got shape {tuple(matrix.shape)}."
         )
     if not bool(torch.isfinite(matrix).all()):
@@ -1269,23 +1275,23 @@ def _populations_to_features(
     Features (atoms and optionally pairs) from computational-basis populations.
 
     The caller is expected to have validated the inputs: a real floating or
-    integer tensor of shape ``(2^N,)`` or ``(batch, 2^N)`` for 1 to
-    ``MAX_ATOMS`` atoms.
+    integer tensor of shape ``(..., 2^N)`` for 1 to ``MAX_ATOMS`` atoms.
 
     Parameters
     ----------
     populations:
-        Tensor of shape ``(2^N,)`` or ``(batch, 2^N)``, with basis states ordered
-        by atom 0 as the most significant bit.
+        Tensor of shape ``(2^N,)``, ``(batch, 2^N)`` or with more leading batch
+        axes, ``(..., 2^N)``, with basis states ordered by atom 0 as the most
+        significant bit.
     pairs:
         Whether to append the ``N(N-1)/2`` pair correlations.
 
     Returns
     -------
     torch.Tensor
-        Features tensor of shape ``(N,)``, ``(batch, N)``, ``(N + N(N-1)/2,)``,
-        or ``(batch, N + N(N-1)/2)`` with the same dtype and on the same device
-        as ``populations``.
+        Features tensor of shape ``(..., N)``, or ``(..., N + N(N-1)/2)`` with
+        ``pairs``, the batch axes of ``populations`` before the last, with the
+        same dtype and on the same device as ``populations``.
     """
     n = populations.shape[-1].bit_length() - 1
     bits = _bits(n, populations.device).to(populations.dtype)
@@ -1316,9 +1322,12 @@ def readout(rho: torch.Tensor, *, pairs: bool = False) -> torch.Tensor:
     ----------
     rho:
         Density matrix of shape ``(2^N, 2^N)``, or ``(batch, 2^N, 2^N)``,
-        e.g. from :func:`evolve`.  Real or complex; the imaginary part of the
-        diagonal, zero for a Hermitian matrix, is dropped.  It is not checked
-        to be a density matrix.
+        e.g. from :func:`evolve`, or with more leading batch axes,
+        ``(..., 2^N, 2^N)``, such as the ``(n_samples, n_times, 2^N, 2^N)``
+        of :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.states` with readout
+        times.  Real or complex; the imaginary part of the diagonal, zero for
+        a Hermitian matrix, is dropped.  It is not checked to be a density
+        matrix.
     pairs:
         Also return the pair correlations ``⟨n_i n_j⟩`` for ``i < j``.
 
@@ -1326,7 +1335,8 @@ def readout(rho: torch.Tensor, *, pairs: bool = False) -> torch.Tensor:
     -------
     torch.Tensor
         ``float64``, on the device of ``rho``, with the atoms (and pairs) on
-        the last axis: shape ``(N,)`` or ``(batch, N)`` holding
+        the last axis and the batch axes of ``rho`` before it: shape
+        ``(N,)``, ``(batch, N)`` or ``(..., N)`` holding
         ``⟨n_0⟩, …, ⟨n_{N−1}⟩``.  With ``pairs=True`` the ``N(N−1)/2`` pair
         correlations are appended in the order
         ``(0,1), (0,2), …, (0,N−1), (1,2), …, (N−2,N−1)``, which gives
@@ -1337,7 +1347,8 @@ def readout(rho: torch.Tensor, *, pairs: bool = False) -> torch.Tensor:
     TypeError
         If ``rho`` is not a real or complex floating tensor.
     ValueError
-        If ``rho`` has another shape, is for more than
+        If ``rho`` has another shape (fewer than two axes, or a last pair
+        that is not ``(2^N, 2^N)``), is for more than
         :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms, or holds a NaN or an
         infinity.
 
@@ -1351,7 +1362,7 @@ def readout(rho: torch.Tensor, *, pairs: bool = False) -> torch.Tensor:
     >>> readout(rho, pairs=True).tolist()
     [0.75, 0.625, 0.5]
     """
-    _atom_count(rho, "rho")
+    _atom_count(rho, "rho", batch_axes=True)
     diagonal = rho.diagonal(dim1=-2, dim2=-1)
     populations = (diagonal.real if diagonal.is_complex() else diagonal).to(torch.float64)
     return _populations_to_features(populations, pairs=pairs)

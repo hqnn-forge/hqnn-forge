@@ -602,6 +602,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounds and how it was chosen. `examples/benchmark_rydberg_features.py` imports it from there
   instead of from `hqnn_forge.preprocessing.pca_normalizer`; no value or number changes
   (#780, #801)
+- `readout_times` on `RydbergFeatureMap`: strictly increasing times in µs, up to the
+  `evolution_time` (a later time is read by lengthening the pulse to it), at which the
+  features are read, time-major, `n_t` times as many. Each time
+  is one program of its own, as a device measures destructively: the square pulse of that
+  length, whose state is the long pulse's at that time, or the ramped drive with both edges
+  kept and the plateau shortened (`t_k >= 2 t_ramp`), listed by `RydbergFeatureMap.programs()`
+  for their `device_violations`. Shots are `S` per sample and time, independent between the
+  times; `states()` gains a time axis, `(n_samples, n_t, 2^N, 2^N)`, and `readout` accepts any
+  leading batch axes. `step_count` bounds every time's features (or states), and
+  `get_config()` records the times only when given. `None` and `(evolution_time,)` give the
+  features, shots and step counts of before bit for bit (#804, #807)
+- `--readout-times` on `examples/benchmark_rydberg_features.py`: arms A and B read their maps
+  at each of the given times in µs (the form and bounds of `RydbergFeatureMap.readout_times`,
+  refused before any data is loaded otherwise), so their features are one block of `N` per
+  time. The times are recorded in `settings` and in each A and B line's `feature_map`, so in
+  its cache key and shot stream; under `--device aquila` the program of every time is checked
+  against the device's limits. Both summarisers refuse a row that mixes readout times. The
+  times never change the pulse: a later time needs a larger `Settings.omega_t`, and the command
+  line keeps `ΩT = π` (#810). Arms C and D keep their features and parameter counts. Without
+  the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
+- `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
+  atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
+  section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
+  the two encodings, `evolve`, `readout` with `readout_times`, `shots`, the benchmark's linear
+  head), the differences (position and global-pulse encodings, 108 atoms on hardware against
+  `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
+  paper's claims reported as its own (#806, #811)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
@@ -830,6 +857,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `examples/benchmark_rydberg_features.py` treats a feature cache entry it cannot read (empty, truncated, missing a field, or removed while being read) as a miss: it warns, recomputes the features and replaces the entry, instead of stopping the run (#621, #631)
 - `examples/benchmark_rydberg_features.py` also treats a feature cache entry whose compressed member does not decode (a damaged deflate, LZMA or Zstandard stream, an encrypted member or an unsupported compression method) as unreadable: it warns naming the file, recomputes the features and replaces the entry, instead of stopping the run. `--prune-cache` already listed such a file as unreadable (#800, #813)
 - `examples/benchmark_rydberg_features.py` treats a feature cache entry it can read but whose features are not a finite matrix with one row per input (a row too many or too few, a 1-D array, a NaN or an infinity) as a miss: it warns naming the file, recomputes the features and replaces the entry, instead of handing the heads rows of other samples or stopping later with an `IndexError`. `--prune-cache` does not read the features: it removes such an entry only when it is stale and leaves a current one to be replaced by the next request (#640, #798)
+- `examples/benchmark_rydberg_features.py` holds the features a map computes to the rule it applies to a cached entry (a finite matrix with one row per input): a map that returns a NaN, an infinity, the wrong number of rows or a 1-D array raises a `ValueError` naming its config and writes no cache entry, instead of storing features that every later request rejects and recomputes. This applies with `--no-cache` too, so the heads never receive such features (#799, #812)
 - Circuit diagnostics (`circuit_summary`, `draw_circuit`, `count_inert_parameters`) no
   longer fail on PennyLane 0.46 development builds, where `qml.transforms.decompose` stopped
   accepting a tape (#623)
