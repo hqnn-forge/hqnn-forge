@@ -1075,7 +1075,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   start `n₀`. A segment far shorter than the pulse forces `n₀ >= 2^p` (every count a multiple
   of `2^P`), and such a map had run `n₀` steps without end and without an error: a ramp edge of
   `6e-17` µs (`p = 51`), or readout times one float apart (`p = 52`). Below that line the count
-  is unchanged (#808)
+  is unchanged (#808, #816)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
