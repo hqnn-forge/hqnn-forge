@@ -500,6 +500,11 @@ _Read = tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]
 #: least 1): 4096 at 4 atoms, 256 at 6, 1 at 10.
 _CHUNK_ENTRIES = 2**20
 
+#: The rounding :meth:`RydbergFeatureMap.step_count` counts per solver step:
+#: the machine epsilon of ``float64``, ``2^-52`` (*Counts the estimate cannot
+#: back* in its docstring, #808).
+_ROUNDING_PER_STEP = 2.0**-52
+
 
 def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
     if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
@@ -2227,7 +2232,8 @@ class RydbergFeatureMap:
         holds for each time's chain, and the starting count is taken over
         every segment of every chain.  Two times ``τ`` apart make a piece of
         ``τ``, so close times cost as a short segment does (*The starting
-        count* below): ``n₀`` is at least ``2^P > T/(2τ)``.
+        count* below): ``n₀`` is at least ``2^P > T/(2τ)``, and they are
+        refused as a short edge is (*Counts the estimate cannot back*).
 
         **Why the two-run estimate carries over to the chain.**  Segment
         ``k`` (``Ω_k`` for ``τ_k`` µs, Liouvillian ``𝓛_k`` of register
@@ -2329,6 +2335,50 @@ class RydbergFeatureMap:
         of the whole map at that count, and the first whose estimate is at
         most ``tol`` comes back: ``2^k n₀`` with ``k >= 1``.
 
+        **Counts the estimate cannot back** (#808).  The estimate measures
+        the splitting's error, which falls by 4 per doubling; the rounding of
+        the runs grows with the steps they take, by up to about one machine
+        epsilon of ``float64``, ``ε = 2^-52``, per solver step, and two runs
+        say little about it.  Measured on one atom (``Ω = 4π``, ``ΩT = π``,
+        ``γ = Ω``, ``Δ = √3 σ(x) Ω`` at ``x`` = −2, −1, 0, 0.3, 0.4, 1, 2) at
+        ``n = 2^18`` steps, where the splitting's own error is below a
+        twentieth of the total: the features were off the exponential by
+        0.24 to 1.20 times ``n ε``, and the estimate from ``2^17`` and
+        ``2^18`` steps was 0.020 to 0.33 times that error.  At a count ``n``
+        the chain read last, every time's piece and the last time's tail,
+        takes the most steps (the chain of an earlier time is part of its
+        pieces and the same tail)::
+
+            S(n) = Σ_k n / 2^p_k        over the segments of that chain
+
+        Every count tried is a multiple of ``2^P`` and at least
+        ``2n₀ >= 2^(P+1)``, so where ``ε S(2^(P+1)) > tol`` the rounding of
+        every count tried can reach ``tol`` without the estimate showing it,
+        and no count returned would be backed: ``step_count`` raises a
+        ``RuntimeError`` before its first run, naming the shortest segment,
+        its ``p``, ``n₀`` and ``ε S(2^(P+1))``.  ``S(2^(P+1)) = Σ_k
+        2^(P+1−p_k)`` depends on the durations alone, so the line is drawn by
+        the short segment, not by Ω, γ or the samples, and it is where the
+        rounding reaches ``tol``, not a cost: below it the count comes back
+        at the cost of the Notes.  Ramp edges and readout gaps are segments
+        alike: segment ``k`` takes ``n / 2^p_k >= n τ_k / T`` steps and the
+        chain lasts ``t_m`` (the last readout time, ``evolution_time``
+        without readout times), so with ``2^(P+1) > T / τ_min``,
+        ``S(2^(P+1)) > t_m / τ_min``: a segment no longer than
+        ``ε t_m / tol`` is always refused.  An edge of ``6e-17`` µs at
+        ``T = 0.25`` µs (``p = 51``, one segment per edge) has
+        ``S(2^52) = 2^52 + 4`` and ``ε S = 1 + 2^-50``, refused at any
+        ``tol`` up to 1, where the doubling would have run ``2^51 + 2``
+        steps first; one of ``1e-5`` µs (``p = 14``) has ``ε S ≈ 7.3e-12``,
+        and at ``tol = 1e-6``, ``γ = Ω`` gives ``2n₀ = 32768``.  Without a
+        short segment ``P = 0`` and ``S(2)`` is twice the segments of the
+        chain, never refused, so the count stays that of ``step_count``
+        where the map has no ramp and no jitter.  The same reasoning reaches
+        further, and is not applied here: a start the resolution counts
+        raise above ``2^P`` (a large ``W``, ``V`` in the blockade) can put
+        ``ε S(2n₀)`` above ``tol`` (#815), and the doubling can step past
+        the line from a start below it (#818).
+
         **Measured** against the exponential of the full Liouvillian per
         segment, chained, and averaged over the registers, on the features
         ``⟨n_i⟩``, ``⟨n_i n_j⟩`` of two inputs per case: 1 to 4 atoms in a
@@ -2415,7 +2465,11 @@ class RydbergFeatureMap:
             NaN or infinite, in any chunk (#787).  With ``"features"``
             :func:`~hqnn_forge.rydberg.readout` refuses such a state first,
             with a ``ValueError`` (``rho must be finite``); its estimate is
-            not finite only for a finite state whose features overflow.
+            not finite only for a finite state whose features overflow.  And
+            before the first run, if the rounding of the smallest count its
+            shortest segment allows, ``ε S(2^(P+1))``, is above ``tol``,
+            naming that segment, its ``p`` and ``n₀`` (*Counts the estimate
+            cannot back*, #808).
 
         Notes
         -----
@@ -2495,7 +2549,8 @@ class RydbergFeatureMap:
         n_atoms = self._register.n_atoms
         registers = self._registers()
         # Every segment the map evolves: the pieces and tails of every readout time.
-        segments = [segment for read in self._schedule() for part in read for segment in part]
+        reads = self._schedule()
+        segments = [segment for read in reads for part in read for segment in part]
         halvings = [_halvings(tau, self._encoding.t) for _, tau in segments]
         spreads: dict[float, float] = {}  # W of each Ω, which alone sets the Hamiltonian
         # n₀: the smallest multiple of 2^P at which every segment k, which takes
@@ -2519,6 +2574,33 @@ class RydbergFeatureMap:
             start = max(start, _starting_count(spreads[omega], tau, n_atoms, self._gamma) << p)
         unit = 1 << max(halvings)
         start = -(-start // unit) * unit
+        # Counts the estimate cannot back: the chain read last, every time's pieces
+        # and the last tail, has the most steps, S(n) = Σ n / 2^p_k, and every count
+        # tried is a multiple of 2^P at least 2n₀ >= 2^(P+1), so its rounding is at
+        # least that of S(2^(P+1)), which the durations alone set.  A start the
+        # resolution counts raise further is not checked, as step_count checks none
+        # (#815), nor are the counts the doubling reaches (#818).
+        last = tuple(segment for piece, _ in reads for segment in piece) + reads[-1][1]
+        steps = sum(_segment_steps(last, self._encoding.t, 2 * unit))
+        rounding = _ROUNDING_PER_STEP * steps
+        if rounding > tol:
+            # P = 0 gives S(2) = twice a handful of segments, never above 1e-9 / 2^-52,
+            # so P > 0, and the shortest segment of positive length has p = P.
+            omega, tau = min((s for s in segments if s[1] > 0), key=lambda s: s[1])
+            p = _halvings(tau, self._encoding.t)
+            first = sum(_segment_steps(last, self._encoding.t, start))
+            raise RuntimeError(
+                f"no count step_count can try for this map is backed at tol={tol:g}: its "
+                f"shortest segment, {tau!r} µs at Ω = {omega!r} rad/µs, has p = {p} "
+                f"(2^p τ <= T = {self._encoding.t!r} µs), so every count tried is a multiple "
+                f"of 2^{p}: the start is n₀ = {start}, whose run takes {first} solver steps "
+                f"on the chain read last.  Every count it can return is at least "
+                f"2^{p + 1} = {2 * unit}, which takes {steps} solver steps there, and their "
+                "rounding, about one machine epsilon (2^-52) per step, is "
+                f"{rounding:.3g}, above tol; the two-run estimate does not see it.  Lengthen "
+                "that segment (t_ramp, n_ramp_segments, or readout times further apart) or "
+                "raise tol; transform at the map's own n_steps is not affected."
+            )
 
         if target == "state":
             # ρ̄ of `states`, one chunk at a time (Notes, *Memory*)
