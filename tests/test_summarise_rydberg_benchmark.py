@@ -1486,6 +1486,85 @@ def test_the_runner_and_the_summariser_read_one_readout_alike() -> None:
 
 
 # ---------------------------------------------------------------------------
+# One row, one pulse (#810)
+# ---------------------------------------------------------------------------
+
+#: The tail of every refusal of :func:`summary._check_one_pulse`.
+PULSE_ADVICE = (
+    "Its spread, intervals and paired tests would pool lines whose features come from pulses "
+    "of different lengths; summarise each run's lines on their own."
+)
+
+
+def _pulsed(omega_t: float) -> list[dict[str, Any]]:
+    """
+    ``_modelled(_records())`` as a run of the runner's ``--omega-t omega_t`` writes it at the
+    reference Ω: arms A and B record ``omega_t`` and the encoding's ``t = ΩT/Ω``; arm C
+    records ``null`` for both.
+    """
+    out = []
+    for r in _modelled(_records()):
+        if r["arm"] == "C":
+            out.append({**r, "omega_t": None})
+            continue
+        config = {
+            **r["feature_map"]["config"],
+            "encoding": {**SQUARE, "t": omega_t / (4 * math.pi)},
+        }
+        out.append(
+            {**r, "omega_t": omega_t, "feature_map": {**r["feature_map"], "config": config}}
+        )
+    return out
+
+
+def test_two_runs_that_differ_only_in_omega_t_are_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    A run at the default ``ΩT = π`` and one at ``5π``, of the same data, label, folds,
+    measurement, device model and readout: each of the 3 rows of A and B would pool both.
+    Refused at the first row of the scores table, naming each pulse with its number of lines.
+    """
+    one, five = _pulsed(math.pi), _pulsed(5 * math.pi)
+    assert _refusal(one + five, capsys) == (
+        "dataset 'toy' has lines of 2 pulses (omega_t, T) in row A/linear chain V/Ω=1 γ/Ω=0: "
+        f"omega_t 3.14159 (ΩT/π = 1), T 0.25 µs ({N_FOLDS} lines); omega_t 15.708 (ΩT/π = 5), "
+        f"T 1.25 µs ({N_FOLDS} lines) (rows with more than one: 3 of 5).  " + PULSE_ADVICE
+    )
+    for check in (summary.feature_measurement, summary.feature_realism, summary.feature_readout):
+        assert {check(r) for r in one} == {check(r) for r in five}
+
+
+def test_one_pulse_summarises_as_before_and_a_line_without_omega_t_is_a_pi_pulse(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    Per row: one run at ``5π`` summarises as its lines without any config, since C has no
+    pulse.  A line without ``omega_t``, written before #810, has ``ΩT = π``: it joins a line
+    of a default run of today and is refused beside a ``5π`` line.
+    """
+    before = summary.summarise(_records(), permutations=99, long=True)
+    assert summary.summarise(_pulsed(5 * math.pi), permutations=99, long=True) == before
+    old = [{k: v for k, v in r.items() if k != "omega_t"} for r in _pulsed(math.pi)]
+    assert summary.summarise(old + _pulsed(math.pi), permutations=99, long=True) == (
+        summary.summarise(_records() + _records(), permutations=99, long=True)
+    )
+    assert "omega_t 3.14159 (ΩT/π = 1), T 0.25 µs" in _refusal(old + _pulsed(5 * math.pi), capsys)
+    assert {summary.feature_pulse(r) for r in old} == {(math.pi, 0.25), None}
+
+
+def test_the_runner_and_the_summariser_read_one_pulse_alike() -> None:
+    settings = dataclasses.replace(bench.QUICK, omega_t=5 * math.pi)
+    found = {}
+    for rep in bench.representations(settings):
+        line = {"feature_map": rep.config, **bench._grid_fields(rep, settings)}
+        assert summary.feature_pulse(line) == bench.feature_pulse(line)
+        found[rep.arm] = summary.feature_pulse(line)
+    pulse = (5 * math.pi, 1.25)
+    assert found == {"A": pulse, "B": pulse, "C": None, "D": None, "D-hybrid": None}
+
+
+# ---------------------------------------------------------------------------
 # Two runs on the same folds (#784)
 # ---------------------------------------------------------------------------
 

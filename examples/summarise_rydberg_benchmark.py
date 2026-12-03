@@ -147,6 +147,19 @@ The times are compared as recorded, so a run with ``--readout-times`` of the
 pulse's own duration is kept apart from one without the option, although
 their features agree.
 
+**One row, one pulse** (#810).  Nor may the lines of a row come from pulses of
+different lengths: the same ``(omega_t, T)``, the line's pulse area ``ΩT`` of the
+runner's ``--omega-t`` and the encoding's ``t`` in its ``feature_map``
+(:func:`feature_pulse`).  The device-model guard compares the encoding's class,
+levels and ramp but not its ``t``, so two runs that differ only in the option,
+each read once at the end of its pulse, pass every guard above although their
+features are those of different pulses.  The script refuses them, before
+printing anything, with a ``ValueError`` naming the dataset, its label bonds,
+the first such row and each value found there with its number of lines
+(:func:`_check_one_pulse`).  A line without ``omega_t`` has ``ΩT = π``, the
+pulse of every run before the option, and arms C, D and ``D-hybrid`` have no
+pulse; the committed results, all at ``ΩT = π``, summarise as before.
+
 **Two runs on the same folds** (``--against``, #784).  The guards of one
 measurement and one device model keep an ideal run and a device run (the
 runner's ``--device aquila``) out of one row, so the two cannot be read as
@@ -163,8 +176,8 @@ unchanged, and ``--permutations`` and ``--seed`` (the mechanism table's) are
 not used.
 
 1. *Each file on its own* passes every guard above, with the messages above.
-   The measurement, the device model and the readout times are checked per
-   file, not across: across the files they may differ by design, and no
+   The measurement, the device model, the readout times and the pulse are
+   checked per file, not across: across the files they may differ by design, and no
    line of one is pooled into a row of the other.
 2. *Across the files*, before printing anything, the guards of #742 and #753
    (:func:`_check_same_labels`, :func:`_check_same_folds`): a dataset of both
@@ -779,6 +792,79 @@ def _check_one_readout(
     )
 
 
+Pulse = tuple[float, Any] | None  # omega_t in rad and the encoding's t in µs; None: no pulse
+
+
+def feature_pulse(record: Mapping[str, Any]) -> Pulse:
+    """
+    The pulse of a line's features: ``(omega_t, T)``, or ``None`` for a line without a pulse.
+
+    As the runner's :func:`feature_pulse` (#810): the line's ``omega_t``
+    (``ΩT`` in rad) and the encoding's ``t`` in its ``feature_map``
+    (``feature_map["config"]["encoding"]["t"]``, ``T`` in µs), which together
+    fix the pulse.  ``None`` for a line whose config has no encoding (arms C,
+    D and ``D-hybrid``, which read no Rydberg map).  A line without
+    ``omega_t`` (missing or ``null``) has ``ΩT = π``, as every run before #810.
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    encoding = config.get("encoding")
+    if encoding is None:
+        return None
+    omega_t = record.get("omega_t")
+    return (math.pi if omega_t is None else float(omega_t), encoding.get("t"))
+
+
+def _pulse_text(value: Pulse) -> str:
+    """
+    A :func:`feature_pulse` in words: ``omega_t 15.708 (ΩT/π = 5), T 1.25 µs``.
+
+    ``omega_t none, no pulse`` for ``None``.
+    """
+    if value is None:
+        return "omega_t none, no pulse"
+    omega_t, t = value
+    duration = "not recorded" if t is None else f"{t:g} µs"
+    return f"omega_t {omega_t:g} (ΩT/π = {omega_t / math.pi:g}), T {duration}"
+
+
+def _check_one_pulse(
+    dataset: str, records: Sequence[Mapping[str, Any]], bonds: Bonds | None = None
+) -> None:
+    """
+    Refuse ``records`` of ``dataset`` unless the lines of each row come from one pulse.
+
+    As :func:`_check_one_measurement`, for :func:`feature_pulse` (#810).  Two
+    runs of the same data, label and folds that differ only in the runner's
+    ``--omega-t`` pass every guard above (:func:`feature_realism` compares the
+    encoding's class, levels and ramp, not its ``t``), and a row pooling their
+    lines would report a spread, interval or paired test over features of
+    pulses of different lengths.  Every line of a row must have the same
+    value; otherwise the ``ValueError`` names the first such row in the order
+    of the scores table, each value found there (:func:`_pulse_text`) with its
+    number of lines, and how many of the group's rows have more than one.
+    Per row: arms C, D and ``D-hybrid`` have no pulse, and the lines of A and
+    B of one run all have the run's.
+    """
+    per_row: dict[Key, dict[Pulse, int]] = {}
+    for r in records:
+        found = per_row.setdefault(_key(r), {})
+        value = feature_pulse(r)
+        found[value] = found.get(value, 0) + 1
+    mixed = [key for key in sorted(per_row, key=_sort) if len(per_row[key]) > 1]
+    if not mixed:
+        return
+    first = per_row[mixed[0]]
+    found_text = "; ".join(f"{_pulse_text(v)} ({n} lines)" for v, n in first.items())
+    label = "" if bonds is None else f" (label_bonds {_bonds_text(bonds)})"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} pulses (omega_t, T) in row "
+        f"{_label(mixed[0], geometry=True)}: {found_text} (rows with more than one: "
+        f"{len(mixed)} of {len(per_row)}).  Its spread, intervals and paired tests would pool "
+        "lines whose features come from pulses of different lengths; summarise each run's "
+        "lines on their own."
+    )
+
+
 def _label(key: Key, *, geometry: bool = False) -> str:
     """``arm/head`` and the grid point; with ``geometry``, arm A's geometry first."""
     arm, head, shape, v, gamma = key
@@ -1186,9 +1272,10 @@ def mechanism_tables(
 def _check_groups(by_group: Mapping[GroupKey, Sequence[Mapping[str, Any]]]) -> None:
     """
     Every guard of one input on each group of :func:`groups`: one data, one split, and per
-    row one measurement, one device model and one set of readout times
+    row one measurement, one device model, one set of readout times and one pulse
     (:func:`_check_one_fingerprint`, :func:`_check_one_split`,
-    :func:`_check_one_measurement`, :func:`_check_one_realism`, :func:`_check_one_readout`).
+    :func:`_check_one_measurement`, :func:`_check_one_realism`, :func:`_check_one_readout`,
+    :func:`_check_one_pulse`).
     """
     for (dataset, bonds), recs in by_group.items():
         _check_one_fingerprint(dataset, recs, bonds)
@@ -1196,6 +1283,7 @@ def _check_groups(by_group: Mapping[GroupKey, Sequence[Mapping[str, Any]]]) -> N
         _check_one_measurement(dataset, recs, bonds)
         _check_one_realism(dataset, recs, bonds)
         _check_one_readout(dataset, recs, bonds)
+        _check_one_pulse(dataset, recs, bonds)
 
 
 def summarise(
@@ -1229,9 +1317,10 @@ def summarise(
         one ``test_idx`` (:func:`_check_one_split`), naming the dataset, its
         label bonds and the values found; or if the lines of one row differ
         in how their features were measured (:func:`_check_one_measurement`),
-        in their device model (:func:`_check_one_realism`) or in their
-        readout times (:func:`_check_one_readout`), naming the dataset, its
-        label bonds, the row and the values found.  Nothing is printed then.
+        in their device model (:func:`_check_one_realism`), in their
+        readout times (:func:`_check_one_readout`) or in their pulse
+        (:func:`_check_one_pulse`), naming the dataset, its label bonds, the
+        row and the values found.  Nothing is printed then.
     """
     by_group = groups(records)
     _check_groups(by_group)

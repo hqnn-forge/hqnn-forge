@@ -8428,7 +8428,9 @@ class TestReadoutTimes:
             fields = bench._grid_fields(rep, timed)
             assert fields["omega_t"] == math.pi
             assert fields["evolution_time_us"] == (0.25 if encoding == "square" else 0.3003)
-        with pytest.raises(ValueError, match=re.escape("a larger Settings.omega_t")):
+        with pytest.raises(
+            ValueError, match=re.escape("--omega-t (Settings.omega_t) of at least")
+        ):
             _replace(base, readout_times=(0.2, 0.31))
 
     def test_a_longer_pulse_reads_after_the_default_one(self) -> None:
@@ -8775,3 +8777,301 @@ class TestSummaryReadoutTimes:
             for r in bench.representations(settings)
         }
         assert found == {"A": FIVE_TIMES, "B": FIVE_TIMES, "C": None, "D": None, "D-hybrid": None}
+
+
+# ---------------------------------------------------------------------------
+# The pulse area on the command line (#810)
+# ---------------------------------------------------------------------------
+
+#: ``5π`` as the command line reads it back: ``repr`` round-trips through ``float``.
+FIVE_PI = repr(5 * math.pi)
+#: #804's grid of five π pulses at the reference Ω: ``t_k = kπ/Ω = k/4`` µs.
+FIVE_PULSES = (0.25, 0.5, 0.75, 1.0, 1.25)
+#: The issue's 200 times ``0.05, 0.10, …, 10`` µs, each the double nearest ``k/20``.
+TWO_HUNDRED_TIMES = tuple(k / 20 for k in range(1, 201))
+
+
+def _captured_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *argv: str) -> Any:
+    """The :class:`Settings` that ``main(argv)`` builds, with ``run`` replaced by a stub."""
+    captured: dict[str, Any] = {}
+
+    def mock_run(datasets: Any, settings: Any, out: Any, *, cache_dir: Any = None) -> list:
+        captured["settings"] = settings
+        return []
+
+    monkeypatch.setattr(bench, "run", mock_run)
+    bench.main([*argv, "--out", str(tmp_path / "o.jsonl")])
+    return captured["settings"]
+
+
+def _suggested(message: str) -> float:
+    """The pulse area that a refusal of a late readout time suggests, as ``float`` reads it."""
+    found = re.search(r"--omega-t \(Settings\.omega_t\) of at least (\S+) to read until", message)
+    assert found is not None, message
+    return float(found.group(1))
+
+
+class TestPulseArea:
+    """
+    ``--omega-t`` (``Settings.omega_t``, the pulse area ``ΩT``): a run reads past ``π/Ω``
+    with a longer pulse, never through the readout times (#805's decision, #810).
+    """
+
+    def test_arm_b_reads_five_pi_pulses_from_the_command_line(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """
+        ``--omega-t 5π --readout-times 0.25 … 1.25`` at ``γ = 0``: ``T = 5π/Ω = 1.25`` µs, and
+        arm B's block ``k`` is the one-atom Rabi formula ``sin²(Ω t_k s_i/2)/s_i²``,
+        ``s_i = √(1 + 3 σ(x_i)²)``, at every ``t_k``; the first, ``Ω t_1 = π``, is the page's
+        ``f(s)``.  ``--quick`` keeps the option, as it keeps ``--readout-times``.
+        """
+        times = [str(t) for t in FIVE_PULSES]
+        settings = _captured_settings(
+            monkeypatch,
+            tmp_path,
+            *("--omega-t", FIVE_PI, "--readout-times", *times),
+            *("--gamma-over-omega", "0", "--v-over-omega", "1", "--arms", "B"),
+        )
+        assert settings.omega_t == 5 * math.pi
+        assert settings.evolution_time == 1.25
+        assert settings.readout_times == FIVE_PULSES
+        rep = _rep(settings, "B")
+        assert rep.config["config"]["encoding"]["t"] == 1.25
+        fields = bench._grid_fields(rep, settings)
+        assert (fields["omega_t"], fields["evolution_time_us"]) == (5 * math.pi, 1.25)
+        features = rep.compute(REALISM_X)
+        s = np.sqrt(1.0 + 3.0 / (1.0 + np.exp(-REALISM_X)) ** 2)
+        expected = np.concatenate(
+            [np.sin(OMEGA * t * s / 2) ** 2 / s**2 for t in FIVE_PULSES], axis=1
+        )
+        assert features.shape == (4, 20)
+        np.testing.assert_allclose(features, expected, rtol=0, atol=1e-13)
+        np.testing.assert_allclose(features[:, :4], _single_atom_feature(REALISM_X), atol=1e-14)
+        quick = _captured_settings(
+            monkeypatch, tmp_path, "--quick", "--omega-t", FIVE_PI, "--readout-times", *times
+        )
+        assert quick == _replace(QUICK, omega_t=5 * math.pi, readout_times=FIVE_PULSES)
+        option = next(a for a in bench._parser()._actions if "--quick" in a.option_strings)
+        assert "--omega-t" in str(option.help)
+
+    def test_a_longer_pulse_alone_reads_once_at_its_end(self) -> None:
+        """
+        Without readout times a ``5π`` pulse reads once, at ``T = 1.25`` µs: arm B's features
+        at ``γ = 0`` are ``sin²(5π s_i/2)/s_i²``, no longer the page's ``f(s)``.
+        """
+        settings = _replace(QUICK, gamma_over_omega=(0.0,), omega_t=5 * math.pi)
+        features = _rep(settings, "B").compute(REALISM_X)
+        s = np.sqrt(1.0 + 3.0 / (1.0 + np.exp(-REALISM_X)) ** 2)
+        expected = np.sin(5 * math.pi * s / 2) ** 2 / s**2
+        np.testing.assert_allclose(features, expected, rtol=0, atol=1e-13)
+        assert np.abs(features - _single_atom_feature(REALISM_X)).max() > 0.1
+
+    def test_a_default_run_is_that_of_before(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """
+        Without the option the command line passes ``π``, ``Settings``' default, the same
+        double, so the settings, and with them every line, feature and cache key, are those
+        of before: :class:`TestDefaultRunIsUnchanged` and :class:`TestSeededRunsAreUnchanged`
+        pin them on runs without it.  ``--omega-t`` of that double is the same run.
+        """
+        assert _captured_settings(monkeypatch, tmp_path) == bench.Settings()
+        assert _captured_settings(monkeypatch, tmp_path, "--quick") == QUICK
+        assert QUICK.omega_t == bench.Settings().omega_t == math.pi
+        given = _captured_settings(monkeypatch, tmp_path, "--quick", "--omega-t", repr(math.pi))
+        assert given == QUICK
+        keys = [
+            bench.cache_key("0" * 64, r.config, TestGeometry.KEY_ENV, "c" * 64)
+            for r in bench.representations(given)
+            if r.config is not None
+        ]
+        digest = hashlib.sha256("\n".join(keys).encode()).hexdigest()
+        assert (len(keys), digest) == TestDefaultRunIsUnchanged.KEYS["quick"]
+
+    def test_a_longer_pulse_has_its_own_config_cache_key_and_line_fields(self) -> None:
+        """The pulse is in the map's ``get_config()`` (the encoding's ``t``) and in the line."""
+        longer = _replace(QUICK, omega_t=2 * math.pi)
+        for arm in ("A", "B"):
+            rep, base = _rep(longer, arm), _rep(QUICK, arm)
+            assert rep.config["config"]["encoding"]["t"] == 0.5
+            key = bench.cache_key("0" * 64, rep.config, TestGeometry.KEY_ENV, "c" * 64)
+            assert key != bench.cache_key("0" * 64, base.config, TestGeometry.KEY_ENV, "c" * 64)
+            fields = bench._grid_fields(rep, longer)
+            assert (fields["omega_t"], fields["evolution_time_us"]) == (2 * math.pi, 0.5)
+        assert longer.as_dict()["omega_t"] == 2 * math.pi
+        # Arm D has no pulse: its config does not change.
+        assert _rep(longer, "D").config == _rep(QUICK, "D").config
+
+    @pytest.mark.parametrize(
+        "value", [0, 0.0, -math.pi, math.nan, math.inf, -math.inf, True, "3.14", None]
+    )
+    def test_a_pulse_area_that_is_not_finite_and_positive_is_refused(self, value: Any) -> None:
+        """Named before any check that reads ``T``, such as the ramp's ``t_ramp`` in ``[0, T]``."""
+        message = re.escape(
+            f"omega_t, the pulse area ΩT, must be a finite number > 0 (rad); got {value!r}."
+        )
+        with pytest.raises(ValueError, match=message):
+            _replace(QUICK, omega_t=value)
+        with pytest.raises(ValueError, match=message):
+            _replace(QUICK, **TestReadoutTimes.DRIVE, omega_t=value)
+
+    def test_the_command_line_refuses_it_before_any_dataset_is_loaded(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        def no_data(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("a dataset was loaded")
+
+        monkeypatch.setattr(bench, "load_dataset", no_data)
+        for value in ("0", "-1", "nan", "inf"):
+            for quick in ((), ("--quick",)):
+                with pytest.raises(ValueError, match=re.escape("ΩT, must be a finite number > 0")):
+                    _captured_settings(monkeypatch, tmp_path, *quick, "--omega-t", value)
+        assert not (tmp_path / "o.jsonl").exists()
+
+    def test_an_integer_pulse_area_is_stored_as_a_float(self) -> None:
+        settings = _replace(QUICK, omega_t=3)
+        assert type(settings.omega_t) is float
+        assert settings.omega_t == 3.0
+
+    def test_a_late_time_is_refused_naming_the_option_and_a_value_that_passes(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """
+        ``--readout-times`` past ``T = π/Ω`` without ``--omega-t``: the refusal names the
+        option and the smallest pulse area that reads the last time, ``5π`` for #804's grid,
+        and the command line with that value runs.
+        """
+        times = [str(t) for t in FIVE_PULSES]
+        with pytest.raises(ValueError) as caught:
+            _captured_settings(monkeypatch, tmp_path, "--readout-times", *times)
+        message = str(caught.value)
+        assert message.startswith(
+            "readout_times[1] must be at most the duration of the pulse, 0.25 µs (T = omega_t "
+            "/ omega = 0.25, plus t_ramp with a ramp); got 0.5.  The readout times never change "
+            "the pulse: a later time needs a longer one, --omega-t (Settings.omega_t) of at "
+            "least "
+        )
+        value = _suggested(message)
+        assert value == 5 * math.pi
+        settings = _captured_settings(
+            monkeypatch, tmp_path, "--omega-t", repr(value), "--readout-times", *times
+        )
+        assert settings.readout_times == FIVE_PULSES
+
+    @pytest.mark.parametrize("encoding", ["square", "global-drive"])
+    def test_the_suggested_pulse_area_passes_at_each_of_two_hundred_times(
+        self, encoding: str
+    ) -> None:
+        """
+        At ``Ω = 4π`` the obvious value ``Ω (t − t_ramp)`` gives ``(Ω t)/Ω < t`` for 10 of the
+        issue's 200 times on the square pulse (7 with the preset's ramp), so it would be
+        refused again.  For every time ``t``: :func:`omega_t_to_read` passes ``Settings``'
+        bound and the map's, and the double below it does not (it is the smallest); a time
+        past ``π/Ω`` is refused with that value.  With the ramp, from ``2 t_ramp`` on.
+        """
+        base = QUICK if encoding == "square" else _replace(QUICK, **TestReadoutTimes.DRIVE)
+        t_ramp = 0.0 if base.t_ramp is None else base.t_ramp
+        times = [t for t in TWO_HUNDRED_TIMES if t >= 2 * t_ramp]
+        obvious = [t for t in times if (OMEGA * (t - t_ramp)) / OMEGA + t_ramp < t]
+        assert len(obvious) == (10 if encoding == "square" else 7)
+        refused = 0
+        for t in times:
+            value = bench.omega_t_to_read(t, OMEGA, t_ramp)
+            settings = _replace(base, omega_t=value, readout_times=(t,))
+            assert settings.evolution_time + t_ramp >= t
+            fmap = bench.feature_map(settings, 1.0, 0.1, interactions=True)
+            assert fmap.readout_times == (t,)
+            with pytest.raises(ValueError, match="must be at most the duration of the pulse"):
+                _replace(base, omega_t=math.nextafter(value, 0.0), readout_times=(t,))
+            if t > base.evolution_time + t_ramp:
+                with pytest.raises(ValueError) as caught:
+                    _replace(base, readout_times=(t,))
+                assert _suggested(str(caught.value)) == value
+                refused += 1
+        assert refused == (195 if encoding == "square" else 194)
+
+    def test_the_suggestion_reads_the_last_time(self) -> None:
+        """The first time past the end is named; the value is the one that reads them all."""
+        with pytest.raises(ValueError) as caught:
+            _replace(QUICK, readout_times=(0.2, 0.3, 2.75))
+        message = str(caught.value)
+        assert message.startswith("readout_times[1] must be at most the duration")
+        assert message.endswith("to read until readout_times[2] = 2.75 µs.")
+        value = _suggested(message)
+        assert value == bench.omega_t_to_read(2.75, OMEGA)
+        assert value != OMEGA * 2.75  # 2.75 is one of the 10 times the product misses
+        assert _replace(QUICK, omega_t=value, readout_times=(0.2, 0.3, 2.75)).omega_t == value
+
+
+class TestSummaryPulse:
+    """#810: a row of :func:`summarise` must not pool lines of pulses of different lengths."""
+
+    ADVICE = (
+        "Its mean and spread would pool lines whose features come from pulses of different "
+        "lengths; summarise each run's lines on their own."
+    )
+
+    @staticmethod
+    def _run(settings: Any) -> list[dict[str, Any]]:
+        """
+        Two folds of A and B at ``V/Ω = 1`` and two of C, each line with the ``feature_map``
+        and ``omega_t`` the runner writes for ``settings``' representations.
+        """
+        lines = []
+        for rep in bench.representations(_replace(settings, arms=FAST)):
+            fields = bench._grid_fields(rep, settings)
+            line = TestSummary._line(
+                fields["v_over_omega"], rep.arm, 1.0, 1.0, feature_map=rep.config
+            )
+            lines += [{**line, "omega_t": fields["omega_t"]}] * 2
+        return lines
+
+    def test_two_runs_that_differ_only_in_omega_t_are_refused(self) -> None:
+        one, five = self._run(QUICK), self._run(_replace(QUICK, omega_t=5 * math.pi))
+        with pytest.raises(ValueError) as caught:
+            bench.summarise(one + five)
+        assert str(caught.value) == (
+            "dataset 'positive-control' has lines of 2 pulses (omega_t, T) in row A/linear "
+            "chain V/Ω=1 γ/Ω=0.1: omega_t 3.14159 (ΩT/π = 1), T 0.25 µs (2 lines); omega_t "
+            "15.708 (ΩT/π = 5), T 1.25 µs (2 lines) (rows with more than one: 2 of 3).  "
+            + self.ADVICE
+        )
+        # Every other guard lets them through: they differ in the pulse alone.
+        for check in (bench.feature_measurement, bench.feature_realism, bench.feature_readout):
+            assert {check(r) for r in one} == {check(r) for r in five}
+
+    def test_another_t_at_the_same_pulse_area_is_refused(self) -> None:
+        """Another Ω (a ``Settings`` field) at the same ``ΩT`` is another ``T``: kept apart."""
+        slower = self._run(_replace(QUICK, omega=2 * math.pi))
+        with pytest.raises(ValueError, match=re.escape("omega_t 3.14159 (ΩT/π = 1), T 0.5 µs")):
+            bench.summarise(self._run(QUICK) + slower)
+
+    def test_one_run_summarises_and_a_line_without_the_key_is_a_pi_pulse(self) -> None:
+        """
+        Per row: C has no pulse and A and B the run's, so one run never fails the check.  A
+        line without ``omega_t`` has ``ΩT = π``, so it joins a default line of today and is
+        refused beside a longer pulse.
+        """
+        five = self._run(_replace(QUICK, omega_t=5 * math.pi))
+        assert len(bench.summarise(five + five).splitlines()) == 4
+        old = [{k: v for k, v in r.items() if k != "omega_t"} for r in self._run(QUICK)]
+        assert bench.summarise(old + self._run(QUICK)) == bench.summarise(
+            self._run(QUICK) + self._run(QUICK)
+        )
+        with pytest.raises(ValueError, match=re.escape("omega_t 3.14159 (ΩT/π = 1), T 0.25 µs")):
+            bench.summarise(old + five)
+        assert bench.feature_pulse(old[0]) == (math.pi, 0.25)
+        assert bench.feature_pulse(five[0]) == (5 * math.pi, 1.25)
+        assert bench.feature_pulse(five[-1]) is None
+
+    def test_the_representations_of_a_run_have_one_pulse_per_arm(self) -> None:
+        settings = _replace(QUICK, omega_t=2 * math.pi)
+        found = {
+            r.arm: bench.feature_pulse(
+                {"feature_map": r.config, "omega_t": bench._grid_fields(r, settings)["omega_t"]}
+            )
+            for r in bench.representations(settings)
+        }
+        pulse = (2 * math.pi, 0.5)
+        assert found == {"A": pulse, "B": pulse, "C": None, "D": None, "D-hybrid": None}

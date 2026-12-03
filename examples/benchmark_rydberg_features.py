@@ -131,9 +131,10 @@ arm: every line of a fold records the same row indices and seeds.
 
 The grid
 --------
-A grid point is ``(V/Ω, γ/Ω)`` at a fixed pulse area ``ΩT`` (default π);
-``--v-over-omega`` and ``--gamma-over-omega`` list the values and the grid is
-their product.  The default γ list starts with ``γ = 0``, the noiseless map.
+A grid point is ``(V/Ω, γ/Ω)`` at a fixed pulse area ``ΩT`` (default π,
+``--omega-t``, "Readout times" below); ``--v-over-omega`` and
+``--gamma-over-omega`` list the values and the grid is their product.  The
+default γ list starts with ``γ = 0``, the noiseless map.
 
 * **``V/Ω`` is set through the spacing.**  The nearest-neighbour interaction
   of a chain at spacing ``a`` is ``V = C6/a⁶``, and the blockade radius
@@ -150,7 +151,9 @@ their product.  The default γ list starts with ``γ = 0``, the noiseless map.
   units of Ω: ``γ = (γ/Ω) · Ω`` rad/µs.
 * **Solver steps.**  With ``γ > 0`` the Lindblad solver needs an explicit
   step count and has no default (#507).  ``--n-steps`` (default 200) is
-  passed to every map and recorded in its config.  At ``ΩT = π``, 200 steps
+  passed to every map and recorded in its config.  It is the count over the
+  whole pulse, ``T = ΩT/Ω``, so its step ``T/n_steps`` grows with ``ΩT`` (*A
+  longer pulse* under "Readout times").  At ``ΩT = π``, 200 steps
   left the features within ``2.8e-6`` of a reference at ``γ = Ω`` and within
   ``1.0e-4`` at ``γ = 10 Ω`` (#507); the error grows about as ``γ²``, so
   raise the count for larger rates.  With ``γ = 0`` the evolution is exact
@@ -523,8 +526,13 @@ difference over ``⟨n_i⟩`` and ``⟨n_i n_j⟩`` and the inputs:
   whose counts are multiples of 256 here, returned 256 at ``γ/Ω`` 0.1 and
   1 and ``V/Ω <= 3``, 512 at ``γ = 10 Ω``, and from ``V/Ω = 10`` on, its
   doubling from a starting count that resolves the interaction
-  (``dt · W <= 1/2``), 512 to 3072.  Runs at other Ω, ``ΩT`` or rates are
-  not covered by this check; ``step_count`` gives their count.
+  (``dt · W <= 1/2``), 512 to 3072.  **These figures hold at ``ΩT = π``
+  only** (decided in #810).  Runs at other Ω, ``ΩT`` (``--omega-t``) or
+  rates are not covered by this check; ``step_count`` gives their count.  A
+  longer pulse at 200 steps takes longer steps everywhere, and the square
+  pulse's own error alone exceeds ``tol`` at ``5π`` and ``γ = 10 Ω``
+  (1.0e-3 read at the end, *A longer pulse* under "Readout times"), so the
+  200 steps checked here do not carry over to it.
 
 **Cost.**  Jitter evolves arm A ``K`` times (not arm B).  The ramp evolves
 each register through ``2n + 1`` segments, 65 instead of one for the preset,
@@ -560,16 +568,93 @@ per sample of its own.
   :class:`Settings` before any dataset is loaded, as by the map.  **The
   times never change the pulse** (decided in #805): ``omega_t``, ``T`` and
   a line's ``evolution_time_us`` are those of the run without them.  To
-  read later, the pulse is lengthened to the last time with a larger
-  ``Settings.omega_t``, and each block is then the features of the same
-  program (#804).  ``n_steps`` stays the count over the whole pulse, so at
-  the same count a longer pulse takes longer steps at every time: on the
-  chain of 4 at ``V/Ω = 1``, read at 0.125 and 0.25 µs with 200 steps, the
-  largest error is 4 times that of ``ΩT = π`` at ``2π`` and 16 times at
-  ``5π`` (1.6e-3 at ``γ = 10 Ω``), the second order of the solver.  The
-  command line keeps ``ΩT = π`` (an option for it is #810), so its times
-  end at ``T = π/Ω``, 0.25 µs at the reference Ω (0.3003 µs with the
-  preset's ramp).
+  read later, the pulse is lengthened to the last time with a larger pulse
+  area, ``--omega-t`` (below), and each block is then the features of the
+  same program (#804).  Without the option the times end at ``T = π/Ω``,
+  0.25 µs at the reference Ω (0.3003 µs with the preset's ramp).  The
+  refusal names ``--omega-t`` and the smallest value that reads the last
+  time, :func:`omega_t_to_read`: not ``Ω (t − t_ramp)`` itself, which
+  rounds below the bound for some times (``(Ω t)/Ω < t`` for 10 of the 200
+  times 0.05, 0.10, …, 10 µs at the reference Ω).
+* *A longer pulse: ``--omega-t``* (``Settings.omega_t``, #810).  The pulse
+  area ``ΩT`` in rad, finite and ``> 0``, the same at every grid point:
+  ``T = ΩT/Ω``, the whole pulse ``T + t_ramp``.  Its default is π, the
+  pulse of every run before the option, so without it the lines, features
+  and cache keys are those of before bit for bit; every line already
+  records ``omega_t`` and ``evolution_time_us``, and the map's config, so
+  the cache key and the shot stream, holds the encoding's ``t``.  #804's
+  grid of five π pulses at the reference Ω is ``--omega-t 15.707963267948966
+  --readout-times 0.25 0.5 0.75 1 1.25`` (``5π``, ``T = 1.25`` µs); without
+  readout times a run reads once, at the end of the longer pulse.
+* *Steps of a longer pulse.*  **``--n-steps`` stays the count over the
+  whole pulse** (decided in #810): the map's longest step is
+  ``T/n_steps``, and every piece between two readout times takes
+  ``ceil(n_steps / 2^p)`` with ``2^p τ <= T``, so at the same count a
+  pulse ``k`` times as long takes steps up to ``k`` times as long at every
+  time, with an error of second order in the step.  Measured on the chain
+  of 4 at ``V/Ω = 1``, 16 random inputs in ``(−π, π)``, 200 steps, the
+  largest error against the same pulse at ``12800 k`` steps, at ``γ/Ω``
+  0.1, 1 and 10:
+
+  ======================  ==================  ==================  ==================
+  read                    ``ΩT = π``          ``2π``              ``5π``
+  ======================  ==================  ==================  ==================
+  once, at the end        6.4e-7, 3.0e-6,     2.3e-6, 5.5e-6,     6.4e-6, 6.0e-6,
+                          1.0e-4              4.2e-4              1.0e-3
+  at 0.125 and 0.25 µs    9.4e-7, 8.4e-6,     3.8e-6, 3.4e-5,     1.5e-5, 1.3e-4,
+                          1.0e-4              4.0e-4              1.6e-3
+  ======================  ==================  ==================  ==================
+
+  (the second row against ``ΩT = π`` at 12800 steps, #805's measurement:
+  4 and 16 times the error of ``π``, the steps of a 0.125 µs piece being 2
+  and 4 times as long).  #804's grid at ``5π``, read at 0.25, …, 1.25 µs,
+  is off by 1.0e-5, 4.8e-5 and 1.7e-3 at 200 steps (reference 64000).
+  The count is kept rather than scaled with ``ΩT``, because a run records
+  the count it passes: ``n_steps`` is a field of ``settings``, of every
+  map's config, so of the cache key, and of every line, and a count the
+  map derived from ``--omega-t`` would make two options write one quantity,
+  the pattern #805 rejected for the pulse.  **To keep the step of ``ΩT =
+  π``, pass ``--n-steps`` of at least ``200 · ΩT/π``** (rounded up): then
+  ``T/n_steps`` is at most the ``(π/Ω)/200`` of the default, and on the
+  measurements above every error is at or below that of ``π`` (at the end
+  of the pulse 2.5e-7, 2.4e-7 and 4.2e-5 at ``5π`` and 1000 steps; at
+  #804's grid 4.1e-7, 1.9e-6 and 6.7e-5).  The preset's *Step counts* in
+  "Device realism" are figures of ``ΩT = π`` only.
+* *What stops holding at ``ΩT ≠ π``* in ``docs/rydberg-model.md``, whose
+  statements about the pulse are made for a π pulse:
+
+  - *Pulse*: the single-atom feature is ``sin²(ΩT s/2)/s²``, not
+    ``f(s) = sin²(π s/2)/s²``, and so is arm B's closed form at ``γ = 0``
+    ("What ``A − B`` measures" above).  ``f`` falling strictly from 1 at
+    ``Δ = 0`` to 0 at ``Δ_max`` holds at π alone.  Below π the feature still
+    falls strictly over ``s ∈ [1, 2]``, so the control stays injective, but
+    from ``sin²(ΩT/2) < 1`` and not to 0 (0.0245 to 0.0239 at ``0.1π``).
+    Above π it vanishes at some ``s = 2mπ/ΩT < 2`` (``m`` an integer) and is
+    not monotone, so two inputs give one feature and the injectivity is
+    lost: at ``ΩT = kπ`` with an integer ``k >= 2`` it vanishes wherever
+    ``k s`` is even, at ``s = 1`` and ``s = 2`` for ``k = 2`` and inside
+    ``(1, 2)`` for ``k >= 3``.  *Why
+    ``Δ_max = √3 Ω``* (``s = 2`` the first zero of ``f``), *Why ``ΩT = π``*
+    and the flat ends ``f ≈ 1 − (Δ/Ω)²`` and ``(3π²/64)(√3 − Δ/Ω)²`` are
+    statements about ``π`` as well.
+  - *Noise*: ``⟨n⟩ ≈ 1 − πγ/(8Ω)`` after the π pulse is the π pulse's, and
+    so are the control's range under dephasing (0.72 to 0.21 at ``γ = Ω``)
+    and its observed strict decrease in ``Δ_i`` at every rate checked.  The
+    neglect of decay needs ``T ≪ τ_r``; ``T`` grows with ``ΩT``, and
+    ``T <= τ_r/100 = 1.5`` µs holds for ``Ω >= 2.1 · ΩT/π`` rad/µs, at the
+    reference Ω up to ``ΩT = 6π``, instead of ``Ω >= 2.1`` rad/µs.
+  - *Readout*: says the same of the injectivity and the decay.  *Hardware
+    realism*: Aquila's 4 µs bound the whole pulse, so under ``--device
+    aquila`` at the reference Ω ``ΩT <= Ω (4 − t_ramp) = 49.63`` rad,
+    about ``15.8π``, refused before any dataset is loaded above it; the
+    ratio ``T/τ_r`` of its *No decay* row grows as ``ΩT/π``.  *Quantum
+    reservoir learning*: "the pulse is ``ΩT = π``, the area of one of the
+    paper's MNIST steps" describes the default; ``--omega-t 5π`` with five
+    readout times is #804's grid of five such steps.
+
+  The statements that do not involve ``T`` (the Hamiltonian, the
+  dephasing's rate, the strong-dephasing limit, the readout and the
+  detection error) hold at any ``ΩT``.
 * *Records.*  The times are part of the map's ``get_config()``, so of every
   A and B line's ``feature_map``, of its cache key and, with shots, of its
   shot stream; ``settings`` records them on every line.  Without the option
@@ -605,7 +690,10 @@ per sample of its own.
   --jitter-samples 2`` (its 32 segments per edge, so 4 more falling edges).
 * *Not pooled.*  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
   refuse a row whose lines differ in their readout times
-  (:func:`feature_readout`), as they refuse lines of different device models.
+  (:func:`feature_readout`), as they refuse lines of different device models,
+  and one whose lines differ in the pulse, ``(omega_t, T)``
+  (:func:`feature_pulse`, #810): two runs that differ only in ``--omega-t``
+  pass every other guard.  A line without ``omega_t`` has ``ΩT = π``.
 
 Feature cache
 -------------
@@ -879,7 +967,7 @@ one small grid point) on the positive control, explicitly selecting
 and training options; only ``--out``, ``--cache-dir``, ``--no-cache``,
 ``--seed``, ``--standardise``/``--no-standardise``, ``--max-separation-rows``,
 ``--separation-seed``, ``--geometry``, ``--grid-cols``, the device options
-of "Device realism" and ``--readout-times`` still apply.  With several
+of "Device realism", ``--omega-t`` and ``--readout-times`` still apply.  With several
 geometries it runs the control once per geometry, as above.  ``--quick
 --device aquila --levels L --jitter-samples K`` is one fold of the preset, to
 time a run under it, and ``--quick --readout-times …`` one of several
@@ -1067,6 +1155,43 @@ def ramp_at_slew_bound(omega: float, slew: float) -> float:
     return k / RAMP_STEPS_PER_US
 
 
+def omega_t_to_read(time: float, omega: float, t_ramp: float = 0.0) -> float:
+    """
+    The smallest pulse area ``ΩT``, in rad, whose pulse lasts until ``time`` µs (#810).
+
+    A readout time ``t`` is read when it is at most the pulse's duration,
+    ``t <= ΩT/Ω + t_ramp`` (``t_ramp = 0`` for the square pulse), the sum
+    :class:`Settings` and the map compare, in ``float64``.  In exact
+    arithmetic the bound is ``ΩT >= Ω (t − t_ramp)``.  Each operation rounds,
+    though: at ``Ω = 4π`` rad/µs, ``(Ω t)/Ω`` is one ulp below ``t`` for 10 of
+    the 200 times ``0.05, 0.10, …, 10`` µs (2.75 µs among them), and a
+    suggestion of ``Ω t`` would be refused again.  So the value starts at the
+    rounded ``Ω (t − t_ramp)``, steps up one double at a time while the bound,
+    evaluated as the check evaluates it, still fails, and down while the
+    double below it still passes.  ``ΩT/Ω`` and the sum round monotonically,
+    so every ``ΩT`` at or above the result passes too.
+
+    Parameters
+    ----------
+    time:
+        The last readout time in µs, ``> t_ramp``.
+    omega:
+        Rabi frequency Ω in rad/µs, finite and ``> 0``.
+    t_ramp:
+        Edge of a ramped drive in µs, ``0`` for the square pulse.
+    """
+
+    def reads(area: float) -> bool:
+        return not time > area / omega + t_ramp
+
+    area = omega * (time - t_ramp)
+    while not reads(area):
+        area = math.nextafter(area, math.inf)
+    while reads(below := math.nextafter(area, 0.0)) and below > 0:
+        area = below
+    return area
+
+
 def device_preset(device: str, omega: float) -> dict[str, Any]:
     """
     The :class:`Settings` fields ``--device`` sets, for a run at Rabi frequency ``omega``.
@@ -1132,7 +1257,13 @@ class Settings:
     omega:
         Rabi frequency Ω in rad/µs.  Default: the reference ``4π``.
     omega_t:
-        Pulse area ``ΩT``, the same at every grid point.  Default π.
+        Pulse area ``ΩT`` in rad, the same at every grid point, a finite
+        number ``> 0`` (no ``bool``), stored as a float; ``--omega-t``.
+        Default π.  ``T = omega_t / omega``; a longer pulse reads later
+        (``readout_times``) but at the same ``n_steps`` takes longer steps,
+        and some statements of ``docs/rydberg-model.md`` hold for ``π`` only
+        (*A longer pulse* and the items after it under "Readout times" in the
+        module docstring, #810).
     c6:
         ``C6`` in rad/µs · µm⁶.
     v_over_omega, gamma_over_omega:
@@ -1146,9 +1277,11 @@ class Settings:
         Columns of the grid geometry, ``None`` for the default shape of
         :func:`grid_shape`; only with ``"grid"`` in ``geometries``.
     n_steps:
-        Solver steps of every map with ``γ > 0``: the square pulse's count,
-        which a global drive's plateau keeps and its short edge segments
-        scale down (*Step counts* in the module docstring).
+        Solver steps of every map with ``γ > 0``: the square pulse's count
+        over the whole pulse ``T``, which a global drive's plateau keeps and
+        its short edge segments scale down (*Step counts* in the module
+        docstring).  Not scaled with ``omega_t``: ``200 · omega_t/π`` keeps
+        the step of the default (#810).
     shots:
         ``None`` for exact features, or the bitstrings per sample, each
         feature matrix drawn from a stream of its own ("Measurement" in the
@@ -1289,6 +1422,13 @@ class Settings:
     separation_seed: int = 0
 
     def __post_init__(self) -> None:
+        # First: T = omega_t / omega enters the checks of the ramp and the readout times.
+        if not _positive_real(self.omega_t):
+            raise ValueError(
+                f"omega_t, the pulse area ΩT, must be a finite number > 0 (rad); "
+                f"got {self.omega_t!r}."
+            )
+        object.__setattr__(self, "omega_t", float(self.omega_t))
         # The limit of the Rydberg maps, arm D's register and arm D's depth bind only where
         # those arms run.
         bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
@@ -1474,12 +1614,15 @@ class Settings:
         duration = self.evolution_time + t_ramp
         for k, t in enumerate(times):
             if t > duration:
+                last = len(times) - 1
+                needed = omega_t_to_read(float(times[last]), self.omega, t_ramp)
                 raise ValueError(
                     f"readout_times[{k}] must be at most the duration of the pulse, "
                     f"{duration!r} µs (T = omega_t / omega = {self.evolution_time!r}, plus "
                     f"t_ramp with a ramp); got {t!r}.  The readout times never change the "
-                    f"pulse: a later time needs a longer one, a larger Settings.omega_t (the "
-                    f"command line keeps omega_t = π, #810)."
+                    f"pulse: a later time needs a longer one, --omega-t (Settings.omega_t) of "
+                    f"at least {needed!r} to read until readout_times[{last}] = "
+                    f"{times[last]!r} µs."
                 )
             if t < 2 * t_ramp:
                 raise ValueError(
@@ -4405,6 +4548,83 @@ def _check_one_readout(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]
     )
 
 
+def feature_pulse(record: Mapping[str, Any]) -> tuple[float, Any] | None:
+    """
+    The pulse of a line's features: ``(omega_t, T)``, or ``None`` for a line without a pulse.
+
+    ``omega_t`` is the line's pulse area ``ΩT`` in rad and ``T`` the
+    encoding's ``t`` in µs, read from the map's settings in the line's
+    ``feature_map`` (``feature_map["config"]["encoding"]["t"]``).  Together
+    they fix the pulse, ``Ω = ΩT/T``: two runs that differ only in
+    ``--omega-t`` differ in both, and a ``Settings`` of another Ω at the same
+    ``ΩT`` in ``T`` (#810).  ``None`` for a line whose config has no encoding:
+    arms C, D and ``D-hybrid``, which read no Rydberg map.  **A line without
+    ``omega_t`` (missing or ``null``) has ``ΩT = π``**, as every run before
+    #810 did, the command line having no option for it; so it joins a
+    default line of today.
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    encoding = config.get("encoding")
+    if encoding is None:
+        return None
+    omega_t = record.get("omega_t")
+    return (math.pi if omega_t is None else float(omega_t), encoding.get("t"))
+
+
+def pulse_text(value: tuple[float, Any] | None) -> str:
+    """
+    A :func:`feature_pulse` in words, for a refusal.
+
+    ``omega_t 15.708 (ΩT/π = 5), T 1.25 µs``, or ``omega_t none, no pulse``.
+    """
+    if value is None:
+        return "omega_t none, no pulse"
+    omega_t, t = value
+    duration = "not recorded" if t is None else f"{t:g} µs"
+    return f"omega_t {omega_t:g} (ΩT/π = {omega_t / math.pi:g}), T {duration}"
+
+
+def _check_one_pulse(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each come from one pulse.
+
+    As :func:`_check_one_measurement`, for :func:`feature_pulse` (#810):
+    every line of a row of :func:`summarise` must have the same ``(omega_t,
+    T)``; otherwise the ``ValueError`` names the dataset, its label bonds, the
+    first such row and each value found there (:func:`pulse_text`) with its
+    number of lines, in the order first seen, and how many rows have more
+    than one.  :func:`feature_realism` compares the encoding's class, levels
+    and ramp but not its ``t``, so without this check two runs that differ
+    only in ``--omega-t`` would share a row.  Per row, as there: arms C, D and
+    ``D-hybrid`` have no pulse, and the lines of A and B of one run all have
+    the run's.
+    """
+    per_row: dict[tuple[Any, ...], dict[tuple[float, Any] | None, int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_pulse(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    found_text = "; ".join(
+        f"{pulse_text(value)} ({count} lines)" for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} pulses (omega_t, T) in row "
+        f"{row}: {found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  Its "
+        "mean and spread would pool lines whose features come from pulses of different "
+        "lengths; summarise each run's lines on their own."
+    )
+
+
 def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     """
     Mean and fold spread of MCC and PR-AUC per dataset, label, geometry, arm, head and grid point.
@@ -4446,7 +4666,8 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     encoding gives other features ("Device realism"), nor lines read at
     different times (#805): their features are other blocks, and with
     ``--readout-times`` of another length another number of them ("Readout
-    times").
+    times"), nor lines of pulses of different lengths (#810): another
+    ``--omega-t`` gives other features at every time.
 
     Raises
     ------
@@ -4454,8 +4675,9 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
         If the lines of one row differ in :func:`feature_measurement`,
         ``(measurement, shots, shot_stream)`` (:func:`_check_one_measurement`),
         in :func:`feature_realism`, ``(readout_error, position_jitter,
-        jitter_samples, encoding)`` (:func:`_check_one_realism`), or in
+        jitter_samples, encoding)`` (:func:`_check_one_realism`), in
         :func:`feature_readout`, ``readout_times`` (:func:`_check_one_readout`),
+        or in :func:`feature_pulse`, ``(omega_t, T)`` (:func:`_check_one_pulse`),
         naming the dataset, its label bonds, the row and each value found
         with its number of lines.  Lines of one run never do.
     """
@@ -4481,6 +4703,7 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     _check_one_measurement(groups)
     _check_one_realism(groups)
     _check_one_readout(groups)
+    _check_one_pulse(groups)
     total = any(_times_tuning(r) for r in records)
     header = (
         f"{'dataset':22s} {'geometry':10s} {'V/Ω':>6s} {'γ/Ω':>6s} {'arm':8s} {'head':6s} "
@@ -4780,7 +5003,8 @@ def _parser() -> argparse.ArgumentParser:
             "only --out, --cache-dir, --no-cache, --seed, --standardise/--no-standardise, "
             "--max-separation-rows, --separation-seed, --geometry, --grid-cols, the device "
             "options (--readout-error, --position-jitter, --jitter-samples, --encoding, "
-            "--levels, --t-ramp, --n-ramp-segments, --device) and --readout-times still apply"
+            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t and --readout-times "
+            "still apply"
         ),
     )
     parser.add_argument(
@@ -4953,6 +5177,18 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--omega-t",
+        type=float,
+        default=default.omega_t,
+        help=(
+            "pulse area ΩT in rad of arms A and B, finite and > 0, the same at every grid "
+            "point; T = omega_t / omega, 0.25 µs at the default π and the reference Ω; "
+            "--readout-times end at T (plus t_ramp), and --n-steps counts the steps over the "
+            "whole pulse, so a longer pulse at the same count takes longer steps (module "
+            "docstring, Readout times)"
+        ),
+    )
+    parser.add_argument(
         "--readout-times",
         type=float,
         nargs="+",
@@ -5096,7 +5332,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     dataset-selection, and training options; only ``--out``, ``--cache-dir``,
     ``--no-cache``, ``--seed``, ``--standardise``/``--no-standardise``,
     ``--max-separation-rows``, ``--separation-seed``, ``--geometry``,
-    ``--grid-cols``, the device options of "Device realism" and
+    ``--grid-cols``, the device options of "Device realism", ``--omega-t`` and
     ``--readout-times`` still apply (so ``--quick --device aquila`` times a
     preset run, and ``--quick --readout-times …`` a run of ``K`` times).  With
     ``positive-control`` among the datasets and several geometries, the
@@ -5176,6 +5412,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             standardise=args.standardise,
             max_separation_rows=max_sep,
             separation_seed=args.separation_seed,
+            omega_t=args.omega_t,
             readout_times=readout_times,
             **realism,
         )
@@ -5183,6 +5420,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     else:
         settings = Settings(
             n_atoms=args.n_atoms,
+            omega_t=args.omega_t,
             v_over_omega=tuple(args.v_over_omega),
             gamma_over_omega=tuple(args.gamma_over_omega),
             geometries=geometries,
