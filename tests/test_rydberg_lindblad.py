@@ -2888,11 +2888,14 @@ class TestFeatureMapStepCountForTheState:
 class TestFeatureMapStepCountRefusesAnUnbackedStart:
     """
     ``RydbergFeatureMap.step_count`` (#808) refuses, before its first run, a
-    start ``n₀`` at which ``ε S(2n₀) > tol``: ``S(n)`` the solver steps of
-    the chain read last at ``n``, ``Σ_k n / 2^p_k`` over its segments, and
+    map whose shortest segment, of ``p = P``, puts every count it can try
+    past the line ``ε S(2^(P+1)) > tol``: ``S(n)`` the solver steps of the
+    chain read last at ``n``, ``Σ_k n / 2^p_k`` over its segments, and
     ``ε = 2^-52`` the rounding of a step (*Counts the estimate cannot back*
     in its docstring).  A short ramp edge and two close readout times are
-    the two ways to a short segment, whose ``p`` forces ``n₀ >= 2^p``.
+    the two ways to a short segment, whose ``p`` forces ``n₀ >= 2^p``.  A
+    start that the spread alone puts past the line is left to #815, so the
+    count stays that of ``step_count`` there.
     Every ``S`` is typed in from the segments, with ``p`` from
     :func:`halvings`; the solver is replaced, so a test that would run the
     unfixed doubling fails at its first run instead of running ``2^51``
@@ -2931,18 +2934,21 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         tau: float,
         p: int,
         steps: int,
+        start: int | None = None,
     ) -> None:
+        """``steps`` is ``S(2^(p+1))``, and ``start`` the map's ``n₀``, ``2^p`` if not given."""
+        start = 2**p if start is None else start
         with pytest.raises(RuntimeError, match="the two-run estimate does not see it") as info:
             feature_map.step_count([[0.3]], tol=tol, target=target)
         message = str(info.value)
-        start = 2**p
+        first = steps * start // 2 ** (p + 1)  # S(n) is linear in n on multiples of 2^p
         assert f"shortest segment, {tau!r} µs" in message
         assert f"has p = {p} " in message
-        assert f"n₀ = {start} steps" in message
-        assert f"smallest count it can return, {2 * start}, takes {steps} solver steps" in message
+        assert f"the start is n₀ = {start}, whose run takes {first} solver steps" in message
+        assert f"at least 2^{p + 1} = {2 ** (p + 1)}, which takes {steps} solver steps" in message
         assert f"is {self.EPS * steps:.3g}" in message
         assert f"tol={tol:g}" in message
-        assert "Lengthen that segment" in message  # n₀ = 2^p: the short segment set it
+        assert "Lengthen that segment" in message
 
     @pytest.mark.parametrize("target", ["features", "state"])
     def test_a_short_ramp_edge_is_refused_before_any_run(
@@ -2954,7 +2960,7 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         ``c ≈ 12`` steps and each edge 1, both below ``2^51``, so
         ``n₀ = 2^51``; at ``2n₀`` the plateau takes ``2^52`` steps and each
         edge ``2^52 / 2^51 = 2``: ``S = 2^52 + 4`` and ``ε S = 1 + 2^-50``,
-        above any ``tol`` below 1.
+        above any ``tol`` up to 1, 1 included.
         """
         t_ramp = 6e-17
         encoding = GlobalDrivePulseEncoding(
@@ -2969,6 +2975,7 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         monkeypatch.setattr(feature_map, "_evolve_with", self.no_run)
         self.assert_refused(feature_map, target, 1e-6, tau=t_ramp, p=p, steps=steps)
         self.assert_refused(feature_map, target, 0.5, tau=t_ramp, p=p, steps=steps)
+        self.assert_refused(feature_map, target, 1.0, tau=t_ramp, p=p, steps=steps)
 
     @pytest.mark.parametrize("target", ["features", "state"])
     def test_close_readout_times_are_refused_before_any_run(
@@ -3044,24 +3051,63 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         self.assert_refused(feature_map, target, below, tau=t_ramp, p=p, steps=steps)
         assert runs == []
 
-    def test_a_start_set_by_the_spread_is_refused_without_the_segment_advice(
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_a_start_the_spread_raises_is_refused_at_the_line_of_the_segment(
+        self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
+    ) -> None:
+        """
+        An edge of ``2e-10`` µs (``p = 30``) has ``S(2^31) = 2^31 + 2 · 2``,
+        ``ε S ≈ 4.77e-7``, above ``tol = 1e-7``.  With ``γ = 1e10`` rad/µs the
+        plateau needs ``c ≈ 2T · γ/2 ≈ 2.5e9`` steps, more than ``2 · 2^30``,
+        and the edge at most 3 per segment, so ``n₀ = 3 · 2^30``: refused
+        all the same, with that ``n₀`` named and its run of
+        ``3 · 2^30 + 2 · 3`` steps.
+        """
+        t_ramp, gamma = 2e-10, 1e10
+        encoding = GlobalDrivePulseEncoding(
+            1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=1
+        )
+        p = halvings(t_ramp, self.T)
+        assert p == 30
+        delta = math.sqrt(3) * self.OMEGA / (1 + math.exp(-0.3))
+        spread = math.hypot(self.OMEGA, delta)  # the plateau's; an edge's Ω is smaller
+        plateau = math.ceil(2 * (self.T - t_ramp) * (spread + gamma / 2))
+        assert 2 * 2**p < plateau <= 3 * 2**p
+        assert math.ceil(2 * t_ramp * (spread + gamma / 2)) <= 3
+        steps = 2**31 + 2 * 2
+        assert self.EPS * steps > 1e-7
+        feature_map = RydbergFeatureMap(ONE_ATOM, encoding, c6=DEFAULT_C6, gamma=gamma, n_steps=1)
+        monkeypatch.setattr(feature_map, "_evolve_with", self.no_run)
+        self.assert_refused(
+            feature_map, target, 1e-7, tau=t_ramp, p=p, steps=steps, start=3 * 2**p
+        )
+
+    def test_a_start_set_by_the_spread_alone_is_that_of_step_count(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
         No short segment: a square pulse of ``T = 1`` µs (``p = 0``) on two
         atoms 0.5 µm apart, ``V = C6/0.5⁶ ≈ 3.5e8`` rad/µs.  ``W`` is the
         spread of ``H = Ω/2 (X₁ + X₂) − Δ (n₁ + n₂) + V n₁n₂``, built here
-        with numpy, so ``n₀ = c = ceil(2T (W + 2γ/2))`` and ``S(2n₀) = 2n₀``:
-        ``ε S ≈ 3e-7 > 1e-9``.  The start is refused before any run, and as
-        ``n₀ > 2^0`` the message does not advise lengthening the segment,
-        which would only raise ``c``.
+        with numpy, so ``n₀ = c = ceil(2T (W + 2γ/2))``, and
+        ``ε · 2n₀ ≈ 3e-7`` is above ``tol = 1e-9``.  The map does not refuse
+        it, as :func:`step_count` does not (#815): both start their first
+        run at that ``n₀``, so the map's count is still ``step_count`` of
+        its Hamiltonians.
         """
+
+        class Started(Exception):
+            pass
+
+        def started(*args: object, n_steps: int | None = None, **kwargs: object) -> None:
+            raise Started(n_steps if n_steps is not None else args[-1])
+
         omega = self.OMEGA
         register = AtomRegister.chain(2, 0.5)
-        feature_map = RydbergFeatureMap(
-            register, PulseEncoding(2, omega=omega, t=1.0), c6=DEFAULT_C6, gamma=omega, n_steps=1
-        )
-        delta = feature_map.encoding.detunings(torch.tensor([[0.3, 0.3]], dtype=F64))[0]
+        encoding = PulseEncoding(2, omega=omega, t=1.0)
+        feature_map = RydbergFeatureMap(register, encoding, c6=DEFAULT_C6, gamma=omega, n_steps=1)
+        x = torch.tensor([[0.3, 0.3]], dtype=F64)
+        delta = encoding.detunings(x)[0]
         x_gate, n_gate, eye = np.array([[0, 1], [1, 0]]), np.diag([0.0, 1.0]), np.eye(2)
         h = (
             omega / 2 * (np.kron(x_gate, eye) + np.kron(eye, x_gate))
@@ -3072,15 +3118,14 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         energies = np.linalg.eigvalsh(h)
         start = math.ceil(2 * 1.0 * (energies[-1] - energies[0] + 2 * omega / 2))
         assert self.EPS * 2 * start > 1e-9
-        monkeypatch.setattr(feature_map, "_evolve_with", self.no_run)
-        with pytest.raises(RuntimeError, match="the two-run estimate does not see it") as info:
-            feature_map.step_count([[0.3, 0.3]], tol=1e-9)
-        message = str(info.value)
-        assert "has p = 0 " in message
-        assert f"n₀ = {start} steps" in message
-        assert f"takes {2 * start} solver steps" in message
-        assert "Lengthen" not in message
-        assert "not by that segment's p: raise tol" in message
+        monkeypatch.setattr(feature_map, "_evolve_with", started)
+        with pytest.raises(Started) as by_map:
+            feature_map.step_count(x, tol=1e-9)
+        monkeypatch.setattr(lindblad, "evolve", started)
+        hamiltonians = rydberg_hamiltonian(register, omega, encoding.detunings(x), c6=DEFAULT_C6)
+        with pytest.raises(Started) as by_step_count:
+            step_count(hamiltonians, encoding.t, gamma=omega, tol=1e-9)
+        assert by_map.value.args[0] == by_step_count.value.args[0] == start
 
     @pytest.mark.slow
     def test_a_short_edge_below_the_line_keeps_its_count(self) -> None:
