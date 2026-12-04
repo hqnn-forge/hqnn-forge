@@ -135,7 +135,8 @@ results, all of them ideal, summarise as before.
 different times: the same ``readout_times`` of the runner's ``--readout-times``,
 read from the map's settings in the line's ``feature_map``
 (:func:`feature_readout`).  With ``K`` times a line's features are ``K``
-blocks of ``N``, one per time, so two runs that differ in the option give
+blocks of ``N`` (of ``N + N(N−1)/2`` with the runner's ``--correlations``),
+one per time, so two runs that differ in the option give
 their rows features of other times and, for another ``K``, of another width;
 they pass every guard above.  The script refuses them, before printing
 anything, with a ``ValueError`` naming the dataset, its label bonds, the
@@ -776,8 +777,8 @@ def _check_one_readout(
     Two runs of the same data, label and folds that differ only in the
     runner's ``--readout-times`` pass every guard above, and a row pooling
     their lines would report a spread, interval or paired test over
-    features read at other times, with ``K`` blocks of ``N`` or another
-    number of them.  Every line of a row must have the same value; otherwise
+    features read at other times, with ``K`` blocks, one per time, or
+    another number of them.  Every line of a row must have the same value; otherwise
     the ``ValueError`` names the first such row in the order of the scores
     table, each value found there (:func:`_readout_text`) with its number of
     lines, and how many of the group's rows have more than one.  Per row:

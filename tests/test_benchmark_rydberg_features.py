@@ -9370,6 +9370,35 @@ class TestCorrelations:
         assert np.abs(gap[:4]).max() < 0.04
         assert abs(gap[_pair_column(4, 0, 2)]) < 0.002
 
+    @pytest.mark.parametrize("arm", ["A", "B"])
+    def test_step_4_removes_the_detection_error_from_the_atoms_only(self, arm: str) -> None:
+        """
+        *Device realism* and *Step counts*: with exact features a pair is read as
+        ``p01² + p01 c (F_i + F_j) + c² F_ij`` of the error-free block, ``c = 1 − p01 − p10``,
+        in ``[p01², (1 − p10)²]``.  Standardised, the atoms are those without the error to
+        rounding and the pairs are not: the error is affine in the block, not in the column.
+        """
+        p01, p10 = AQUILA_ERROR
+        c = 1 - p01 - p10
+        x = np.random.default_rng(0).uniform(-math.pi, math.pi, (64, 4))
+        paired = _replace(QUICK, correlations=True)
+        clean = _rep(paired, arm).compute(x)
+        read = _rep(_replace(paired, readout_error=AQUILA_ERROR), arm).compute(x)
+        np.testing.assert_allclose(read[:, :4], p01 + c * clean[:, :4], rtol=0, atol=1e-15)
+        for i, j in FOUR_PAIRS:
+            column = _pair_column(4, i, j)
+            expected = p01**2 + p01 * c * (clean[:, i] + clean[:, j]) + c**2 * clean[:, column]
+            np.testing.assert_allclose(read[:, column], expected, rtol=0, atol=1e-15)
+        assert p01**2 <= read[:, 4:].min() and read[:, 4:].max() <= (1 - p10) ** 2
+        if arm == "B":  # below the atoms' bound p01, so a smaller shot error
+            assert read[:, 4:].min() < p01
+        rows = np.arange(len(x))
+        gap = np.abs(
+            bench.standardise_features(read, rows) - bench.standardise_features(clean, rows)
+        )
+        assert gap[:, :4].max() < 1e-12
+        assert gap[:, 4:].max() > 0.01
+
 
 class TestCorrelationsUnderThePreset:
     """

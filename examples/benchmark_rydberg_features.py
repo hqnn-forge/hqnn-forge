@@ -349,14 +349,19 @@ formulas are the model page's and are only referred to:
     become ``⟨n̂_i⟩ = p01 + c ⟨n_i⟩``, ``c = 1 − p01 − p10``, and with
     ``--shots`` every bit of every shot is flipped after the bitstrings are
     drawn.  The error acts before the standardisation of step 4, as on a
-    device.  With exact features it maps each column to ``a + c F[·, j]``
-    with ``c > 0`` (``p01 + p10 < 1``, as for any device), which that step
-    removes (*Why (#518)*): with
+    device.  With exact features it maps each column of ``⟨n_i⟩`` to
+    ``a + c F[·, j]`` with ``c > 0`` (``p01 + p10 < 1``, as for any
+    device), which that step removes (*Why (#518)*): with
     ``--standardise``, the default, the heads of A, B and D get the same
     input with and without the error, to rounding.  Their scores then
     show the error only with ``--shots``, whose spread
     ``√(F̂(1 − F̂)/S)`` it changes against the contrast ``c``; without
-    shots it shows only in the ``separation`` distances.
+    shots it shows only in the ``separation`` distances.  **Not so for the
+    pair columns of ``--correlations``**: a pair is read as ``p01² + p01 c
+    (⟨n_i⟩ + ⟨n_j⟩) + c² ⟨n_i n_j⟩`` ("Pair correlations"), an affine map
+    of the whole block but not of the column alone, so step 4 leaves the
+    error in it, and with the option the exact scores of A and B can show
+    it.
 ``--position-jitter σ --jitter-samples K``
     Each coordinate of each atom displaced by an independent ``N(0, σ²)``
     (σ in µm) in ``K`` registers drawn once, when the map is built, from
@@ -502,8 +507,11 @@ naming every such grid point and its bounds.
 
 **Step counts.**  Both discretisations of a preset map are held to
 ``tol = 1e-4``, about a hundredth of the smallest shot standard error of a
-preset feature: with the detection error every feature read lies in
-``[p01, 1 − p10] = [0.01, 0.92]``, so ``√(F(1 − F)/100) >= 0.0099``.
+preset feature ``⟨n_i⟩``: with the detection error every one read lies in
+``[p01, 1 − p10] = [0.01, 0.92]``, so ``√(F(1 − F)/100) >= 0.0099``.  A
+pair column of ``--correlations`` is read in ``[p01², (1 − p10)²] =
+[0.0001, 0.8464]`` ("Pair correlations"), so its error can be as small as
+0.001, and ``tol`` is a tenth of that.
 Measured on the default grid (a chain of 4 atoms, ``V/Ω`` 0.1 to 100),
 with ``levels`` continuous and the preset's ``t_ramp``, on the largest
 difference over ``⟨n_i⟩`` and ``⟨n_i n_j⟩`` and the inputs:
@@ -572,7 +580,8 @@ shortened to last ``t_k``
 in :mod:`hqnn_forge.rydberg.feature_map`).  The features are the blocks of
 the times side by side, time-major: column ``k · N + i`` is ``⟨n_i⟩`` at
 ``t_(k+1)``, ``n_t · N`` features in all, which a line records as
-``feature_dim``.  With ``--shots`` every time is read from ``S`` bitstrings
+``feature_dim`` (with ``--correlations`` blocks of ``w = N + N(N−1)/2``,
+column ``k · w + i``, "Pair correlations").  With ``--shots`` every time is read from ``S`` bitstrings
 per sample of its own.
 
 * *No time after the end of the pulse.*  A later time is refused, by
@@ -778,6 +787,17 @@ affine map of these features at each time (*Quantum reservoir learning* in
   refuse a row whose lines differ in ``correlations``
   (:func:`feature_correlations`): two runs that differ only in the option
   pass every other guard.
+* *What holds for the atoms only.*  Each statement above that an arm-B
+  feature depends on its own atom's input alone, or that follows from it,
+  is about the ``⟨n_i⟩`` and gives the pair columns' case in place: *What
+  ``A − B`` measures*, *The grid*, *Arm B keeps its definition* ("Device
+  realism"), *Arm B keeps its reuse* ("Readout times"), the positive
+  control under "Data" and :func:`positive_control`.  So does each one
+  made of the ``⟨n_i⟩`` alone: the detection error that step 4 removes and
+  the shot error of *Step counts* ("Device realism"), and the column
+  ``k · N + i`` and width ``n_t · N`` of "Readout times".  A statement
+  about arm B's features, the width of A's and B's, or what ``A − B``
+  checks that is added elsewhere belongs on this list.
 
 Feature cache
 -------------
@@ -906,9 +926,10 @@ Data
     (:func:`control_bonds`; ``Σ_i z_i z_{i+1}`` on the chain), a sum of
     products of latent variables that end up on neighbouring atoms.  On the
     chain, a grid and a ring of even ``N`` no single input carries any
-    information about the label, so the class means of arm B's features
-    (and of the inputs) coincide, while those of arm A's features do not:
-    arm A can in principle beat arm B there.  On a ring of odd ``N`` only
+    information about the label, so the class means of arm B's ``⟨n_i⟩``
+    (and of the inputs) coincide, while those of arm A's features do not,
+    nor, with ``--correlations``, those of B's pair columns of a bond
+    ("Pair correlations"): arm A can in principle beat arm B there.  On a ring of odd ``N`` only
     the class means of the inputs are sure to coincide, and the classes are
     unbalanced: a weaker check (:func:`positive_control`).  The control
     tells a null result on real data ("interactions do not help") from a
@@ -5377,8 +5398,9 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "times in µs from the start of the drive at which arms A and B read, strictly "
             "increasing, each at most the duration of the pulse (omega_t / omega, plus t_ramp "
-            "with a ramp) and at least 2 t_ramp; their features are one block of N per time, "
-            "time-major, each time a program of its own (module docstring, Readout times); "
+            "with a ramp) and at least 2 t_ramp; their features are one block per time, of N "
+            "(N + N(N-1)/2 with --correlations), time-major, each time a program of its own "
+            "(module docstring, Readout times); "
             "omit to read once, at the end of the pulse"
         ),
     )
