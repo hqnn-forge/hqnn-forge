@@ -111,6 +111,7 @@ The extras add optional parts; combine them as needed, e.g. `".[lightning,sklear
 | `lightning` | `pennylane-lightning` | the `lightning.qubit` backend and adjoint differentiation, which the default `"auto"` picks above 12 qubits |
 | `sklearn` | `scikit-learn` | the scikit-learn estimator in `hqnn_forge.sklearn` |
 | `examples` | `scikit-learn`, `matplotlib` | the scripts in `examples/` and the plots in `hqnn_forge.evaluation` |
+| `braket` | `amazon-braket-sdk` | exporting the Rydberg feature map's programs to Braket analog Hamiltonian simulation (`hqnn_forge.rydberg.to_braket_ahs`) and its local simulator |
 | `dev` | test and lint tools | development; see [Development Setup](https://github.com/hqnn-forge/hqnn-forge#development-setup) |
 
 pip installs the newest versions that `pyproject.toml` allows. To work on the project in the
@@ -485,7 +486,8 @@ hqnn_forge/
 ├── rydberg/         Atom register (positions, C6/r⁶ couplings, blockade radius), the dense
 │                    Rydberg Hamiltonian of a small neutral-atom array, and its time evolution
 │                    under dephasing (Lindblad solver, excitation readout); a fixed feature map
-│                    from inputs to excitation probabilities, exact or from shots
+│                    from inputs to excitation probabilities, exact or from shots, and its
+│                    programs exported to Braket analog Hamiltonian simulation
 ├── kernels.py       Quantum kernel matrices from the encoding layers (QSVM)
 ├── noise.py         Noise channels (depolarizing, damping, flips, atom loss), post hoc or during training
 └── sklearn.py       scikit-learn estimator wrapper (cross_val_score, GridSearchCV, Pipeline);
@@ -530,12 +532,12 @@ uvx pre-commit install
 ```
 
 `uv sync --all-extras` creates `.venv` with the project installed in editable mode and every
-extra (`lightning`, `sklearn`, `examples`, `dev`) at the versions pinned in `uv.lock`. It is
+extra (`lightning`, `sklearn`, `examples`, `braket`, `dev`) at the versions pinned in `uv.lock`. It is
 the environment the `test-locked` CI job builds with `uv sync --locked --all-extras`; `--locked`
 additionally fails instead of updating a `uv.lock` that no longer matches `pyproject.toml`.
 Run tools inside it with `uv run`, e.g. `uv run pytest`, or activate `.venv`.
 
-Without uv, `pip install -e ".[lightning,sklearn,examples,dev]"` installs the same extras at
+Without uv, `pip install -e ".[lightning,sklearn,examples,braket,dev]"` installs the same extras at
 the newest versions `pyproject.toml` allows, as the pip-based `test` CI job does. The pre-commit
 hooks below still need uv.
 

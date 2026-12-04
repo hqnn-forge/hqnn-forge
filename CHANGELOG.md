@@ -638,6 +638,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   head), the differences (position and global-pulse encodings, 108 atoms on hardware against
   `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
   paper's claims reported as its own (#806, #811)
+- `to_braket_ahs` and `features_from_braket_ahs` in `hqnn_forge.rydberg`, with a new `braket`
+  extra (`amazon-braket-sdk>=1.82.0`): the feature map's programs, one per sample and readout
+  time, as Braket SDK `AnalogHamiltonianSimulation` objects in SI units (positions rounded to
+  0.01 µm, the trapezoidal drive, the local detuning with the sample's pattern), and the
+  features read back from their shots (`post_sequence` 0 is `|r⟩`, shots with an empty site
+  dropped as erasures). Only a `GlobalDrivePulseEncoding` with `t_ramp > 0` is exported; the
+  map's noise, jitter, detection error and `C6` do not enter a program. Every export warns
+  that Aquila's local-detuning rules (start and end at 0, values at most 0) are broken. The
+  features agree with the SDK's local simulator `braket_ahs` within five standard errors for
+  1 to 4 atoms (#822, #825)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a

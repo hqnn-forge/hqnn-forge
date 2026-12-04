@@ -64,7 +64,7 @@ jobs:
     - name: Install the package and its test dependencies
       run: |
         uv venv
-        uv pip install -e ".[dev,lightning,sklearn,examples]"
+        uv pip install -e ".[dev,lightning,sklearn,examples,braket]"
     - name: Upgrade PennyLane to the ${{ matrix.source }} builds
       run: |
         if [ "${{ matrix.source }}" = "pre-release" ]; then
