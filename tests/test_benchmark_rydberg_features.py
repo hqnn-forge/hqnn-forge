@@ -9361,9 +9361,8 @@ class TestCorrelations:
         """
         settings = _replace(QUICK, n_samples=2000, gamma_over_omega=(0.0,), correlations=True)
         X, y, _ = bench.load_dataset("positive-control", settings)
-        scaled = bench.standardise_features(X, np.arange(len(y)))
-        inputs = PCANormalizer(n_components=4, scale_to_pi=True).fit(scaled).transform(scaled)
-        features = _rep(settings, "B").compute(inputs.double().numpy())
+        inputs, _ = bench.fit_inputs(X, np.arange(len(y)), 4)
+        features = _rep(settings, "B").compute(inputs)
         gap = features[y == 1].mean(axis=0) - features[y == 0].mean(axis=0)
         bonds = [_pair_column(4, i, i + 1) for i in range(3)]
         assert np.round(features[y == 1].mean(axis=0)[bonds], 2).tolist() == [0.31, 0.28, 0.29]

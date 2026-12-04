@@ -51,8 +51,9 @@ What ``A − B`` measures, and what it does not
 **Arm B is a classical model.**  With interactions off each feature is a
 closed-form function of the input on its own atom: at ``γ = 0``,
 ``f(√(1 + 3 σ(x_i)²))`` with ``f(s) = sin²(π s/2)/s²``, and with dephasing
-the solution of that atom's two equations (``docs/rydberg-model.md``).  The
-difference between A and B is therefore **what the interaction-induced
+the solution of that atom's two equations (``docs/rydberg-model.md``);
+with ``--correlations`` its pair columns are products of two of these
+("Pair correlations").  The difference between A and B is therefore **what the interaction-induced
 mixing of inputs adds to the features**: in A, feature ``i`` also depends on
 the inputs of the other atoms.  It is not a comparison of anything "quantum"
 against "classical".  Arm A is itself a classical simulation of at most a
@@ -2066,7 +2067,9 @@ def positive_control(
 
         Cov( y, Σ_i g_i(x_i) ) = 0
 
-    Arm B's features are each a function of one input, so their class means
+    Arm B's features are each a function of one input (without
+    ``--correlations``; its pair columns are products of two, "Pair
+    correlations" in the module docstring), so their class means
     coincide, as those of the inputs do: the Fisher discriminant ratio of
     either is 0 in the population (on ``M`` samples it sits at its
     no-information level, about ``d · M/(n0 n1)`` for ``d`` features), and
