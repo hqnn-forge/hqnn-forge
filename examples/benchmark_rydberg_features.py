@@ -787,17 +787,20 @@ affine map of these features at each time (*Quantum reservoir learning* in
   refuse a row whose lines differ in ``correlations``
   (:func:`feature_correlations`): two runs that differ only in the option
   pass every other guard.
-* *What holds for the atoms only.*  Each statement above that an arm-B
-  feature depends on its own atom's input alone, or that follows from it,
-  is about the ``⟨n_i⟩`` and gives the pair columns' case in place: *What
-  ``A − B`` measures*, *The grid*, *Arm B keeps its definition* ("Device
-  realism"), *Arm B keeps its reuse* ("Readout times"), the positive
-  control under "Data" and :func:`positive_control`.  So does each one
-  made of the ``⟨n_i⟩`` alone: the detection error that step 4 removes and
-  the shot error of *Step counts* ("Device realism"), and the column
-  ``k · N + i`` and width ``n_t · N`` of "Readout times".  A statement
-  about arm B's features, the width of A's and B's, or what ``A − B``
-  checks that is added elsewhere belongs on this list.
+* *What holds for the atoms only.*  Each statement elsewhere in this
+  docstring that an arm-B feature depends on its own atom's input alone,
+  or that follows from it, is about the ``⟨n_i⟩`` and gives the pair
+  columns' case in place: *What ``A − B`` measures*, *The grid*, *Arm B
+  keeps its definition* ("Device realism"), *Arm B keeps its reuse*
+  ("Readout times"), the positive control under "Data" and
+  :func:`positive_control`.  So does each one made of the ``⟨n_i⟩``
+  alone: the detection error that step 4 removes and the shot error of
+  *Step counts* ("Device realism"), the column ``k · N + i`` and width
+  ``n_t · N`` of "Readout times", and the width ``n_t · N`` of A's
+  features under *Arms* and of ``feature_dim`` under "What a line
+  records".  A statement about arm B's features, the width of A's and
+  B's, or what ``A − B`` checks that is added elsewhere belongs on this
+  list.
 
 Feature cache
 -------------
