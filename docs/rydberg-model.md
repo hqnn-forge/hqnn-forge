@@ -517,8 +517,9 @@ definitions, derivations and edge cases are in that module's docstring.
 
 The comparison is with QuEra's Aquila, an analog device of ⁸⁷Rb atoms using the same Rydberg
 state, as described by Wurtz et al. (2023) and the Amazon Braket documentation (AWS 2024). A
-device run of this model is out of scope; this section only says which assumptions one would
-meet.
+device run of this model is out of scope; this section says which assumptions one would meet,
+and [Programs for a device](#programs-for-a-device) how the map's programs are written in the
+device's format and checked on the Braket SDK's local simulator.
 
 | Assumption | On a current device | Status |
 |---|---|---|
@@ -532,6 +533,7 @@ meet.
 | No decay | `T/τ_r = 1.7 × 10⁻³` for the Rydberg lifetime, `5 × 10⁻³` against the 50 µs effective lifetime of Bernien et al. | Good approximation |
 | No detection error | Aquila misreads a ground-state atom as excited with probability 0.01 and an excited atom as ground with 0.08; Bernien et al. report detection fidelities of 98 to 99 % and 93 %. With independent errors `ε` and `ε′` a feature becomes `ε + (1 − ε − ε′) ⟨n_i⟩` | Idealisation by default; `readout_error=(ε, ε′)` models it (see [Readout](#readout)) |
 | Exact expectation values | 1 to 1000 shots per task at fewer than 10 shots per second, and each input sample is its own task; about 100 shots are typical | Idealisation; the shots option models the statistics |
+| The program format | Aquila runs a Braket `AnalogHamiltonianSimulation`: an atom arrangement (positions to 0.01 µm), a global drive whose Ω, phase and detuning are piecewise linear in time, and a local detuning `−Δ_local(t) h_k n_k`. The local detuning "must start and end at zero with all values being less than or equal to zero" (AWS, *Explore Experimental Capabilities*), within `rydbergLocal.detuningRange` `[−125, 0]` rad/µs; the map holds a positive `Δ_local` constant over the whole drive | `to_braket_ahs` writes each program of a `GlobalDrivePulseEncoding` with `t_ramp > 0` in this format as it is, and warns that Aquila would refuse its local detuning; `features_from_braket_ahs` reads the shots back. The SDK's local simulator runs the programs, and its features agree with the map's within five standard errors (see [Programs for a device](#programs-for-a-device)) |
 
 **The encoding is an idealisation.** A detuning that is set freely and independently for each
 atom is more than current devices offer as a standard capability. A device-compatible variant
@@ -545,6 +547,69 @@ square pulse (see [Encoding](#encoding) and [Pulse](#pulse)):
 - **on a device with global detuning only, one input per atom itself.** The inputs would have
   to enter global pulse parameters or the positions, and the control without interactions
   would no longer have features that each depend on one input.
+
+### Programs for a device
+
+`to_braket_ahs(feature_map, X)` (the `braket` extra) returns, for each sample and readout time,
+the program the map simulates as an `AnalogHamiltonianSimulation` of the Braket SDK, in SI
+units: the register with every site filled and atom `i` at site `i`, rounded to 0.01 µm as the
+SDK's `AtomArrangement.discretize` rounds it; the trapezoid `Ω(t)` itself, with zero phase and
+global detuning; and the local detuning `Δ_local`, constant, with the sample's pattern `h_k`.
+The SDK writes the local detuning as `−Δ_local(t) h_k n_k`, so the map's `−Δ_i n_i` is
+`Δ_local(t) = +Δ_local`. A square pulse (`PulseEncoding`, or `t_ramp = 0`) is refused, since a
+device's Ω starts and ends at 0. The dephasing, the detection error, the position jitter,
+`C6` and `interactions` are how the map models the device that runs a program and do not enter
+it. `features_from_braket_ahs(feature_map, results)` reads the shots back: an atom is in `|r⟩`
+when its `post_sequence` bit is 0, and a shot with an empty site in its `pre_sequence` is
+dropped as an erasure. Both are derived in `hqnn_forge.rydberg.braket_ahs`.
+
+```python
+import math
+import warnings
+
+import numpy as np
+from braket.devices import LocalSimulator
+
+from hqnn_forge.rydberg import (
+    DEFAULT_C6,
+    AtomRegister,
+    GlobalDrivePulseEncoding,
+    RydbergFeatureMap,
+    features_from_braket_ahs,
+    to_braket_ahs,
+)
+
+omega = 4 * math.pi
+feature_map = RydbergFeatureMap(
+    AtomRegister.chain(2, 6.0),
+    GlobalDrivePulseEncoding(2, omega=omega, levels=None, t_ramp=0.0503, n_ramp_segments=32),
+    c6=DEFAULT_C6,
+    gamma=0.0,
+    correlations=True,
+)
+X = [[0.3, -1.2]]
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")  # Aquila's local-detuning rules; the simulator runs it
+    programs = to_braket_ahs(feature_map, X)
+simulator = LocalSimulator("braket_ahs")
+np.random.seed(0)  # the simulator draws its shots from NumPy's global generator
+results = [
+    [
+        simulator.run(p, shots=10_000, rydberg_interaction_coef=feature_map.c6 * 1e-30).result()
+        for p in row
+    ]
+    for row in programs
+]
+print(features_from_braket_ahs(feature_map, results))  # within 5 standard errors of:
+print(feature_map.transform(X))
+```
+
+`tests/test_rydberg_braket.py` runs this comparison for one to four atoms on the chain and on
+the `2 × 2` grid, with and without interactions, at `γ = 0`, and with readout times: every
+feature of `10⁴` shots lies within five standard errors, plus `2.1 × 10⁻³` for the map's ramp
+segments and the atoms 30 µm apart that stand in for no interactions, of the map's. The
+simulator takes `C6` in rad/s · m⁶, `feature_map.c6 · 10⁻³⁰`: `5.420441 × 10⁻²⁴` for
+`DEFAULT_C6`, where its default and Aquila's is `5.42 × 10⁻²⁴`.
 
 ## Quantum reservoir learning
 
@@ -686,6 +751,12 @@ alike.
   to the closest multiple of the resolution";
   and Komar, Bylinskii, Becker & Lin (2024), "Local detuning now available on QuEra's Aquila
   device with Braket Direct", *AWS Quantum Technologies Blog*, 17 April 2024.
+- AWS (accessed 2026-12-04), "Explore Experimental Capabilities", *Amazon Braket Developer Guide*,
+  <https://docs.aws.amazon.com/braket/latest/developerguide/braket-experimental-capabilities.html>,
+  section *Access to local detuning on QuEra Aquila*; Aquila's `rydberg.rydbergLocal`
+  (`detuningRange` `[−1.25e8, 0]` rad/s, `detuningSlewRateMax` `2.5e15` rad/s²,
+  `siteCoefficientRange` `[0, 1]`) as printed by the Braket examples'
+  `01_Introduction_to_Aquila.ipynb`.
 - Bernien, Schwartz, Keesling, Levine, Omran, Pichler, Choi, Zibrov, Endres, Greiner, Vuletić
   & Lukin (2017), "Probing many-body dynamics on a 51-atom quantum simulator", *Nature* 551,
   579–584, doi:10.1038/nature24622, arXiv:1707.04344.

@@ -26,8 +26,11 @@ AQUILA_LIMITS         QuEra Aquila's DeviceLimits from docs/rydberg-model.md.
 RydbergFeatureMap     Fixed map from a batch of inputs to ⟨n_i⟩ (optionally ⟨n_i n_j⟩), exact or from shots, at one or several readout times.
 DEFAULT_C6            C6 of two 87Rb atoms in 70S, 2π × 862 690 MHz µm^6, in rad/µs · µm^6.
 MAX_ATOMS             Largest register rydberg_hamiltonian, evolve, readout and the feature map accept (10).
+to_braket_ahs         The map's programs (one per sample and readout time) as Braket AnalogHamiltonianSimulation objects; the braket extra.
+features_from_braket_ahs  The map's features from the shots of those programs, erasures dropped.
 """
 
+from hqnn_forge.rydberg.braket_ahs import features_from_braket_ahs, to_braket_ahs
 from hqnn_forge.rydberg.feature_map import (
     AQUILA_LIMITS,
     DeviceLimits,
@@ -49,7 +52,9 @@ __all__: list[str] = [
     "PulseEncoding",
     "RydbergFeatureMap",
     "evolve",
+    "features_from_braket_ahs",
     "readout",
     "rydberg_hamiltonian",
     "step_count",
+    "to_braket_ahs",
 ]
