@@ -34,7 +34,9 @@ The map's Hamiltonian (``docs/rydberg-model.md``, *Hamiltonian*) is::
 so the program sets, for each sample and readout time:
 
 * **φ(t) = 0**: then ``e^(±iφ) = 1`` and the drive is
-  ``Ω/2 (|g⟩⟨r| + |r⟩⟨g|) = Ω/2 X``, the map's first term.
+  ``Ω/2 (|g⟩⟨r| + |r⟩⟨g|) = Ω/2 X``, the map's first term.  (The SDK's
+  local simulator writes the phase on the other operator,
+  ``Ω e^(iφ) |r⟩⟨g|/2 + h.c.``; at ``φ = 0`` the two conventions agree.)
 * **Δ_global(t) = 0**: the map has no global detuning.
 * **Δ_local(t) = +Δ_local and h_k = h_k of the sample**: then
   ``−Δ_local h_k n_k = −Δ_k n_k``, the map's second term with the map's
