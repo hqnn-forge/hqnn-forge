@@ -48,17 +48,17 @@ each on A, B, C and D.
 
 What ``A − B`` measures, and what it does not
 ---------------------------------------------
-**Arm B is a classical model.**  With interactions off each feature is a
-closed-form function of the input on its own atom: at ``γ = 0``,
+**Arm B is a classical model.**  With interactions off each atom's feature
+is a closed-form function of the input on that atom: at ``γ = 0``,
 ``f(√(1 + 3 σ(x_i)²))`` with ``f(s) = sin²(π s/2)/s²``, and with dephasing
 the solution of that atom's two equations (``docs/rydberg-model.md``);
 with ``--correlations`` its pair columns are products of two of these
-("Pair correlations").  The difference between A and B is therefore **what the interaction-induced
-mixing of inputs adds to the features**: in A, feature ``i`` also depends on
-the inputs of the other atoms.  It is not a comparison of anything "quantum"
-against "classical".  Arm A is itself a classical simulation of at most a
-handful of atoms, and no line of the output supports a statement about
-computational advantage.
+("Pair correlations").  The difference between A and B is therefore
+**what the interaction-induced mixing of inputs adds to the features**: in
+A, feature ``i`` also depends on the inputs of the other atoms.  It is not
+a comparison of anything "quantum" against "classical".  Arm A is itself
+a classical simulation of at most a handful of atoms, and no line of the
+output supports a statement about computational advantage.
 
 **Parameter counts are recorded, not offered as proof of a fair
 comparison.**  Without ``--readout-times`` and ``--correlations`` the heads
@@ -174,11 +174,13 @@ default γ list starts with ``γ = 0``, the noiseless map.
   no interaction term): its non-interacting features are computed once per
   dephasing rate and fold and reused across the interaction grid, so every
   A line has its B line.  Nor does it depend on the geometry: each feature
-  is a function of its own atom's input only, wherever the atom sits, so B
-  is computed at the first geometry and ``V/Ω`` of the run and reused for
-  every other (``reused_from_geometry``), never recomputed per geometry, as
-  long as the label is the same: the positive control's follows the
-  geometry, so B is trained per label there (below).
+  is a function of its own atom's input only (a pair column of
+  ``--correlations``, of its two atoms' inputs; "Pair correlations"),
+  wherever the atom sits, so B is computed at the first geometry and
+  ``V/Ω`` of the run and reused for every other (``reused_from_geometry``),
+  never recomputed per geometry, as long as the label is the same: the
+  positive control's follows the geometry, so B is trained per label there
+  (below).
 
 Geometry
 --------
@@ -387,7 +389,8 @@ at their defaults.  A line's ``evolution_time_us`` is the whole pulse,
 detection error and jitter (the jitter seed included), and
 ``interactions=False`` (:func:`feature_map`).  Its reuse across ``V/Ω`` and
 the geometries (*The grid*) rests on each of its features depending on its
-own atom's input alone, which still holds:
+own atom's input alone (a pair column of ``--correlations`` on its two
+atoms' inputs, "Pair correlations"), which still holds:
 
 * *The drive and the levels act on each atom alone.*  Without interactions
   each segment of the drive has ``H_k = Σ_i (Ω_k/2 X_i − Δ_i n_i)``, a sum
