@@ -9104,9 +9104,10 @@ class TestDocumentedOptionValues:
     def test_every_written_value_of_a_typed_option_parses(self) -> None:
         """
         For each option of the parser with a ``type``, the values written after it in a span
-        are read by that ``type`` whenever one of them starts with a digit, so that a
-        concrete example, unlike a placeholder (``--levels L``, ``--readout-times t_1 …
-        t_n``), is entirely concrete: ``5π`` and the ``…`` of ``0.25 … 1.25`` are refused.
+        are read by that ``type`` whenever one of them starts with a digit or holds a ``π``,
+        so that a concrete example, unlike a placeholder (``--levels L``, ``--readout-times
+        t_1 … t_n``), is entirely concrete: ``5π``, ``π`` alone and the ``…`` of ``0.25 …
+        1.25`` are refused.
         """
         typed = {
             option: action.type
@@ -9123,7 +9124,8 @@ class TestDocumentedOptionValues:
             for k, end in zip(starts, [*starts[1:], len(tokens)], strict=True):
                 option, _, inline = tokens[k].partition("=")
                 values = ([inline] if inline else []) + tokens[k + 1 : end]
-                if option not in typed or not any(starts_a_number.match(v) for v in values):
+                concrete = any(starts_a_number.match(v) or "π" in v for v in values)
+                if option not in typed or not concrete:
                     continue
                 for value in values:
                     checked += 1
