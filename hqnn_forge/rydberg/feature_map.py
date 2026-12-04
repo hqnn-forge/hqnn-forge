@@ -1169,6 +1169,17 @@ class GlobalDrivePulseEncoding:
             If ``X`` does not have shape ``(n_samples, n_features)`` or holds
             a NaN or an infinity.
         """
+        return self._delta_local * self._pattern(X)
+
+    def _pattern(self, X: Any) -> torch.Tensor:
+        """
+        The pattern ``h_i`` of a batch of inputs, ``(n_samples, n_features)`` in ``[0, 1]``.
+
+        ``round(σ(x_i)(L − 1))/(L − 1)``, or ``σ(x_i)`` with ``levels=None``:
+        the factor :meth:`detunings` scales by ``Δ_local``, and the pattern
+        :func:`~hqnn_forge.rydberg.to_braket_ahs` exports.  Validates ``X``
+        as :meth:`detunings` documents.
+        """
         n = self._n_features
         x = _finite_tensor(X, "X").detach()
         if x.ndim != 2 or x.shape[1] != n:
@@ -1180,7 +1191,7 @@ class GlobalDrivePulseEncoding:
         if self._levels is not None:
             top = self._levels - 1
             h = torch.round(h * top) / top
-        return self._delta_local * h
+        return h
 
     def segments(self) -> tuple[tuple[float, float], ...]:
         """

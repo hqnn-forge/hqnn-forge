@@ -26,7 +26,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 # The optional extras the test-lowest job resolves lowest alongside the runtime deps
-CHECKED_EXTRAS = ["lightning", "sklearn"]
+CHECKED_EXTRAS = ["lightning", "sklearn", "braket"]
 # The packages of the dev extra that job also installs at their floor; the other
 # dev tools are installed at their normal resolution or not at all. Editing this list
 # changes what CI installs (via --print-dev-floors), not just what it checks.
