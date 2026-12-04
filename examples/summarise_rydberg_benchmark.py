@@ -160,6 +160,18 @@ the first such row and each value found there with its number of lines
 pulse of every run before the option, and arms C, D and ``D-hybrid`` have no
 pulse; the committed results, all at ``ΩT = π``, summarise as before.
 
+**One row, one set of observables** (#820).  Nor may the lines of a row differ
+in whether their features hold the pair correlations ``⟨n_i n_j⟩``, ``i < j``,
+of the runner's ``--correlations``: the same ``correlations`` in the line's
+``feature_map`` (:func:`feature_correlations`).  With the option a readout is
+``N + N(N−1)/2`` features, ``N`` without, so two runs that differ only in it
+give their rows other observables and another width, and they pass every guard
+above.  The script refuses them, before printing anything, with a
+``ValueError`` naming the dataset, its label bonds, the first such row and each
+value found there with its number of lines (:func:`_check_one_correlations`).
+A line without the key reads no pairs, and so do arms C, D and ``D-hybrid``;
+the committed results, all without the option, summarise as before.
+
 **Two runs on the same folds** (``--against``, #784).  The guards of one
 measurement and one device model keep an ideal run and a device run (the
 runner's ``--device aquila``) out of one row, so the two cannot be read as
@@ -176,8 +188,8 @@ unchanged, and ``--permutations`` and ``--seed`` (the mechanism table's) are
 not used.
 
 1. *Each file on its own* passes every guard above, with the messages above.
-   The measurement, the device model, the readout times and the pulse are
-   checked per file, not across: across the files they may differ by design, and no
+   The measurement, the device model, the readout times, the pulse and the pair
+   correlations are checked per file, not across: across the files they may differ by design, and no
    line of one is pooled into a row of the other.
 2. *Across the files*, before printing anything, the guards of #742 and #753
    (:func:`_check_same_labels`, :func:`_check_same_folds`): a dataset of both
@@ -865,6 +877,70 @@ def _check_one_pulse(
     )
 
 
+def feature_correlations(record: Mapping[str, Any]) -> bool:
+    """
+    Whether a line's features hold the pair correlations ``⟨n_i n_j⟩``, ``i < j`` (#820).
+
+    As the runner's :func:`feature_correlations`, read from the map's settings
+    in the line's ``feature_map`` (``feature_map["config"]["correlations"]``,
+    which the map records always, ``false`` without the runner's
+    ``--correlations``).  A key the line does not have is no pairs, as for
+    :func:`feature_readout`: a config that predates the key, and arms C, D
+    and ``D-hybrid``, which read no Rydberg map.
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    return config.get("correlations") is True
+
+
+def _correlations_text(value: bool) -> str:
+    """
+    A :func:`feature_correlations` in words: ``correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j``.
+
+    ``correlations false, ⟨n_i⟩ only`` for ``False``.
+    """
+    if value:
+        return "correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j"
+    return "correlations false, ⟨n_i⟩ only"
+
+
+def _check_one_correlations(
+    dataset: str, records: Sequence[Mapping[str, Any]], bonds: Bonds | None = None
+) -> None:
+    """
+    Refuse ``records`` of ``dataset`` unless the lines of each row read the same observables.
+
+    As :func:`_check_one_measurement`, for :func:`feature_correlations`
+    (#820).  Two runs of the same data, label and folds that differ only in
+    the runner's ``--correlations`` pass every guard above, and a row
+    pooling their lines would report a spread, interval or paired test over
+    features of ``N`` and of ``N + N(N−1)/2`` columns per readout.  Every
+    line of a row must have the same value; otherwise the ``ValueError``
+    names the first such row in the order of the scores table, each value
+    found there (:func:`_correlations_text`) with its number of lines, and
+    how many of the group's rows have more than one.  Per row: arms C, D and
+    ``D-hybrid`` read no Rydberg map, and the lines of A and B of one run
+    all have the run's setting.
+    """
+    per_row: dict[Key, dict[bool, int]] = {}
+    for r in records:
+        found = per_row.setdefault(_key(r), {})
+        value = feature_correlations(r)
+        found[value] = found.get(value, 0) + 1
+    mixed = [key for key in sorted(per_row, key=_sort) if len(per_row[key]) > 1]
+    if not mixed:
+        return
+    first = per_row[mixed[0]]
+    found_text = "; ".join(f"{_correlations_text(v)} ({n} lines)" for v, n in first.items())
+    label = "" if bonds is None else f" (label_bonds {_bonds_text(bonds)})"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} feature sets (correlations) in "
+        f"row {_label(mixed[0], geometry=True)}: {found_text} (rows with more than one: "
+        f"{len(mixed)} of {len(per_row)}).  Its spread, intervals and paired tests would pool "
+        "lines whose features hold different observables; summarise each run's lines on "
+        "their own."
+    )
+
+
 def _label(key: Key, *, geometry: bool = False) -> str:
     """``arm/head`` and the grid point; with ``geometry``, arm A's geometry first."""
     arm, head, shape, v, gamma = key
@@ -1272,10 +1348,10 @@ def mechanism_tables(
 def _check_groups(by_group: Mapping[GroupKey, Sequence[Mapping[str, Any]]]) -> None:
     """
     Every guard of one input on each group of :func:`groups`: one data, one split, and per
-    row one measurement, one device model, one set of readout times and one pulse
-    (:func:`_check_one_fingerprint`, :func:`_check_one_split`,
+    row one measurement, one device model, one set of readout times, one pulse and one set
+    of observables (:func:`_check_one_fingerprint`, :func:`_check_one_split`,
     :func:`_check_one_measurement`, :func:`_check_one_realism`, :func:`_check_one_readout`,
-    :func:`_check_one_pulse`).
+    :func:`_check_one_pulse`, :func:`_check_one_correlations`).
     """
     for (dataset, bonds), recs in by_group.items():
         _check_one_fingerprint(dataset, recs, bonds)
@@ -1284,6 +1360,7 @@ def _check_groups(by_group: Mapping[GroupKey, Sequence[Mapping[str, Any]]]) -> N
         _check_one_realism(dataset, recs, bonds)
         _check_one_readout(dataset, recs, bonds)
         _check_one_pulse(dataset, recs, bonds)
+        _check_one_correlations(dataset, recs, bonds)
 
 
 def summarise(
@@ -1318,8 +1395,9 @@ def summarise(
         label bonds and the values found; or if the lines of one row differ
         in how their features were measured (:func:`_check_one_measurement`),
         in their device model (:func:`_check_one_realism`), in their
-        readout times (:func:`_check_one_readout`) or in their pulse
-        (:func:`_check_one_pulse`), naming the dataset, its label bonds, the
+        readout times (:func:`_check_one_readout`), in their pulse
+        (:func:`_check_one_pulse`) or in their pair correlations
+        (:func:`_check_one_correlations`), naming the dataset, its label bonds, the
         row and the values found.  Nothing is printed then.
     """
     by_group = groups(records)

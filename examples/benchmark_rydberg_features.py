@@ -25,10 +25,12 @@ number of atoms.
 ``C``
     The inputs themselves → the same two heads: the linear one is then a
     logistic regression (with the default loss).  Its heads have the
-    parameter counts of A's when A reads once, because inputs and features
-    then both have width ``N``; with ``--readout-times`` of ``n_t`` times
-    A's features have width ``n_t · N`` and its heads more parameters than
-    C's ("Readout times" below).
+    parameter counts of A's when A reads once and without
+    ``--correlations``, because inputs and features then both have width
+    ``N``; with ``--readout-times`` of ``n_t`` times A's features have width
+    ``n_t · N``, with ``--correlations`` ``n_t · (N + N(N−1)/2)``, and its
+    heads more parameters than C's ("Readout times" and "Pair correlations"
+    below).
 ``D``
     ``⟨Z_i⟩`` of a frozen angle-embedding circuit of ``N`` qubits → the same
     head: the like-for-like gate-based feature map.  Its rotation angles are
@@ -58,10 +60,15 @@ handful of atoms, and no line of the output supports a statement about
 computational advantage.
 
 **Parameter counts are recorded, not offered as proof of a fair
-comparison.**  Without ``--readout-times`` the heads of A, B, C and D have
-the same count by construction; with ``n_t`` readout times those of A and B
-have ``n_t · N + 1`` and ``hidden · (n_t · N + 2) + 1`` against ``N + 1``
-and ``hidden · (N + 2) + 1`` for C and D ("Readout times").  ``D-hybrid`` has
+comparison.**  Without ``--readout-times`` and ``--correlations`` the heads
+of A, B, C and D have the same count by construction.  With ``n_t`` readout
+times (``n_t = 1`` without the option) and ``w`` features per readout,
+``w = N``, or ``N + N(N−1)/2`` with ``--correlations``, A and B have
+``d = n_t · w`` features and their heads ``d + 1`` and
+``hidden · (d + 2) + 1`` parameters, against ``N + 1`` and
+``hidden · (N + 2) + 1`` for C and D ("Readout times", "Pair
+correlations"): at ``N = 4``, ``hidden = 8`` and one readout, 11 and 97
+with the pairs against 5 and 49.  ``D-hybrid`` has
 more (its circuit weights), and the fixed maps differ in what they compute
 before the first trainable parameter.  Every line records its
 ``n_parameters`` and ``feature_dim``.
@@ -695,6 +702,78 @@ per sample of its own.
   (:func:`feature_pulse`, #810): two runs that differ only in ``--omega-t``
   pass every other guard.  A line without ``omega_t`` has ``ΩT = π``.
 
+Pair correlations
+-----------------
+By default every map of arms A and B reads ``⟨n_i⟩``, ``N`` features per
+readout.  ``--correlations`` (``Settings.correlations``, #820) passes
+``correlations=True`` to both, and each readout then also holds the pair
+correlations ``⟨n_i n_j⟩``, ``i < j``, after the atoms, in the order
+``(0, 1), (0, 2), …, (0, N−1), (1, 2), …, (N−2, N−1)`` of
+:class:`~hqnn_forge.rydberg.RydbergFeatureMap` (*Readout and its order* in
+:mod:`hqnn_forge.rydberg.feature_map`).  A readout is then
+``w = N + N(N−1)/2`` features, 10 at ``N = 4``, and pair ``(i, j)`` is its
+entry ``N + iN − i(i+1)/2 + (j − i − 1)``: the ``N`` atoms, then the
+``Σ_{r<i} (N − 1 − r) = iN − i(i+1)/2`` pairs of the rows before ``i``, then
+``j − i − 1`` pairs of row ``i``.  With ``n_t`` readout times the blocks of
+the times stand side by side, time-major as in "Readout times": column
+``k · w + c`` is entry ``c`` at ``t_(k+1)``, and a line's ``feature_dim`` is
+``n_t · (N + N(N−1)/2)``.  The heads are built on that width (their counts
+are under *Arms*).  The readout of Kornjača, Hu et al. (arXiv:2407.02553),
+``⟨Z_j⟩`` and ``⟨Z_j Z_k⟩`` of every pair of its chains, is an invertible
+affine map of these features at each time (*Quantum reservoir learning* in
+``docs/rydberg-model.md``); with ``--omega-t 15.707963267948966
+--readout-times 0.25 0.5 0.75 1 1.25 --correlations`` a run reads both at
+#804's grid of five π pulses.
+
+* *Arm B's pairs are products.*  Without interactions the state is a
+  product of single-atom states at every time (*Arm B keeps its
+  definition* under "Device realism"), so ``⟨n_i n_j⟩ = ⟨n_i⟩⟨n_j⟩``,
+  through the detection error too: the map's ``p01² + p01 c (⟨n_i⟩ +
+  ⟨n_j⟩) + c² ⟨n_i n_j⟩`` is then ``(p01 + c⟨n_i⟩)(p01 + c⟨n_j⟩)``, the
+  product of the two atoms' features read.  With ``--shots`` the pair is
+  the mean of ``b_i b_j``, unbiased for that product.  Each of B's pair
+  columns thus depends on inputs ``i`` and ``j``, but only through two of
+  its own single-atom features, while A's also carry the part
+  ``⟨n_i n_j⟩ − ⟨n_i⟩⟨n_j⟩`` that the interactions make.
+* *The positive control.*  Its argument for the ``linear`` head (*Data*
+  below) rests on every feature of B being a function of one input, which
+  B's pair columns are not: the label is the sign of a sum of products over
+  the bonds, and ``⟨n_i⟩⟨n_j⟩`` of a bond follows that product.  On 2000
+  samples of the chain's control at ``N = 4``, with the inputs of step 2
+  fitted on all of them and B's features at ``γ = 0`` and ``ΩT = π``, the
+  class means of B's pair ``(0, 1)`` were 0.31 and 0.15, of ``(1, 2)`` and
+  ``(2, 3)`` 0.28 and 0.17, 0.29 and 0.15, against differences below 0.04
+  for its atoms and below 0.002 for the pair ``(0, 2)``, which is no bond.
+  With ``--correlations``, ``A − B`` on the control is therefore no check
+  of the pipeline for the linear head either, as it is not for the MLP.
+* *Arm B keeps its reuse* (*The grid*): pair ``(i, j)`` depends on inputs
+  ``i`` and ``j``, which sit on atoms ``i`` and ``j`` in every geometry and
+  at every ``V/Ω``, and on nothing else of the register.
+* *Records.*  The map's ``get_config()`` records ``correlations`` always,
+  ``false`` without the option, as on every line before it, so the option
+  is in every A and B line's ``feature_map``, its cache key and, with
+  shots, its shot stream; ``settings`` records ``correlations: true`` with
+  the option and leaves the key out without it (:meth:`Settings.as_dict`).
+  Without the option a run writes the lines, features, cache keys and shot
+  streams of a run before #820.  The atoms of each block are the features
+  without the option bit for bit; only the pairs are added.
+* *Arms C and D* read no Rydberg map: their features, width ``N``, and
+  their heads do not change with the option, and no count is matched, as
+  decided for the readout times on #809 (*Arms C and D* under "Readout
+  times").
+* *Device limits.*  Under ``--device`` nothing new is checked.  A device
+  reads every atom of every shot, and the pairs are means of products of
+  those same bits, so the programs, the ``S`` shots per sample and time and
+  the register are those of the run without the option, and so are a
+  line's ``device_violations`` and ``register_violations``.
+* *Cost.*  The evolution, the part that takes the time, is the same; the
+  readout sums ``N(N−1)/2`` more columns over the diagonal of each state or
+  over the counts of the bitstrings.
+* *Not pooled.*  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
+  refuse a row whose lines differ in ``correlations``
+  (:func:`feature_correlations`): two runs that differ only in the option
+  pass every other guard.
+
 Feature cache
 -------------
 A fixed map has nothing to fit, so its features are a function of the input
@@ -831,7 +910,9 @@ Data
     pipeline that could not have shown an effect.  That holds for the
     ``linear`` head.  An ``mlp`` head can form products of its inputs
     itself, on arm B's features as on the inputs, so its ``A − B`` on this
-    task is no check of the pipeline.
+    task is no check of the pipeline; nor is the linear head's with
+    ``--correlations``, whose pair columns hand B such products ("Pair
+    correlations").
     It has ``2^N − 1`` raw columns, so ``N`` is at most
     :data:`POSITIVE_CONTROL_MAX_ATOMS` (12) on it with any arms: each PCA
     fit of a fold takes their covariance, about 0.7 GiB at 12 atoms and
@@ -859,8 +940,9 @@ point (``geometry``, ``grid_shape`` as ``[rows, cols]`` for a grid and
 ``omega``, ``omega_t``, ``evolution_time_us`` (the whole pulse, ``T`` or
 ``T + t_ramp``), ``n_steps``; all ``null`` for arms C, D and ``D-hybrid``)
 and the map's ``get_config()`` (``feature_map``, for a global drive with its
-``device_violations`` and ``register_violations``, "Device realism", and
-with ``--readout-times`` its ``readout_times``, "Readout times");
+``device_violations`` and ``register_violations``, "Device realism",
+with ``--readout-times`` its ``readout_times``, "Readout times", and its
+``correlations``, ``true`` with ``--correlations``, "Pair correlations");
 ``reused_from_v_over_omega`` and ``reused_from_geometry``
 (identifying the interaction-grid value and the geometry from which an arm B
 record was reused across the grid, both ``null`` if the record was computed
@@ -886,7 +968,8 @@ retained components and at the cutoff, the smallest of them, the
 threshold and the flag ``degenerate``; a degenerate fit makes the
 assignment of components to atoms, and with it ``A − B``, arbitrary);
 every seed (``seeds``, with jitter also ``jitter_seed``); ``feature_dim``
-(``n_t · N`` for arms A and B with ``n_t`` readout times),
+(``n_t · N`` for arms A and B with ``n_t`` readout times,
+``n_t · (N + N(N−1)/2)`` with ``--correlations``),
 ``raw_constant_columns`` (raw column indices only centred in step 2 despite
 nonzero computed variance) and ``feature_constant_columns`` (the analogous
 indices for step 4, empty when that standardisation is off);
@@ -967,7 +1050,8 @@ one small grid point) on the positive control, explicitly selecting
 and training options; only ``--out``, ``--cache-dir``, ``--no-cache``,
 ``--seed``, ``--standardise``/``--no-standardise``, ``--max-separation-rows``,
 ``--separation-seed``, ``--geometry``, ``--grid-cols``, the device options
-of "Device realism", ``--omega-t`` and ``--readout-times`` still apply.  With several
+of "Device realism", ``--omega-t``, ``--readout-times`` and ``--correlations``
+still apply.  With several
 geometries it runs the control once per geometry, as above.  ``--quick
 --device aquila --levels L --jitter-samples K`` is one fold of the preset, to
 time a run under it, and ``--quick --readout-times …`` one of several
@@ -1333,9 +1417,16 @@ class Settings:
         ``2 t_ramp``: the form and the bounds of
         :class:`~hqnn_forge.rydberg.RydbergFeatureMap`'s ``readout_times``
         (#804), stored as a tuple of floats.  The maps then read at each, and
-        their features are ``n_t`` blocks of ``N``, time-major ("Readout
-        times" in the module docstring).  The times never change the
-        pulse: a later time needs a larger ``omega_t`` (#805).
+        their features are ``n_t`` blocks of ``N`` (of ``N + N(N−1)/2`` with
+        ``correlations``), time-major ("Readout times" in the module
+        docstring).  The times never change the pulse: a later time needs a
+        larger ``omega_t`` (#805).
+    correlations:
+        ``False`` (default): every map of arms A and B reads ``⟨n_i⟩``.
+        ``True`` (``--correlations``, #820): each readout also holds the pair
+        correlations ``⟨n_i n_j⟩``, ``i < j``, the map's ``correlations``, so
+        a block of ``N + N(N−1)/2`` ("Pair correlations" in the module
+        docstring).  A ``bool``, as the map takes it.
     arms:
         A subset of :data:`ARMS`.
     hidden:
@@ -1398,6 +1489,7 @@ class Settings:
     n_ramp_segments: int | None = None
     device: str | None = None
     readout_times: tuple[float, ...] | None = None
+    correlations: bool = False
     arms: tuple[str, ...] = ARMS
     hidden: int = 8
     standardise: bool = True
@@ -1441,6 +1533,9 @@ class Settings:
             )
         if self.shots is not None and self.shots < 1:
             raise ValueError(f"shots must be None or >= 1; got {self.shots}.")
+        if not isinstance(self.correlations, bool):
+            # A TypeError, as the map raises it; named before any dataset is loaded.
+            raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
         if self.hidden < 1:
             raise ValueError(f"hidden must be >= 1; got {self.hidden}.")
         if "D" in self.arms and self.circuit_layers < 1:
@@ -1779,10 +1874,11 @@ class Settings:
 
     def as_dict(self) -> dict[str, Any]:
         """
-        Every field as plain data; ``readout_times`` only when given.
+        Every field as plain data; ``readout_times`` only when given, ``correlations`` only when on.
 
         Without readout times the record is that of a run before #805, as the
-        map's ``get_config()`` leaves the key out then (#804).
+        map's ``get_config()`` leaves the key out then (#804); without
+        correlations that of a run before #820.
         """
         plain: dict[str, Any] = dataclasses.asdict(self)
         plain["search_space"] = {k: list(v) for k, v in self.search_space.items()}
@@ -1793,6 +1889,8 @@ class Settings:
             del plain["readout_times"]
         else:
             plain["readout_times"] = list(self.readout_times)
+        if not self.correlations:
+            del plain["correlations"]
         return plain
 
 
@@ -2619,9 +2717,11 @@ def feature_map(
     them the map is the one of every run before #775, argument for argument.
     With ``settings.readout_times`` it reads at each of them (#804); without,
     ``readout_times=None``, which its ``get_config()`` leaves out, is the map
-    of before #805.  The two arms differ in the ``interactions`` flag and in
-    nothing else: the same encoding, detection error, jitter and readout
-    times, the jitter seed included.
+    of before #805.  ``correlations`` is ``settings.correlations`` (#820),
+    which its ``get_config()`` records always: ``False`` is the map of
+    before, which passed none.  The two arms differ in the ``interactions``
+    flag and in nothing else: the same encoding, detection error, jitter,
+    readout times and correlations, the jitter seed included.
     """
     gamma = gamma_over_omega * settings.omega
     jitter: dict[str, Any] = (
@@ -2640,6 +2740,7 @@ def feature_map(
         gamma=gamma,
         n_steps=settings.n_steps if gamma > 0 else None,
         interactions=interactions,
+        correlations=settings.correlations,
         readout_error=settings.readout_error,
         readout_times=settings.readout_times,
         **jitter,
@@ -4625,6 +4726,73 @@ def _check_one_pulse(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]
     )
 
 
+def feature_correlations(record: Mapping[str, Any]) -> bool:
+    """
+    Whether a line's features hold the pair correlations ``⟨n_i n_j⟩``, ``i < j`` (#820).
+
+    Read from the map's settings in the line's ``feature_map``
+    (``feature_map["config"]["correlations"]``, which the map's
+    ``get_config()`` records always, ``false`` for every line written before
+    ``--correlations``).  **A key the line does not have is no pairs**, as
+    for :func:`feature_readout`: a line whose config predates the key, and
+    the lines of arms C, D and ``D-hybrid``, which read no Rydberg map.
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    return config.get("correlations") is True
+
+
+def correlations_text(value: bool) -> str:
+    """
+    A :func:`feature_correlations` in words, for a refusal.
+
+    ``correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j``, or ``correlations
+    false, ⟨n_i⟩ only``.
+    """
+    if value:
+        return "correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j"
+    return "correlations false, ⟨n_i⟩ only"
+
+
+def _check_one_correlations(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each read the same observables.
+
+    As :func:`_check_one_measurement`, for :func:`feature_correlations`
+    (#820): every line of a row of :func:`summarise` must have the pairs or
+    none have them; otherwise the ``ValueError`` names the dataset, its
+    label bonds, the first such row and each value found there
+    (:func:`correlations_text`) with its number of lines, in the order first
+    seen, and how many rows have more than one.  Two runs that differ only
+    in ``--correlations`` pass every other guard.  Per row, as there: arms
+    C, D and ``D-hybrid`` read no Rydberg map, and the lines of A and B of
+    one run all have the run's setting.
+    """
+    per_row: dict[tuple[Any, ...], dict[bool, int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_correlations(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    found_text = "; ".join(
+        f"{correlations_text(value)} ({count} lines)" for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} feature sets (correlations) in "
+        f"row {row}: {found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  "
+        "Its mean and spread would pool lines whose features hold different observables; "
+        "summarise each run's lines on their own."
+    )
+
+
 def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     """
     Mean and fold spread of MCC and PR-AUC per dataset, label, geometry, arm, head and grid point.
@@ -4667,7 +4835,9 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     different times (#805): their features are other blocks, and with
     ``--readout-times`` of another length another number of them ("Readout
     times"), nor lines of pulses of different lengths (#810): another
-    ``--omega-t`` gives other features at every time.
+    ``--omega-t`` gives other features at every time, nor lines with and
+    without the pair correlations (#820): their features hold other
+    observables, and another number of them ("Pair correlations").
 
     Raises
     ------
@@ -4677,9 +4847,11 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
         in :func:`feature_realism`, ``(readout_error, position_jitter,
         jitter_samples, encoding)`` (:func:`_check_one_realism`), in
         :func:`feature_readout`, ``readout_times`` (:func:`_check_one_readout`),
-        or in :func:`feature_pulse`, ``(omega_t, T)`` (:func:`_check_one_pulse`),
-        naming the dataset, its label bonds, the row and each value found
-        with its number of lines.  Lines of one run never do.
+        in :func:`feature_pulse`, ``(omega_t, T)`` (:func:`_check_one_pulse`),
+        or in :func:`feature_correlations`, ``correlations``
+        (:func:`_check_one_correlations`), naming the dataset, its label
+        bonds, the row and each value found with its number of lines.  Lines
+        of one run never do.
     """
     labels: dict[str, set[Any]] = {}
     for record in records:
@@ -4704,6 +4876,7 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     _check_one_realism(groups)
     _check_one_readout(groups)
     _check_one_pulse(groups)
+    _check_one_correlations(groups)
     total = any(_times_tuning(r) for r in records)
     header = (
         f"{'dataset':22s} {'geometry':10s} {'V/Ω':>6s} {'γ/Ω':>6s} {'arm':8s} {'head':6s} "
@@ -5003,8 +5176,8 @@ def _parser() -> argparse.ArgumentParser:
             "only --out, --cache-dir, --no-cache, --seed, --standardise/--no-standardise, "
             "--max-separation-rows, --separation-seed, --geometry, --grid-cols, the device "
             "options (--readout-error, --position-jitter, --jitter-samples, --encoding, "
-            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t and --readout-times "
-            "still apply"
+            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t, --readout-times and "
+            "--correlations still apply"
         ),
     )
     parser.add_argument(
@@ -5203,6 +5376,15 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--correlations",
+        action="store_true",
+        help=(
+            "arms A and B also read the pair correlations <n_i n_j>, i < j, from the same "
+            "bitstrings: N + N(N-1)/2 features per readout time instead of N; arms C and D "
+            "keep theirs (module docstring, Pair correlations)"
+        ),
+    )
+    parser.add_argument(
         "--arms",
         nargs="+",
         choices=ARMS,
@@ -5332,9 +5514,10 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     dataset-selection, and training options; only ``--out``, ``--cache-dir``,
     ``--no-cache``, ``--seed``, ``--standardise``/``--no-standardise``,
     ``--max-separation-rows``, ``--separation-seed``, ``--geometry``,
-    ``--grid-cols``, the device options of "Device realism", ``--omega-t`` and
-    ``--readout-times`` still apply (so ``--quick --device aquila`` times a
-    preset run, and ``--quick --readout-times …`` a run of ``K`` times).  With
+    ``--grid-cols``, the device options of "Device realism", ``--omega-t``,
+    ``--readout-times`` and ``--correlations`` still apply (so ``--quick
+    --device aquila`` times a preset run, and ``--quick --readout-times …`` a
+    run of ``K`` times).  With
     ``positive-control`` among the datasets and several geometries, the
     control is run once per geometry (:func:`labels_of`).
 
@@ -5414,6 +5597,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             separation_seed=args.separation_seed,
             omega_t=args.omega_t,
             readout_times=readout_times,
+            correlations=args.correlations,
             **realism,
         )
         names = ["positive-control"]
@@ -5428,6 +5612,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             n_steps=args.n_steps,
             **{"shots": args.shots, **realism},
             readout_times=readout_times,
+            correlations=args.correlations,
             arms=tuple(args.arms),
             hidden=args.hidden,
             standardise=args.standardise,
