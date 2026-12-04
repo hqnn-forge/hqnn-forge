@@ -676,7 +676,8 @@ per sample of its own.
   config and cache entries of its own.
 * *Arm B keeps its reuse* (*The grid*): without interactions each block is
   still the single-atom solution, now at ``t_k`` (#804), a function of its
-  own atom's input alone.
+  own atom's input alone (a pair column of ``--correlations``, of its two
+  atoms' inputs; "Pair correlations").
 * *Arms C and D* read no Rydberg map: their features, width ``N``, do not
   change with the option, and their heads keep their parameter counts
   (*Arms*).  No count is matched (decided in #805): A − B, the difference
