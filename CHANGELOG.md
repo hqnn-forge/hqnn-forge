@@ -1085,6 +1085,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `n₀ >= 2^p` steps without end and without an error: a ramp edge of `6e-17` µs (`p = 51`), or
   readout times one float apart (`p = 52`). Every other map, one without a short segment among
   them, gets the same count as before (#808, #816)
+- `step_count` and `AnalogRydbergLayer.step_count` raise a `RuntimeError` before their first run
+  when the smallest count they can return, `2n₀`, takes so many solver steps (`2n₀`, or `2Kn₀`
+  over the layer's `K` segments) that their rounding, about one machine epsilon (`2^-52`) per
+  step, is above `tol`. `RydbergFeatureMap.step_count` now applies the same rule to its own start,
+  `ε S(2n₀)`, rather than only to the start its shortest segment forces. A large spread
+  (atoms deep in the blockade) can set such a start without any short segment: two atoms 0.5 µm
+  apart, `T = 1` µs, `Ω = γ = 4π` give `n₀ = 693816475` and a rounding of `3.08e-7`. Below that
+  `tol`, all three had run from `n₀` and returned a count the two-run estimate could not back.
+  The message names `n₀` and the rounding. Where the spread, not a short segment, set `n₀`, the
+  map's message advises raising `tol`. Without a ramp, jitter or readout times, the map still
+  refuses exactly where `step_count` on its Hamiltonians does (#815, #831)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
