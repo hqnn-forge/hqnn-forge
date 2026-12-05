@@ -260,6 +260,7 @@ from hqnn_forge.noise import (
 )
 from hqnn_forge.rydberg.hamiltonian import DEFAULT_C6, MAX_ATOMS, rydberg_hamiltonian
 from hqnn_forge.rydberg.lindblad import (
+    _ROUNDING_PER_STEP,
     _doubling_count,
     _largest_trace_distance,
     _non_negative_number,
@@ -1016,6 +1017,25 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         first whose estimate is at most ``tol`` comes back: ``2^k n₀`` with
         ``k >= 1``.
 
+        **Counts the estimate cannot back** (#815).  The rounding of a run
+        grows by up to about one machine epsilon of ``float64``,
+        ``ε = 2^-52``, per solver step, and the two-run estimate sees a
+        fraction of it (:func:`~hqnn_forge.rydberg.step_count` and
+        ``RydbergFeatureMap.step_count``, *Counts the estimate cannot
+        back*).  A run at ``n`` takes ``n`` steps on each of the ``K``
+        segments, ``S(n) = K n`` solver steps, and every count that can come
+        back is at least ``2n₀``, so where::
+
+            ε S(2n₀) = 2 K n₀ ε > tol        (no unit, as tol)
+
+        no such count would be backed: ``step_count`` raises a
+        ``RuntimeError`` before its first run, naming ``n₀``, ``K`` and
+        ``ε S(2n₀)``, the line of ``step_count`` and of the feature map with
+        the steps of the layer's own run.  With ``tol >= 1e-9`` it needs
+        ``2 K n₀ > tol/ε >= 4.5e6``: a spread ``W_k`` of ``V = C6/r⁶`` deep
+        in the blockade, or very many segments.  The counts the doubling
+        reaches past the line from a start below it are not checked (#818).
+
         **Measured** against the exponential of the full Liouvillian per
         segment, chained, on the features of two random inputs per case: 1
         to 3 atoms, ``K`` 1, 2, 4, ``V/Ω_max`` 0, 1, 10, ``γ/Ω_max`` 0.1, 1,
@@ -1066,7 +1086,10 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             With ``"features"`` :func:`~hqnn_forge.rydberg.readout` refuses
             such a state first, with a ``ValueError`` (``rho must be
             finite``); its estimate is not finite only for a finite state
-            whose features overflow.
+            whose features overflow.  And before the first run, if the
+            rounding of the smallest count it can return, ``2 K n₀ ε``, is
+            above ``tol``, naming ``n₀`` (*Counts the estimate cannot back*,
+            #815).
 
         Notes
         -----
@@ -1128,6 +1151,22 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             _starting_count(_spread(h), self.segment_duration, self.n_qubits, self.gamma)
             for h in _segment_hamiltonians(self._pulse, x, weights)
         )
+        # Counts the estimate cannot back: the chain of K segments takes S(n) = K n
+        # solver steps, and every count that can come back is at least 2n₀.  The
+        # counts the doubling reaches are not checked (#818).
+        steps = self.n_segments * 2 * start
+        rounding = _ROUNDING_PER_STEP * steps
+        if rounding > tol:
+            raise RuntimeError(
+                f"no count step_count can try for this layer is backed at tol={tol:g}: the "
+                f"start is n₀ = {start} steps per segment, the largest resolution count "
+                f"ceil(2τ (W_k + Nγ/2)) over its {self.n_segments} segments of "
+                f"τ = {self.segment_duration!r} µs.  Every count it can return is at least "
+                f"2n₀ = {2 * start}, which takes {steps} solver steps over the "
+                f"{self.n_segments} segments, and their rounding, about one machine epsilon "
+                f"(2^-52) per step, is {rounding:.3g}, above tol; the two-run estimate does "
+                "not see it.  Raise tol; the layer at its own n_steps is not affected."
+            )
 
         def state(n_steps: int) -> torch.Tensor:
             # ρ(T), the state density_matrices returns, at n_steps per segment
