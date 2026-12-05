@@ -13,10 +13,10 @@ know that note. It makes no claim of advantage.
 comparisons and their Holm families, was committed (`f46c4f0`) before any full run and is
 unchanged since. The run took 5.3 hours of this machine (*Results*). In short, within the
 limits stated below: five readouts of a 5π pulse beat one readout at its end in 30 of 32 rows
-of arm A, but that reference is itself weak; against the published single readout at `π`,
-the five readouts gain in 8 of 16 rows of arm A on the positive control and in 4 of 16 on
-Iranian Churn, all four at `V/Ω = 1`, and lose in none; and on Iranian Churn the interactions
-still add nothing a head could use (*What the results show*).
+of arm A, but at most grid points that reference is itself weak; against the published
+single readout at `π`, the five readouts gain in 8 of 16 rows of arm A on the positive
+control and in 4 of 16 on Iranian Churn, all four at `V/Ω = 1`, and lose in none; and on
+Iranian Churn the interactions still add nothing a head could use (*What the results show*).
 
 ## Pre-registration
 
@@ -264,7 +264,11 @@ Measured on the laptop of *Setup*, one run at a time, at commit `2f49289`.
 - **Deviations from the pre-registration:** none in the design. Every run used the options
   of *Reproduce*, each with an empty cache directory of its own, one at a time, and none was
   repeated. Iranian Churn was read from an existing local copy of `Customer Churn.csv`, so
-  without `--download`; its lines record the `data_sha256` of #502's lines.
+  without `--download`; its lines record the `data_sha256` of #502's lines. The commands of
+  *Reproduce* name no cache directory, so as written the six runs share the default
+  `rydberg_features_cache`; to start each from an empty cache, add `--cache-dir` with a new
+  directory per run, or `--no-cache`. No line of the six files records a cache hit, in its
+  fold or in any tuning fold.
 - **Run time,** wall time measured by `/usr/bin/time` per run: positive control 691.7 s
   (`K5`), 519.6 s (`5π, K = 1`) and 717.1 s (`K5+pairs`); Iranian Churn 6,670.6 s, 4,481.2 s
   and 5,937.2 s. In all 19,017 s, **5.3 hours**, against the estimate of 5.9. The last run
@@ -1090,7 +1094,16 @@ its own family (F1 to F6), and a ✓ of one family is not set against one of ano
    positive control (+0.205 to +0.550, Holm p 0.0088 to 0.0110; not significant: the linear
    head at `V/Ω = 100`, `γ = 0`, +0.146, Holm 0.1963, and the MLP at `V/Ω = 10`, `γ/Ω =
    0.1`, +0.105, Holm 0.0725) and in 16 of 16 on Iranian Churn (+0.081 to +0.388, Holm p
-   0.0088 to 0.0134). This mostly measures what the single 5π readout loses. Its own scores
+   0.0088 to 0.0134). How much of this is the reference's own loss depends on the row. All
+   three runs are paired on the same folds, so the mean of `K5 − (5π, K = 1)` is that of
+   `K5 − π` (F4) plus that of `π − (5π, K = 1)`. The second part is more than half of the
+   gain in 21 of the 32 rows (9 of 16 on the control, 12 of 16 on Iranian Churn): there the
+   gain mostly measures what the single 5π readout loses against the published `π` readout.
+   Elsewhere it does not, notably where the five-time readout also gains over `π` (point 2):
+   on the control the linear head at `V/Ω = 3` gains +0.339 and +0.330 over `5π, K = 1` and
+   +0.335 and +0.368 over `π`, and on Iranian Churn at `V/Ω = 1` the means of
+   `π − (5π, K = 1)` lie between −0.008 and +0.072. `π − (5π, K = 1)` was not pre-registered,
+   so these are records, not tests (*Limits*). At most grid points the reference's scores
    are low: on Iranian Churn arm A's mean MCC at one 5π readout is 0.126 to 0.454 with the
    linear head and 0.204 to 0.500 with the MLP, against 0.377 to 0.516 and 0.502 to 0.579 for
    the published `π` readout at the same grid points (#502's note; these are records of two
@@ -1174,8 +1187,8 @@ addition:
   comparisons (exact p `2.44e-4`), and several are not (for example F4's A/mlp at `V/Ω =
   100`, `γ = 0`, exact p 0.0012).
 - **One reference is not tested against the other.** `5π, K = 1` against the published `π`
-  readout, "a longer pulse" alone, was not pre-registered; the scores of the two are set side
-  by side in *What the results show* as records only.
+  readout, "a longer pulse" alone, was not pre-registered; the scores of the two, and the
+  difference of their means, are set side by side in *What the results show* as records only.
 - **Eight grid points.** The `V/Ω` were chosen where #502 had significant A − B cells, and
   `γ/Ω` 1 and 10 were not run, so the grid is not a sample of the published one and the
   counts of significant cells do not carry over to it.
