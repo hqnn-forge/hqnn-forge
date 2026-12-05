@@ -226,14 +226,18 @@ _SMALLEST_TOL = 1e-9
 #: The factor by which each estimate of :func:`step_count` must fall below the
 #: one before while it is above ``tol``.  In the second-order regime it falls
 #: by 4 (3.91 to 4.12 over the sweep of #598); a smaller fall means rounding,
-#: which grows with the step count, has taken over.
+#: which grows with the step count, has taken over.  It is checked after the
+#: runs, where the line of :data:`_ROUNDING_PER_STEP` stops the doubling
+#: before a run (#818).
 _SMALLEST_FALL = 2.0
 #: The rounding :func:`step_count`,
 #: :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.step_count` and
 #: :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` count per solver
 #: step: the machine epsilon of ``float64``, ``2^-52``, as every run is in
 #: ``complex128`` (*Counts the estimate cannot back* in their docstrings,
-#: #808, #815).
+#: #808, #815).  No count ``n`` with ``ε S(n) > tol`` is tried, ``S(n)`` the
+#: solver steps of the run at ``n``: the start by each caller, every later
+#: count by :func:`_doubling` (#818).
 _ROUNDING_PER_STEP = 2.0**-52
 
 
@@ -900,9 +904,28 @@ def step_count(
     ``Δ_i = √3 σ(0.3) Ω`` (a :class:`~hqnn_forge.rydberg.PulseEncoding` at
     ``x = 0.3``), have ``W = 3.469e8`` rad/µs, ``n₀ = 693816475`` and
     ``2n₀ ε = 3.08e-7``: refused at ``tol = 1e-7``, counted from ``2n₀`` at
-    ``1e-6``.  The line is where the rounding reaches ``tol``, not a cost;
-    the counts the doubling reaches past it from a start below it are not
-    checked (#818).
+    ``1e-6``.  The line is where the rounding reaches ``tol``, not a cost.
+
+    The same holds for every later count (#818).  ``S`` grows with ``n``,
+    so a start below the line can double past it, and a count ``n`` with
+    ``ε S(n) > tol`` is no better backed than the start would be.  So the
+    doubling stops at the line: after a count ``n`` whose estimate is above
+    ``tol`` (and has fallen by at least 2, see Raises), where::
+
+        ε S(2n) = 2n ε > tol
+
+    ``step_count`` raises a ``RuntimeError`` before the run at ``2n``,
+    naming ``n``, its estimate, ``S(n)`` and ``ε S(n)``, ``2n``, ``S(2n)``
+    and ``ε S(2n)``.  The start's check above is the first case of this
+    rule, ``2n₀`` (made before any run, as no estimate exists yet), so
+    every count tried, and every count returned, has ``ε S <= tol``: at
+    ``tol = 1e-9``, at most ``tol/ε = 4503599.6`` solver steps.  Raising
+    ``tol`` to the last estimate returns that count or an earlier one,
+    since every check passed below it passes at a larger ``tol``.  The one
+    atom of the example below (``n₀ = 10``) can try ``10 · 2^18`` at
+    ``tol = 1e-9`` (``ε S = 5.82e-10``) but not ``10 · 2^19``
+    (``1.16e-9``).  :func:`evolve` itself is unchanged: it runs any
+    ``n_steps`` it is given.
 
     **The state** (``target="state"``, #759).  The error of ρ is measured by
     the trace distance, a probability (no unit)::
@@ -974,7 +997,8 @@ def step_count(
     Returns
     -------
     int
-        The step count, ``2^k n₀`` with ``k >= 1``; 1 when ``gamma = 0``.
+        The step count, ``2^k n₀`` with ``k >= 1`` and ``2^k n₀ ε <= tol``;
+        1 when ``gamma = 0``.
 
     Raises
     ------
@@ -998,7 +1022,10 @@ def step_count(
         (``rho must be finite``); its estimate is not finite only for a
         finite state whose features overflow.  And before the first run, if
         the rounding of the smallest count it can return, ``2n₀ ε``, is above
-        ``tol``, naming ``n₀`` (*Counts the estimate cannot back*, #815).
+        ``tol``, naming ``n₀`` (*Counts the estimate cannot back*, #815); and
+        after a count ``n`` whose estimate is above ``tol``, before the run at
+        ``2n``, if ``2n ε`` is above ``tol``, naming ``n``, ``2n``, their
+        solver steps and roundings (#818).
 
     Notes
     -----
@@ -1106,10 +1133,14 @@ def step_count(
         # W = E_max − E_min per sample; the batch's largest rate sets n₀
         spread = _spread(h)
         start = _starting_count(spread, t, n_atoms, gamma)
+
         # Counts the estimate cannot back: one segment, S(n) = n solver steps, and
-        # every count that can come back is at least 2n₀.  The counts the doubling
-        # reaches are not checked (#818).
-        rounding = _ROUNDING_PER_STEP * (2 * start)
+        # every count that can come back is at least 2n₀ (#815); the doubling checks
+        # every later count against the same line (#818).
+        def solver_steps(n_steps: int) -> int:
+            return n_steps
+
+        rounding = _ROUNDING_PER_STEP * solver_steps(2 * start)
         if rounding > tol:
             raise RuntimeError(
                 f"no count step_count can try for these Hamiltonians is backed at "
@@ -1126,10 +1157,14 @@ def step_count(
                 start,
                 lambda steps: evolve(h, t, gamma=gamma, n_steps=steps),
                 tol,
+                solver_steps=solver_steps,
                 distance=_largest_trace_distance,
             )
         return _doubling_count(
-            start, lambda steps: readout(evolve(h, t, gamma=gamma, n_steps=steps), pairs=True), tol
+            start,
+            lambda steps: readout(evolve(h, t, gamma=gamma, n_steps=steps), pairs=True),
+            tol,
+            solver_steps=solver_steps,
         )
 
 
@@ -1188,6 +1223,7 @@ def _doubling_count(
     features: Callable[[int], torch.Tensor],
     tol: float,
     *,
+    solver_steps: Callable[[int], int],
     distance: Callable[[torch.Tensor, torch.Tensor], float] = _largest_difference,
 ) -> int:
     """
@@ -1202,7 +1238,9 @@ def _doubling_count(
     is at most ``tol``; ``RuntimeError`` when an estimate
     above ``tol`` is more than half of the one before, or is not finite
     (``step_count``, Raises; ``distance`` returns NaN for a run that is not
-    finite).  :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.step_count` passes
+    finite), or before a run at a count ``n`` past the line,
+    ``ε · solver_steps(n) > tol`` (:func:`_doubling`).
+    :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.step_count` passes
     its whole chain of segments and registers as ``features``, and
     :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` the layer's
     chain of pulse segments (#769), or its states with ``target="state"``
@@ -1220,7 +1258,7 @@ def _doubling_count(
         # D(ρ_2n, ρ) ≈ D(ρ_n, ρ_2n) / 3 for the states
         return distance(coarse, fine) / 3
 
-    return _doubling(start, estimate, tol)
+    return _doubling(start, estimate, tol, solver_steps=solver_steps)
 
 
 def _chunked_doubling_count(
@@ -1228,6 +1266,8 @@ def _chunked_doubling_count(
     states: Callable[[slice, int], torch.Tensor],
     chunks: Sequence[slice],
     tol: float,
+    *,
+    solver_steps: Callable[[int], int],
 ) -> int:
     """
     The doubling of ``target="state"`` with the states of one chunk held at a time.
@@ -1250,7 +1290,11 @@ def _chunked_doubling_count(
     if len(chunks) == 1:
         only = chunks[0]
         return _doubling_count(
-            start, lambda steps: states(only, steps), tol, distance=_largest_trace_distance
+            start,
+            lambda steps: states(only, steps),
+            tol,
+            solver_steps=solver_steps,
+            distance=_largest_trace_distance,
         )
 
     def estimate(steps: int) -> float:
@@ -1263,10 +1307,16 @@ def _chunked_doubling_count(
             largest = max(largest, distance)
         return largest / 3
 
-    return _doubling(start, estimate, tol)
+    return _doubling(start, estimate, tol, solver_steps=solver_steps)
 
 
-def _doubling(start: int, estimate: Callable[[int], float], tol: float) -> int:
+def _doubling(
+    start: int,
+    estimate: Callable[[int], float],
+    tol: float,
+    *,
+    solver_steps: Callable[[int], int],
+) -> int:
     """
     The loop of :func:`_doubling_count`: ``estimate(n)`` is the estimated error at ``2n`` steps.
 
@@ -1277,6 +1327,25 @@ def _doubling(start: int, estimate: Callable[[int], float], tol: float) -> int:
     ``nan <= tol`` and ``nan > previous / 2`` are both false, so a NaN would
     double without end, as would an infinity against the first ``previous``
     of ``inf`` (#787).
+
+    **The line** (#818).  ``solver_steps(n)`` is ``S(n)``, the solver steps
+    of the caller's run at a count ``n`` (``n`` for :func:`step_count`,
+    ``K n`` for the layer's ``K`` segments, ``Σ_k n / 2^p_k`` over the
+    map's chain read last), and ``ε = 2^-52`` the rounding of one step
+    (:data:`_ROUNDING_PER_STEP`): a count with ``ε S(n) > tol`` is not
+    backed by the estimate (*Counts the estimate cannot back* in the
+    callers' docstrings).  After the estimate at ``2n`` comes out above
+    ``tol`` and has fallen by at least :data:`_SMALLEST_FALL`, the next
+    count tried is ``4n``; where ``ε S(4n) > tol`` this raises instead,
+    before ``estimate(2n)`` and so before the run at ``4n``, naming ``2n``,
+    ``S(2n)``, its estimate and rounding, ``4n``, ``S(4n)`` and its
+    rounding.  The first count, ``2·start``, is not checked here: each
+    caller checks it before its first run (#815), with a message naming
+    what set ``start``, so every count tried, and every count returned,
+    has ``ε S <= tol``.  The checks of the estimate just made come first,
+    since they are about runs already made and the line about one not yet
+    made: an estimate that stopped falling is reported as such even where
+    the next count is past the line too.
     """
     steps = start
     previous = math.inf
@@ -1298,6 +1367,20 @@ def _doubling(start: int, estimate: Callable[[int], float], tol: float) -> int:
                 "count reaches this tol for these Hamiltonians."
             )
         steps, previous = 2 * steps, current
+        # The line (#818): the next count tried, 2 · steps, is not run past it.
+        last, after = solver_steps(steps), solver_steps(2 * steps)
+        rounding = _ROUNDING_PER_STEP * after
+        if rounding > tol:
+            raise RuntimeError(
+                f"the two-run estimate is {current:.3g} at {steps} steps, above tol={tol:g}, "
+                f"and the next count is past the rounding line: the last count tried, "
+                f"{steps}, takes {last} solver steps, a rounding of "
+                f"{_ROUNDING_PER_STEP * last:.3g}; the next, {2 * steps}, would take {after} "
+                "solver steps, and their rounding, about one machine epsilon (2^-52) per "
+                f"step, is {rounding:.3g}, above tol; the two-run estimate does not see it, "
+                f"so no count past {steps} would be backed, and none is run.  Raise tol; a "
+                "run at a given n_steps is not affected."
+            )
 
 
 def _propagator(h: torch.Tensor, tau: float) -> torch.Tensor:

@@ -20,7 +20,8 @@ of a start whose rounding, one machine epsilon per solver step, is above
 ``tol`` (#808), with a short ramp edge and with close readout times; and the
 same refusal by all three counts, ``step_count``,
 ``AnalogRydbergLayer.step_count`` and ``RydbergFeatureMap.step_count``, of a
-start the spread puts past that line (#815).
+start the spread puts past that line (#815), and the stop of their doubling
+before a count past it (#818).
 
 Every expected value is obtained another way than the solver obtains it:
 
@@ -45,6 +46,7 @@ import random
 import re
 import time
 from collections.abc import Callable
+from fractions import Fraction
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -71,6 +73,11 @@ from hqnn_forge.rydberg.lindblad import _populations_to_features
 C128 = torch.complex128
 F64 = torch.float64
 ONE_ATOM = AtomRegister([[0.0, 0.0]])
+
+
+def one(n_steps: int) -> int:
+    """``S(n) = n``: the solver steps of one segment, for the doubling's line (#818)."""
+    return n_steps
 
 
 def checked_evolve(
@@ -2816,9 +2823,9 @@ class TestFeatureMapStepCountForTheState:
             return sigma + a[chunk, None, None].to(C128) * shape / n_steps**2
 
         chunks = [slice(first, first + chunk_size) for first in range(0, 3, chunk_size)]
-        assert lindblad._chunked_doubling_count(1, states, chunks, 1e-4) == 128
+        assert lindblad._chunked_doubling_count(1, states, chunks, 1e-4, solver_steps=one) == 128
         others = [slice(s, s + 1) for s in range(3) if s != binding]
-        assert lindblad._chunked_doubling_count(1, states, others, 1e-4) == 16
+        assert lindblad._chunked_doubling_count(1, states, others, 1e-4, solver_steps=one) == 16
 
     def test_several_chunks_hold_one_chunk_at_a_time(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3428,6 +3435,354 @@ class TestTheThreeStepCountsRefuseAStartPastTheLine:
             assert f"is {line:.3g}, above tol" in message
 
 
+class TestTheDoublingStopsAtTheLine:
+    """
+    The doubling of all three counts stops at the line (#818): after a count
+    ``n`` whose estimate is above ``tol``, it raises a ``RuntimeError``
+    before the run at ``2n`` when ``ε S(2n) > tol``, ``ε = 2^-52`` and ``S``
+    the solver steps of their own run, instead of trying ``2n``.  A start
+    below the line had doubled past it: #818's case is a map with a ramp
+    edge of ``0.9 T/2^20`` µs (``p = 20``) at ``tol = 1e-9``.
+
+    Every solver is replaced by one whose features are a pure splitting
+    error, ``F_n = a/n²``: the state ``diag(1 − a/n², a/n²)`` of one atom,
+    whose ``⟨n⟩`` is ``a/n²`` and whose trace distance from the run at
+    ``2n`` is ``(3/4) a/n²``.  With either target the estimate at ``2n`` is
+    a third of that, ``a/(2n)²``, a quarter of the one before, so the check
+    of a falling estimate never fires.  What comes back is worked out by
+    :meth:`expected` with exact fractions from the rule as the docstrings
+    state it, with ``S`` typed in from the segments (:meth:`solver_steps`).
+
+    One atom, ``Ω = 4π``, ``T = π/Ω``, ``x = 0.3``, so ``Δ = √3 σ(0.3) Ω``
+    and ``W = √(Ω² + Δ²)``.  ``γ = 1e5`` rad/µs sets
+    ``n₀ = ceil(2T (W + γ/2)) = 25009`` for ``step_count``, the square map
+    and the layer (each of its three segments lasts ``T`` with the same
+    Hamiltonian), so that ``a/n₀²`` stays far below 1 with ``n₀`` a few
+    doublings below the line.  The ramped map is #818's, where the edge
+    sets ``n₀ = 2^20``.
+    """
+
+    OMEGA = 4.0 * math.pi
+    T = math.pi / OMEGA
+    X = 0.3
+    GAMMA = 1e5
+    TOL = 1e-9
+    #: ``ε``, float64's machine epsilon, the rounding of a solver step.
+    EPS = Fraction(1, 2**52)
+    T_RAMP = 0.9 * T / 2**20
+    CASES = ["step_count", "layer", "map", "ramped map"]
+
+    def start(self, which: str, gamma: float) -> int:
+        """``n₀``: ``2^20`` from the ramped map's edge, else ``ceil(2T (W + γ/2))``."""
+        if which == "ramped map":
+            return 2**20
+        delta = math.sqrt(3) * self.OMEGA / (1 + math.exp(-self.X))
+        return math.ceil(2 * self.T * (math.hypot(self.OMEGA, delta) + gamma / 2))
+
+    @staticmethod
+    def solver_steps(which: str, n: int) -> int:
+        """
+        ``S(n)`` at a count ``n`` the doubling tries: ``n`` for one segment,
+        ``3n`` for the layer's three, and for the ramped map ``n`` on the
+        plateau (``p = 0``) and ``n/2^20`` on each edge (``n`` a multiple of
+        ``2^20``).
+        """
+        if which == "layer":
+            return 3 * n
+        if which == "ramped map":
+            assert n % 2**20 == 0
+            return n + 2 * (n // 2**20)
+        return n
+
+    def expected(
+        self, which: str, start: int, a: Fraction, tol: Fraction, *, line: bool = True
+    ) -> tuple[int | None, list[int]]:
+        """
+        The count that comes back (``None`` for a stop at the line) and the
+        counts run, from ``n₀`` on, in exact fractions: the estimate at
+        ``2n`` is ``a/(2n)²``; ``line=False`` is the doubling before #818.
+        """
+        assert self.EPS * self.solver_steps(which, 2 * start) <= tol  # the start is kept
+        runs, count = [start], 2 * start
+        while True:
+            runs.append(count)
+            if a / count**2 <= tol:
+                return count, runs
+            if line and self.EPS * self.solver_steps(which, 2 * count) > tol:
+                return None, runs
+            count *= 2
+
+    def last_below(self, which: str, start: int, tol: Fraction) -> int:
+        """The largest count ``2^k n₀`` (``k >= 1``) with ``ε S <= tol``: one doubling below."""
+        count = 2 * start
+        while self.EPS * self.solver_steps(which, 2 * count) <= tol:
+            count *= 2
+        return count
+
+    @staticmethod
+    def state(a: float, n_steps: int, *batch: int) -> torch.Tensor:
+        """``diag(1 − a/n², a/n²)`` of one atom, with leading axes ``batch``."""
+        rho = torch.zeros(*batch, 2, 2, dtype=C128)
+        rho[..., 0, 0] = 1.0 - a / n_steps**2
+        rho[..., 1, 1] = a / n_steps**2
+        return rho
+
+    def count(
+        self,
+        which: str,
+        monkeypatch: pytest.MonkeyPatch,
+        a: float,
+        tol: float,
+        target: Literal["features", "state"],
+        runs: list[int],
+        *,
+        gamma: float = GAMMA,
+    ) -> int:
+        """The count ``which`` returns, its solver giving ``F_n = a/n²`` and recording ``runs``."""
+        x = torch.tensor([[self.X]], dtype=F64)
+        encoding = PulseEncoding(1, omega=self.OMEGA, t=self.T)
+
+        def evolve_stub(h: torch.Tensor, t: float, **kwargs: object) -> torch.Tensor:
+            n_steps = kwargs["n_steps"]
+            assert isinstance(n_steps, int)
+            runs.append(n_steps)
+            return self.state(a, n_steps, h.shape[0])
+
+        if which == "step_count":
+            monkeypatch.setattr(lindblad, "evolve", evolve_stub)
+            h = rydberg_hamiltonian(ONE_ATOM, self.OMEGA, encoding.detunings(x), c6=DEFAULT_C6)
+            return step_count(h, self.T, gamma=gamma, tol=tol, target=target)
+        if which == "layer":
+            monkeypatch.setattr(analog_rydberg, "evolve", evolve_stub)
+            layer = AnalogRydbergLayer(
+                1,
+                3,
+                register=ONE_ATOM,
+                omega_max=2 * self.OMEGA,
+                local_detuning_max=encoding.get_config()["delta_max"],
+                segment_duration=self.T,
+                gamma=gamma,
+                n_steps=1,
+            )
+            return layer.step_count(x, tol=tol, target=target)
+        if which == "ramped map":
+            pulse: PulseEncoding | GlobalDrivePulseEncoding = GlobalDrivePulseEncoding(
+                1, omega=self.OMEGA, levels=None, t_ramp=self.T_RAMP, n_ramp_segments=1
+            )
+        else:
+            pulse = encoding
+        feature_map = RydbergFeatureMap(ONE_ATOM, pulse, c6=DEFAULT_C6, gamma=gamma, n_steps=1)
+
+        def evolve_with_stub(delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
+            assert n_steps is not None
+            runs.append(n_steps)
+            return self.state(a, n_steps, delta.shape[0], 1)
+
+        monkeypatch.setattr(feature_map, "_evolve_with", evolve_with_stub)
+        return feature_map.step_count(x, tol=tol, target=target)
+
+    @staticmethod
+    def calls(which: str, counts: list[int]) -> list[int]:
+        """The solver calls of runs at ``counts``: the layer evolves its three segments each."""
+        return [n for n in counts for _ in range(3 if which == "layer" else 1)]
+
+    def stopped(
+        self,
+        which: str,
+        monkeypatch: pytest.MonkeyPatch,
+        a: float,
+        tol: float,
+        target: Literal["features", "state"],
+        runs: list[int],
+        *,
+        gamma: float = GAMMA,
+    ) -> str:
+        """The message of a stop at the line."""
+        with pytest.raises(RuntimeError, match="past the rounding line") as info:
+            self.count(which, monkeypatch, a, tol, target, runs, gamma=gamma)
+        return str(info.value)
+
+    def assert_names(self, message: str, which: str, last: int, tol: float) -> None:
+        """
+        The message names the last count tried, its ``S`` and rounding, and
+        the next count's ``S`` and rounding, above ``tol``.
+        """
+        steps, after = self.solver_steps(which, last), self.solver_steps(which, 2 * last)
+        assert f"tol={tol:g}" in message
+        assert f"the last count tried, {last}, takes {steps} solver steps" in message
+        assert f"a rounding of {float(self.EPS * steps):.3g}" in message
+        assert f"the next, {2 * last}, would take {after} solver steps" in message
+        assert f"is {float(self.EPS * after):.3g}, above tol" in message
+        assert "Raise tol" in message
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_the_case_of_the_issue_stops_after_the_run_at_2_to_the_22(
+        self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
+    ) -> None:
+        """
+        #818's case: the ramped map at ``γ = Ω``, ``tol = 1e-9`` and
+        ``a = 1.5 · 4e-9 · 2^46``.  The start is kept, ``ε S(2^21) =
+        ε (2^21 + 4) = 4.66e-10``; the estimates at ``2^21``, ``2^22``,
+        ``2^23``, ``2^24`` and ``2^25`` are ``9.6e-8``, ``2.4e-8``, ``6e-9``,
+        ``1.5e-9`` and ``3.75e-10``, so the doubling before #818 ran at
+        ``2^20`` to ``2^25`` and returned ``2^25``, with ``ε S(2^25) =
+        ε (2^25 + 64) = 7.45e-9``, seven times ``tol``.  ``2^22`` is the last
+        count below the line (``ε (2^22 + 8) = 9.31e-10``; ``2^23`` has
+        ``ε (2^23 + 16) = 1.86e-9``): the doubling now stops after its run.
+        """
+        gamma, tol = self.OMEGA, Fraction(1, 10**9)
+        a = 1.5 * 4e-9 * 2**46
+        start = self.start("ramped map", gamma)
+        assert halvings(self.T_RAMP, self.T) == 20
+        assert self.start("map", gamma) < start  # the plateau needs 13
+        steps = {k: self.solver_steps("ramped map", 2**k) for k in range(21, 26)}
+        assert steps == {
+            21: 2**21 + 4,
+            22: 2**22 + 8,
+            23: 2**23 + 16,
+            24: 2**24 + 32,
+            25: 2**25 + 64,
+        }
+        assert f"{float(self.EPS * steps[21]):.3g}" == "4.66e-10"
+        assert f"{float(self.EPS * steps[25]):.3g}" == "7.45e-09"
+        assert self.EPS * steps[22] <= tol < self.EPS * steps[23]
+        before = self.expected("ramped map", start, Fraction(a), tol, line=False)
+        assert before == (2**25, [2**k for k in range(20, 26)])
+        assert self.expected("ramped map", start, Fraction(a), tol) == (
+            None,
+            [2**20, 2**21, 2**22],
+        )
+        runs: list[int] = []
+        message = self.stopped("ramped map", monkeypatch, a, 1e-9, target, runs, gamma=gamma)
+        assert runs == [2**20, 2**21, 2**22]
+        self.assert_names(message, "ramped map", 2**22, 1e-9)
+        assert "the two-run estimate is 2.4e-08 at 4194304 steps" in message
+        assert "is 1.86e-09, above tol" in message
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    @pytest.mark.parametrize("which", CASES)
+    def test_one_doubling_below_the_line_returns_and_past_it_stops(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        which: str,
+        target: Literal["features", "state"],
+    ) -> None:
+        """
+        ``L``, the last count below the line at ``tol = 1e-9``: ``a = (3/4)
+        tol L²`` puts the estimate at ``L`` at ``(3/4) tol`` and at ``L/2``
+        at ``3 tol``, so ``L`` comes back after the runs from ``n₀`` to
+        ``L``.  Four times that ``a`` moves every estimate up by 4, so the
+        doubling before #818 would return ``2L``, past the line; now it
+        stops after the run at ``L``, without running ``2L``.
+        """
+        tol = Fraction(1, 10**9)
+        start = self.start(which, self.GAMMA)
+        last = self.last_below(which, start, tol)
+        assert self.EPS * self.solver_steps(which, last) <= tol
+        assert self.EPS * self.solver_steps(which, 2 * last) > tol
+        assert last >= 4 * start  # a few doublings
+        counts = [start * 2**k for k in range(last.bit_length() - start.bit_length() + 1)]
+        assert counts[-1] == last
+        kept = 0.75 * 1e-9 * last**2
+        assert self.expected(which, start, Fraction(kept), tol) == (last, counts)
+        runs: list[int] = []
+        assert self.count(which, monkeypatch, kept, 1e-9, target, runs) == last
+        assert runs == self.calls(which, counts)
+
+        past = 4 * kept
+        assert self.expected(which, start, Fraction(past), tol, line=False) == (
+            2 * last,
+            [*counts, 2 * last],
+        )
+        assert self.expected(which, start, Fraction(past), tol) == (None, counts)
+        runs.clear()
+        message = self.stopped(which, monkeypatch, past, 1e-9, target, runs)
+        assert runs == self.calls(which, counts)
+        self.assert_names(message, which, last, 1e-9)
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    @pytest.mark.parametrize("which", CASES)
+    def test_the_line_is_one_float_wide(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        which: str,
+        target: Literal["features", "state"],
+    ) -> None:
+        """
+        ``L′ = 2L``, the first count past the line at ``1e-9``, and
+        ``tol = ε S(L′)``, exact as a float (``S(L′) < 2^53``).  With
+        ``a = tol L′²/2`` the estimate at ``L′`` is ``tol/2`` and at ``L``
+        ``2 tol``: at that ``tol`` ``L′`` comes back after its run, and one
+        float below it the doubling stops after the run at ``L``.
+        """
+        start = self.start(which, self.GAMMA)
+        past = 2 * self.last_below(which, start, Fraction(1, 10**9))
+        line = self.EPS * self.solver_steps(which, past)
+        assert self.solver_steps(which, past) < 2**53
+        tol = float(line)
+        assert Fraction(tol) == line
+        below = math.nextafter(tol, 0.0)
+        a = tol * past**2 / 2
+        counts = [start * 2**k for k in range(past.bit_length() - start.bit_length() + 1)]
+        assert self.expected(which, start, Fraction(a), line) == (past, counts)
+        assert self.expected(which, start, Fraction(a), Fraction(below)) == (None, counts[:-1])
+        runs: list[int] = []
+        assert self.count(which, monkeypatch, a, tol, target, runs) == past
+        assert runs == self.calls(which, counts)
+        runs.clear()
+        message = self.stopped(which, monkeypatch, a, below, target, runs)
+        assert runs == self.calls(which, counts[:-1])
+        self.assert_names(message, which, past // 2, below)
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_the_square_map_stops_as_step_count_of_its_hamiltonians_does(
+        self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
+    ) -> None:
+        """
+        The documented identity holds at the doubling's line too: with no
+        ramp and no jitter the map and ``step_count`` run the same counts
+        and stop with the same message.
+        """
+        start = self.start("map", self.GAMMA)
+        last = self.last_below("map", start, Fraction(1, 10**9))
+        a = 3 * 1e-9 * last**2
+        by_map: list[int] = []
+        by_step_count: list[int] = []
+        from_map = self.stopped("map", monkeypatch, a, 1e-9, target, by_map)
+        from_step_count = self.stopped("step_count", monkeypatch, a, 1e-9, target, by_step_count)
+        assert from_map == from_step_count
+        assert by_map == by_step_count
+        assert by_map[-1] == last
+
+    def test_a_falling_estimate_is_checked_before_the_line(self) -> None:
+        """
+        ``_doubling`` directly, with ``S(n) = 2^40 n``, so ``ε S(n) = n/4096``
+        and at ``tol = 1e-3`` the counts 2 and 4 are below the line and 8 is
+        past it.  An estimate at 4 that has not fallen by 2 is reported as
+        such; one that has is stopped at the line; one at most ``tol``
+        returns 4.  The estimate for 8 (``estimate(4)``) is never asked for.
+        """
+        tol = 1e-3
+        asked: list[int] = []
+        for at_four, raised in ((0.6, "stopped falling"), (0.25, "past the rounding line")):
+            asked.clear()
+
+            def estimate(n: int, at_four: float = at_four) -> float:
+                asked.append(n)
+                return {1: 1.0, 2: at_four}[n]
+
+            with pytest.raises(RuntimeError, match=raised) as info:
+                lindblad._doubling(1, estimate, tol, solver_steps=lambda n: 2**40 * n)
+            assert asked == [1, 2]
+            if raised == "past the rounding line":
+                assert "the last count tried, 4, takes 4398046511104 solver steps" in str(
+                    info.value
+                )
+                assert "the next, 8, would take 8796093022208 solver steps" in str(info.value)
+        kept = {1: 1.0, 2: 5e-4}.__getitem__
+        assert lindblad._doubling(1, kept, tol, solver_steps=lambda n: 2**40 * n) == 4
+
+
 class TestStepCountRefusesANonFiniteEstimate:
     """
     A non-finite estimate raises a ``RuntimeError`` naming the count (#787)
@@ -3495,11 +3850,17 @@ class TestStepCountRefusesANonFiniteEstimate:
     def test_finite_states_give_the_closed_form_count(self, chunk_size: int) -> None:
         states, _ = self.hand_built()
         assert (
-            lindblad._chunked_doubling_count(1, states, self.chunks(chunk_size), self.TOL) == 128
+            lindblad._chunked_doubling_count(
+                1, states, self.chunks(chunk_size), self.TOL, solver_steps=one
+            )
+            == 128
         )
         assert (
             lindblad._doubling_count(
-                1, lambda n: self.populations(states(slice(None), n)), self.TOL
+                1,
+                lambda n: self.populations(states(slice(None), n)),
+                self.TOL,
+                solver_steps=one,
             )
             == 128
         )
@@ -3518,7 +3879,9 @@ class TestStepCountRefusesANonFiniteEstimate:
         """
         states, runs = self.hand_built(first, sample=sample, entry=entry)
         with pytest.raises(RuntimeError, match=rf"not finite at {named} steps"):
-            lindblad._chunked_doubling_count(1, states, self.chunks(chunk_size), self.TOL)
+            lindblad._chunked_doubling_count(
+                1, states, self.chunks(chunk_size), self.TOL, solver_steps=one
+            )
         assert max(runs) == named
 
     @pytest.mark.parametrize(("first", "named"), FROM)
@@ -3527,7 +3890,10 @@ class TestStepCountRefusesANonFiniteEstimate:
         states, runs = self.hand_built(first)
         with pytest.raises(RuntimeError, match=rf"not finite at {named} steps"):
             lindblad._doubling_count(
-                1, lambda n: self.populations(states(slice(None), n)), self.TOL
+                1,
+                lambda n: self.populations(states(slice(None), n)),
+                self.TOL,
+                solver_steps=one,
             )
         assert max(runs) == named
 
@@ -3576,9 +3942,9 @@ class TestStepCountRefusesANonFiniteEstimate:
             calls.append(n)
             return value if 2 * n >= named else 0.0025 / n**2
 
-        assert lindblad._doubling(1, lambda n: 0.0025 / n**2, self.TOL) == 128
+        assert lindblad._doubling(1, lambda n: 0.0025 / n**2, self.TOL, solver_steps=one) == 128
         with pytest.raises(RuntimeError, match=rf"not finite at {named} steps") as raised:
-            lindblad._doubling(1, estimate, self.TOL)
+            lindblad._doubling(1, estimate, self.TOL, solver_steps=one)
         assert "stopped falling" not in str(raised.value)
         assert 2 * calls[-1] == named
         assert calls == [2**j for j in range(len(calls))]

@@ -1033,8 +1033,12 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         ``ε S(2n₀)``, the line of ``step_count`` and of the feature map with
         the steps of the layer's own run.  With ``tol >= 1e-9`` it needs
         ``2 K n₀ > tol/ε >= 4.5e6``: a spread ``W_k`` of ``V = C6/r⁶`` deep
-        in the blockade, or very many segments.  The counts the doubling
-        reaches past the line from a start below it are not checked (#818).
+        in the blockade, or very many segments.  The doubling stops at the
+        same line (#818), as ``step_count``'s does: after a count ``n`` whose
+        estimate is above ``tol``, where ``ε S(2n) = 2 K n ε > tol``, it
+        raises a ``RuntimeError`` before the run at ``2n``, naming ``n``,
+        ``2n``, ``S(n)``, ``S(2n)`` and their roundings, so every count tried
+        and returned has ``K n ε <= tol``.
 
         **Measured** against the exponential of the full Liouvillian per
         segment, chained, on the features of two random inputs per case: 1
@@ -1068,8 +1072,9 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         Returns
         -------
         int
-            The step count per segment, ``2^k n₀`` with ``k >= 1``; 1 when
-            ``gamma = 0``, where the layer does not use ``n_steps``.
+            The step count per segment, ``2^k n₀`` with ``k >= 1`` and
+            ``K 2^k n₀ ε <= tol``; 1 when ``gamma = 0``, where the layer does
+            not use ``n_steps``.
 
         Raises
         ------
@@ -1089,7 +1094,8 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             whose features overflow.  And before the first run, if the
             rounding of the smallest count it can return, ``2 K n₀ ε``, is
             above ``tol``, naming ``n₀`` (*Counts the estimate cannot back*,
-            #815).
+            #815); and after a count ``n`` whose estimate is above ``tol``,
+            before the run at ``2n``, if ``2 K n ε`` is above ``tol`` (#818).
 
         Notes
         -----
@@ -1151,10 +1157,14 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             _starting_count(_spread(h), self.segment_duration, self.n_qubits, self.gamma)
             for h in _segment_hamiltonians(self._pulse, x, weights)
         )
+
         # Counts the estimate cannot back: the chain of K segments takes S(n) = K n
-        # solver steps, and every count that can come back is at least 2n₀.  The
-        # counts the doubling reaches are not checked (#818).
-        steps = self.n_segments * 2 * start
+        # solver steps, and every count that can come back is at least 2n₀ (#815);
+        # the doubling checks every later count against the same line (#818).
+        def solver_steps(n_steps: int) -> int:
+            return self.n_segments * n_steps
+
+        steps = solver_steps(2 * start)
         rounding = _ROUNDING_PER_STEP * steps
         if rounding > tol:
             raise RuntimeError(
@@ -1173,9 +1183,16 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             return _final_density_matrix(self._pulse._replace(n_steps=n_steps), x, weights)
 
         if target == "state":
-            return _doubling_count(start, state, tol, distance=_largest_trace_distance)
+            return _doubling_count(
+                start, state, tol, solver_steps=solver_steps, distance=_largest_trace_distance
+            )
         # ⟨n_i⟩ and ⟨n_i n_j⟩ of that state
-        return _doubling_count(start, lambda n_steps: readout(state(n_steps), pairs=True), tol)
+        return _doubling_count(
+            start,
+            lambda n_steps: readout(state(n_steps), pairs=True),
+            tol,
+            solver_steps=solver_steps,
+        )
 
     def prepare_inputs(self, x: torch.Tensor) -> torch.Tensor:
         """

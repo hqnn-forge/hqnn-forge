@@ -2397,8 +2397,24 @@ class RydbergFeatureMap:
         ``2^P``; the message names that rounding and advises raising ``tol``.
         A ``tol`` of at least ``ε S(2n₀)`` always keeps the start; whether a
         longer segment, a smaller spread or a smaller γ would, the message
-        does not say (#832).  The counts the doubling reaches past the line
-        from a start below it are not checked (#818).
+        does not say (#832).
+
+        The doubling stops at the same line (#818), with the same ``S``, as
+        ``step_count``'s does: a start below the line can double past it,
+        since ``S`` grows with ``n``, and such a count is no better backed.
+        After a count ``n`` whose estimate is above ``tol``, where
+        ``ε S(2n) > tol``, ``step_count`` raises a ``RuntimeError`` before
+        the run at ``2n``, naming ``n``, ``2n``, ``S(n)``, ``S(2n)`` and their
+        roundings, so every count tried and returned has ``ε S <= tol``.  An
+        edge of ``0.9 T/2^20`` µs (``p = 20``, one segment per edge) at
+        ``γ = Ω`` has ``n₀ = 2^20`` and ``S(n) = n + 2n/2^20``: at
+        ``tol = 1e-9`` the start is kept (``ε S(2^21) = 4.66e-10``) and
+        ``2^22`` can be tried (``9.31e-10``), ``2^23`` not (``1.86e-9``).
+        Features whose error is ``a/n²`` with ``a = 1.5 · 4e-9 · 2^46`` have
+        the estimates ``9.6e-8``, ``2.4e-8``, ``6e-9``, ``1.5e-9`` and
+        ``3.75e-10`` at ``2^21`` to ``2^25``: before #818 the doubling
+        returned ``2^25``, at ``ε S = 7.45e-9``, and it now stops after the
+        run at ``2^22``.
 
         **Measured** against the exponential of the full Liouvillian per
         segment, chained, and averaged over the registers, on the features
@@ -2465,8 +2481,9 @@ class RydbergFeatureMap:
         int
             The count to pass as ``n_steps``, ``2^k n₀`` with ``k >= 1``, a
             multiple of ``2^(P+1)``, at which segment ``k`` takes
-            ``n_steps / 2^p_k`` steps (:attr:`segment_steps`); 1 when
-            ``gamma = 0``, where every segment is exact without steps.
+            ``n_steps / 2^p_k`` steps (:attr:`segment_steps`), and with
+            ``ε S(2^k n₀) <= tol``; 1 when ``gamma = 0``, where every segment
+            is exact without steps.
 
         Raises
         ------
@@ -2490,7 +2507,9 @@ class RydbergFeatureMap:
             before the first run, if the rounding of the smallest count it
             can return, ``ε S(2n₀)``, is above ``tol``, naming the shortest
             segment, its ``p`` and ``n₀`` (*Counts the estimate cannot
-            back*, #808, #815).
+            back*, #808, #815); and after a count ``n`` whose estimate is
+            above ``tol``, before the run at ``2n``, if ``ε S(2n)`` is above
+            ``tol`` (#818).
 
         Notes
         -----
@@ -2599,9 +2618,13 @@ class RydbergFeatureMap:
         # and the last tail, has the most steps, S(n) = Σ n / 2^p_k, exact on the
         # multiples of 2^P, and every count tried is at least 2n₀, so its rounding is
         # at least ε S(2n₀): the line of step_count and of the layer (#815).  The
-        # counts the doubling reaches are not checked (#818).
+        # doubling checks every later count against the same line (#818).
         last = tuple(segment for piece, _ in reads for segment in piece) + reads[-1][1]
-        steps = sum(_segment_steps(last, self._encoding.t, 2 * start))
+
+        def solver_steps(n_steps: int) -> int:
+            return sum(_segment_steps(last, self._encoding.t, n_steps))
+
+        steps = solver_steps(2 * start)
         rounding = _ROUNDING_PER_STEP * steps
         if rounding > tol:
             # The shortest segment of positive length has p = P (_halvings falls as τ
@@ -2609,10 +2632,10 @@ class RydbergFeatureMap:
             # twice the chain's segments, above tol/ε >= 4.5e6 only for millions.
             omega, tau = min((s for s in segments if s[1] > 0), key=lambda s: s[1])
             p = _halvings(tau, self._encoding.t)
-            first = sum(_segment_steps(last, self._encoding.t, start))
+            first = solver_steps(start)
             # The line the durations alone draw, at the smallest start they allow,
             # 2^P: #808's refusal, with #808's advice wherever it is crossed.
-            floor_steps = sum(_segment_steps(last, self._encoding.t, 2 * unit))
+            floor_steps = solver_steps(2 * unit)
             floor = _ROUNDING_PER_STEP * floor_steps
             remedy = (
                 "Lengthen that segment (t_ramp, n_ramp_segments, or readout times further "
@@ -2648,7 +2671,11 @@ class RydbergFeatureMap:
             # ρ̄ of `states`, one chunk at a time (Notes, *Memory*)
             chunks = [slice(first, first + size) for first in range(0, n_samples, size)]
             return _chunked_doubling_count(
-                start, lambda chunk, n_steps: self._evolve_with(delta[chunk], n_steps), chunks, tol
+                start,
+                lambda chunk, n_steps: self._evolve_with(delta[chunk], n_steps),
+                chunks,
+                tol,
+                solver_steps=solver_steps,
             )
 
         def features(n_steps: int) -> torch.Tensor:
@@ -2663,7 +2690,7 @@ class RydbergFeatureMap:
                 )
             return out
 
-        return _doubling_count(start, features, tol)
+        return _doubling_count(start, features, tol, solver_steps=solver_steps)
 
     def get_config(self) -> dict[str, Any]:
         """
