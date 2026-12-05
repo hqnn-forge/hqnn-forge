@@ -1099,10 +1099,12 @@ its own family (F1 to F6), and a ✓ of one family is not set against one of ano
    `K5 − π` (F4) plus that of `π − (5π, K = 1)`. The second part is more than half of the
    gain in 21 of the 32 rows (9 of 16 on the control, 12 of 16 on Iranian Churn): there the
    gain mostly measures what the single 5π readout loses against the published `π` readout.
-   Elsewhere it does not, notably where the five-time readout also gains over `π` (point 2):
-   on the control the linear head at `V/Ω = 3` gains +0.339 and +0.330 over `5π, K = 1` and
-   +0.335 and +0.368 over `π`, and on Iranian Churn at `V/Ω = 1` the means of
-   `π − (5π, K = 1)` lie between −0.008 and +0.072. `π − (5π, K = 1)` was not pre-registered,
+   Elsewhere it does not. Those 11 rows hold 9 of the 12 where the five-time readout also
+   gains significantly over `π` (point 2); the other three, the control's MLP at
+   `V/Ω = 100` and at `V/Ω = 3`, `γ/Ω = 0.1`, are among the 21. On the control the linear
+   head at `V/Ω = 3` gains +0.339 and +0.330 over `5π, K = 1` and +0.335 and +0.368 over
+   `π`, and on Iranian Churn at `V/Ω = 1` the means of `π − (5π, K = 1)` lie between −0.008
+   and +0.072. `π − (5π, K = 1)` was not pre-registered,
    so these are records, not tests (*Limits*). At most grid points the reference's scores
    are low: on Iranian Churn arm A's mean MCC at one 5π readout is 0.126 to 0.454 with the
    linear head and 0.204 to 0.500 with the MLP, against 0.377 to 0.516 and 0.502 to 0.579 for
