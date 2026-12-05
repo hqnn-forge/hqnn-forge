@@ -2389,7 +2389,10 @@ class RydbergFeatureMap:
         a square pulse of ``T = 1`` µs on two atoms 0.5 µm apart, at
         ``Ω = γ = 4π`` and ``x = 0.3``, has ``n₀ = 693816475`` and
         ``ε S(2n₀) = 3.08e-7`` (``step_count``, *Counts the estimate cannot
-        back*).  A longer segment only raises its ``c_k`` there, so the
+        back*).  A longer segment raises its own ``c_k`` there, and can
+        lower ``n₀`` (a smaller ``2^P`` to round up to, a shorter plateau)
+        only toward ``c_k 2^p_k > T (W_k + Nγ/2)``, which holds for every
+        segment ``k`` whatever the durations (``2^p_k τ_k > T/2``), so the
         message advises raising ``tol``.  The counts the doubling reaches
         past the line from a start below it are not checked (#818).
 
@@ -2608,7 +2611,7 @@ class RydbergFeatureMap:
                     "Lengthen that segment (t_ramp, n_ramp_segments, or readout times further "
                     "apart) or raise tol"
                 )
-            else:  # n₀ > 2^P: a resolution count set it, which a longer segment only raises
+            else:  # n₀ > 2^P: a resolution count set it, > T (W_k + Nγ/2) at any length
                 remedy = (
                     f"n₀ is above 2^{p}, so it is set by the resolution count "
                     "ceil(2τ_k (W_k + Nγ/2)) of a segment, not by that segment's p: raise tol"

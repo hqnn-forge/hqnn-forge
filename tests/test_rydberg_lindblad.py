@@ -2946,8 +2946,8 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         ``steps`` is ``S(2n₀)``, and ``start`` the map's ``n₀``, ``2^p`` if not given.
 
         Where ``n₀ = 2^p`` the short segment set it, and the message advises
-        lengthening it; where ``n₀ > 2^p`` a resolution count did, which a
-        longer segment only raises, and it advises raising ``tol``.
+        lengthening it; where ``n₀ > 2^p`` a resolution count did, above
+        ``T (W_k + Nγ/2)`` at any length, and it advises raising ``tol``.
         """
         start = 2**p if start is None else start
         with pytest.raises(RuntimeError, match="the two-run estimate does not see it") as info:
