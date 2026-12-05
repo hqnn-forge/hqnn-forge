@@ -13,10 +13,11 @@ know that note. It makes no claim of advantage.
 comparisons and their Holm families, was committed (`f46c4f0`) before any full run and is
 unchanged since. The run took 5.3 hours of this machine (*Results*). In short, within the
 limits stated below: five readouts of a 5π pulse beat one readout at its end in 30 of 32 rows
-of arm A, but at most grid points that reference is itself weak; against the published
-single readout at `π`, the five readouts gain in 8 of 16 rows of arm A on the positive
-control and in 4 of 16 on Iranian Churn, all four at `V/Ω = 1`, and lose in none; and on
-Iranian Churn the interactions still add nothing a head could use (*What the results show*).
+of arm A, but that one readout itself scores below the published single readout at `π` in 30
+of the 32 rows (records of two files, not a test); against the published readout the five
+readouts gain in 8 of 16 rows of arm A on the positive control and in 4 of 16 on Iranian
+Churn, all four at `V/Ω = 1`, and lose in none; and on Iranian Churn the interactions still
+add nothing a head could use (*What the results show*).
 
 ## Pre-registration
 
@@ -1096,35 +1097,37 @@ its own family (F1 to F6), and a ✓ of one family is not set against one of ano
    0.1`, +0.105, Holm 0.0725) and in 16 of 16 on Iranian Churn (+0.081 to +0.388, Holm p
    0.0088 to 0.0134). How much of this is the reference's own loss depends on the row. All
    three runs are paired on the same folds, so the mean of `K5 − (5π, K = 1)` is that of
-   `K5 − π` (F4) plus that of `π − (5π, K = 1)`. The second part is more than half of the
-   gain in 21 of the 32 rows (9 of 16 on the control, 12 of 16 on Iranian Churn): there the
-   gain mostly measures what the single 5π readout loses against the published `π` readout.
-   Elsewhere it does not. Those 11 rows hold 9 of the 12 where the five-time readout also
-   gains significantly over `π` (point 2); the other three, the control's MLP at
-   `V/Ω = 100` and at `V/Ω = 3`, `γ/Ω = 0.1`, are among the 21. On the control the linear
-   head at `V/Ω = 3` gains +0.339 and +0.330 over `5π, K = 1` and +0.335 and +0.368 over
-   `π`, and on Iranian Churn at `V/Ω = 1` the means of `π − (5π, K = 1)` lie between −0.008
-   and +0.072. `π − (5π, K = 1)` was not pre-registered,
-   so these are records, not tests (*Limits*). At most grid points the reference's scores
-   are low: on Iranian Churn arm A's mean MCC at one 5π readout is 0.126 to 0.454 with the
-   linear head and 0.204 to 0.500 with the MLP, against 0.377 to 0.516 and 0.502 to 0.579 for
-   the published `π` readout at the same grid points (#502's note; these are records of two
-   files, not a test of this note), and arm B, whose single-atom feature is not injective at
-   5π (*Limits*), falls with it. Its A − B is significantly negative in all 8 linear cells
-   on Iranian Churn (−0.056 to −0.368, F2).
+   `K5 − π` (F4) plus that of `π − (5π, K = 1)`, and a row's `π − (5π, K = 1)` is its F3
+   mean minus its F4 mean. That second part is more than half of the F3 mean in 21 of the 32
+   rows (9 of 16 on the control, 12 of 16 on Iranian Churn) and at most half in the other 11.
+   Those 11 hold 9 of the 12 rows where the five-time readout also gains significantly over
+   `π` (point 2); the other three, the control's MLP at `V/Ω = 100` and at `V/Ω = 3`,
+   `γ/Ω = 0.1`, are among the 21. On the control the linear head at `V/Ω = 3` gains +0.339
+   and +0.330 over `5π, K = 1` and +0.335 and +0.368 over `π`, and on Iranian Churn at
+   `V/Ω = 1` the means of `π − (5π, K = 1)` lie between −0.008 and +0.072. Arm A's mean MCC
+   at one 5π readout is below that at `π` in 30 of the 32 rows; the two exceptions are the
+   linear head at `V/Ω = 3`, `γ/Ω = 0.1` on the control (0.155 against 0.117) and at
+   `V/Ω = 1`, `γ/Ω = 0.1` on Iranian Churn (0.388 against 0.380). On Iranian Churn it is
+   0.126 to 0.454 with the linear head and 0.204 to 0.500 with the MLP, against 0.377 to 0.516
+   and 0.502 to 0.579 at `π` (#502's lines at the same grid points). Arm B's single-atom
+   feature is not injective at 5π (*Limits*), and its one 5π readout scores below `π` in 7 of
+   its 8 rows (not the control's linear head at `γ/Ω = 0.1`, 0.138 against 0.128).
+   `π − (5π, K = 1)` was not pre-registered, so all of these are records of two files, not
+   tests (*Limits*). The 5π single readout's own A − B is significantly negative in all 8
+   linear cells on Iranian Churn (−0.056 to −0.368, F2).
 2. **Against the published map, the five-time readout gains at some grid points and loses at
    none** (question 2, F4). On the positive control arm A gains in 8 of 16 rows: the linear
    head at `V/Ω = 3` (+0.335 and +0.368, Holm p 0.0156 and 0.0088) and 10 (+0.276 and +0.308,
    0.0088 each), and the MLP at `V/Ω = 100` (+0.127, 0.0354; +0.178, 0.0156) and at
    `V/Ω` = 1 and 3 with `γ/Ω = 0.1` (+0.171, 0.0088; +0.152, 0.0354). At `V/Ω = 1`, the
    published map's best cell, the linear head gains nothing significant (+0.062 and −0.011,
-   Holm 1.0000). On Iranian Churn arm A gains in 4 of 16 rows, all at `V/Ω = 1`, the cell
-   where #502 found the interactions' one significant loss: the linear head +0.155 and
-   +0.178, the MLP +0.107 and +0.121 (Holm p 0.0088, 0.0088, 0.0088, 0.0227). Elsewhere the
-   differences lie between −0.019 and +0.077 (Holm p ≥ 0.0991). Arm B changes in one row of
-   the 8, B/mlp at `γ/Ω = 0.1` on Iranian Churn (+0.073, Holm 0.0366). These differences
-   mix more readouts, a longer pulse and wider heads (21 and 177 parameters against 5 and
-   49; *Limits*).
+   Holm 1.0000). On Iranian Churn arm A gains in 4 of 16 rows, all at `V/Ω = 1`, where #502
+   found the interactions' one significant loss on this dataset (linear head, `γ = 0`): the
+   linear head +0.155 and +0.178, the MLP +0.107 and +0.121 (Holm p 0.0088, 0.0088, 0.0088,
+   0.0227). Elsewhere the differences lie between −0.019 and +0.077 (Holm p ≥ 0.0991). Arm B
+   changes in one row of the 8, B/mlp at `γ/Ω = 0.1` on Iranian Churn (+0.073, Holm 0.0366).
+   These differences mix more readouts, a longer pulse and wider heads (21 and 177
+   parameters against 5 and 49; *Limits*).
 3. **Under the five-time readout the interactions help the linear head on the positive
    control at three of four `V/Ω`, and add nothing on Iranian Churn** (question 3, F1). On
    the control, A − B with the linear head is +0.362 to +0.549 at `V/Ω` = 1, 3 and 10 at
@@ -1136,11 +1139,12 @@ its own family (F1 to F6), and a ✓ of one family is not set against one of ano
    −0.119, Holm 0.0039), and the MLP's between −0.018 and +0.020, none significant. The
    result of #502 for Iranian Churn, no gain a head could use from the interactions, holds
    for this readout too.
-4. **The pair correlations add little to arm A, and on the control they hand arm B the
-   label** (question 4, F6). Arm A gains with the pairs in 3 of 16 rows on the control (the
-   linear head at `V/Ω = 3`, `γ = 0`, +0.102, Holm 0.0293, and at `V/Ω = 100`, +0.256 and
-   +0.197, Holm 0.0088 and 0.0190) and in 1 of 16 on Iranian Churn (linear, `V/Ω = 100`,
-   `γ = 0`, +0.096, Holm 0.0439). On the control arm B's linear head jumps by +0.622 and
+4. **The pair correlations change arm A in 4 of 32 rows, all gains, and on the control they
+   give arm B's linear head the label's bond products** (question 4, F6). Arm A gains with
+   the pairs in 3 of 16 rows on the control (the linear head at `V/Ω = 3`, `γ = 0`, +0.102,
+   Holm 0.0293, and at `V/Ω = 100`, +0.256 and +0.197, Holm 0.0088 and 0.0190) and in 1 of
+   16 on Iranian Churn (linear, `V/Ω = 100`, `γ = 0`, +0.096, Holm 0.0439), and loses in
+   none. On the control arm B's linear head jumps by +0.622 and
    +0.568 (Holm 0.0088), as the pre-registration expected: its pair columns are products of
    two atoms' features and follow the label's bond products. So every linear A − B cell of
    the control falls (−0.367 to −0.577, Holm p ≤ 0.0190) and, with the pairs, the control's
@@ -1184,10 +1188,11 @@ addition:
   so the readout costs five times the shots of one; exact features hide that cost.
 - **Six families, not one per dataset.** The Holm correction controls the error within each
   family as printed, not across the six families of a dataset; read with all 156 of a
-  dataset in one family, only comparisons won in all 13 folds could stay significant (*Why
-  13 folds suffice*). Most significant cells of F3 and several of F1, F4 and F6 are such
-  comparisons (exact p `2.44e-4`), and several are not (for example F4's A/mlp at `V/Ω =
-  100`, `γ = 0`, exact p 0.0012).
+  dataset in one family, only comparisons with one sign in all 13 folds (exact p `2.44e-4`)
+  could stay significant (*Why 13 folds suffice* counts them as won; a loss in all 13 folds
+  has the same p). Most significant cells of F3 and several of F1, F2, F4 and F6 are such
+  comparisons, among them losses (for example F1's one significant cell on Iranian Churn),
+  and several are not (for example F4's A/mlp at `V/Ω = 100`, `γ = 0`, exact p 0.0012).
 - **One reference is not tested against the other.** `5π, K = 1` against the published `π`
   readout, "a longer pulse" alone, was not pre-registered; the scores of the two, and the
   difference of their means, are set side by side in *What the results show* as records only.
