@@ -3102,7 +3102,10 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         segment's line and advising to raise ``tol``.  At ``tol = 1e-7``,
         below both lines, the durations alone refuse it, and the message
         keeps #808's advice to lengthen the edge or raise ``tol``, naming
-        both roundings: the advice follows the line crossed.
+        both roundings: the advice follows the line crossed.  That line is
+        one float wide too: at ``tol = ε S(2^31)`` (exact, ``2^31 + 4 <
+        2^53``), which #808's refusal keeps, the advice is to raise
+        ``tol``; one float below it, which #808's refuses, it is #808's.
         """
         t_ramp, gamma = 2e-10, 1e10
         encoding = GlobalDrivePulseEncoding(
@@ -3133,7 +3136,8 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         assert feature_map.step_count([[0.3]], tol=line, target=target) == 2 * start
         assert runs == [start, 2 * start]
         runs.clear()
-        for tol in (math.nextafter(line, 0.0), 1e-6, 1e-7):
+        floor = self.EPS * (2**31 + 4)  # the durations' line, ε S(2^31)
+        for tol in (math.nextafter(line, 0.0), 1e-6, floor, math.nextafter(floor, 0.0), 1e-7):
             self.assert_refused(
                 feature_map,
                 target,
