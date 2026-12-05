@@ -1190,9 +1190,11 @@ addition:
   family as printed, not across the six families of a dataset; read with all 156 of a
   dataset in one family, only comparisons with one sign in all 13 folds (exact p `2.44e-4`)
   could stay significant (*Why 13 folds suffice* counts them as won; a loss in all 13 folds
-  has the same p). Most significant cells of F3 and several of F1, F2, F4 and F6 are such
-  comparisons, among them losses (for example F1's one significant cell on Iranian Churn),
-  and several are not (for example F4's A/mlp at `V/Ω = 100`, `γ = 0`, exact p 0.0012).
+  has the same p). Such comparisons are 38 of the 66 significant cells on the control and 34
+  of the 53 on Iranian Churn (in F3, 18 of 27 and 22 of 30), and 16 of these 72 are losses
+  (for example F1's one significant cell on Iranian Churn). The other 47 would not stay
+  significant (for example F4's A/mlp at `V/Ω = 100`, `γ = 0` on the control, exact p
+  0.0012).
 - **One reference is not tested against the other.** `5π, K = 1` against the published `π`
   readout, "a longer pulse" alone, was not pre-registered; the scores of the two, and the
   difference of their means, are set side by side in *What the results show* as records only.
