@@ -587,6 +587,11 @@ where [Hamiltonian](#hamiltonian)'s `n_i = (1 − Z_i)/2` makes `Z_i` `+1` on `|
   detuning). The programs of `GlobalDrivePulseEncoding` keep both edges ([Pulse](#pulse)), as
   the paper ramps Ω down at the end of each instance; whether its `Δt` counts the 0.05 µs
   edges, v1 does not say.
+- **This grid in the benchmark.** [Rydberg features read at five
+  times](results/rydberg-readout-times-benchmark.md) (#821) runs the benchmark's arms A and B
+  on this grid at the reference Ω, with and without the pair correlations, against one
+  readout at the end of the 5π pulse and against the published `ΩT = π` run. It reports the
+  benchmark's own heads and datasets and sets none of its numbers beside the paper's.
 - **The correlators are the same block in another basis.** With the paper's `Z`,
   `⟨Z_i⟩ = 2⟨n_i⟩ − 1` and `⟨Z_i Z_j⟩ = 4⟨n_i n_j⟩ − 2⟨n_i⟩ − 2⟨n_j⟩ + 1` (with this page's,
   `⟨Z_i⟩` changes sign and `⟨Z_i Z_j⟩` does not), so at each time the paper's embedding is an
