@@ -228,6 +228,13 @@ _SMALLEST_TOL = 1e-9
 #: by 4 (3.91 to 4.12 over the sweep of #598); a smaller fall means rounding,
 #: which grows with the step count, has taken over.
 _SMALLEST_FALL = 2.0
+#: The rounding :func:`step_count`,
+#: :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.step_count` and
+#: :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` count per solver
+#: step: the machine epsilon of ``float64``, ``2^-52``, as every run is in
+#: ``complex128`` (*Counts the estimate cannot back* in their docstrings,
+#: #808, #815).
+_ROUNDING_PER_STEP = 2.0**-52
 
 
 def _non_negative_number(value: Any, name: str) -> float:
@@ -867,6 +874,36 @@ def step_count(
     ``2n₀``, although where ``W`` is large (``V`` in the blockade) the
     features can need far fewer steps: no estimate is backed there (#598).
 
+    **Counts the estimate cannot back** (#815).  The estimate measures the
+    splitting's error, which falls by 4 per doubling; the rounding of a run
+    grows with the solver steps it takes, by up to about one machine epsilon
+    of ``float64``, ``ε = 2^-52``, per step (every run is in
+    ``complex128``), and two runs say little about it: on one atom at
+    ``2^18`` steps the features were off by 0.24 to 1.20 times ``n ε`` and
+    the estimate was 0.020 to 0.33 times that error
+    (:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.step_count`, *Counts the
+    estimate cannot back*, #808).  A run at ``n`` steps takes ``S(n) = n``
+    solver steps, and every count that can come back is at least ``2n₀``,
+    so where::
+
+        ε S(2n₀) = 2n₀ ε > tol        (no unit, as tol)
+
+    the rounding of every such count can reach ``tol`` without the estimate
+    showing it, and none would be backed: ``step_count`` raises a
+    ``RuntimeError`` before its first run, naming ``n₀``, ``W`` and
+    ``2n₀ ε``.  ``RydbergFeatureMap.step_count`` and
+    :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` draw the
+    same line with the steps of their own runs.  With ``tol >= 1e-9`` it
+    needs ``2n₀ > tol/ε >= 4.5e6``, so ``t (W + Nγ/2)`` above about
+    ``1.1e6`` (rad): a spread ``V = C6/r⁶`` deep in the blockade.  Two
+    atoms 0.5 µm apart for ``t = 1`` µs at ``Ω = γ = 4π``, with
+    ``Δ_i = √3 σ(0.3) Ω`` (a :class:`~hqnn_forge.rydberg.PulseEncoding` at
+    ``x = 0.3``), have ``W = 3.469e8`` rad/µs, ``n₀ = 693816475`` and
+    ``2n₀ ε = 3.08e-7``: refused at ``tol = 1e-7``, counted from ``2n₀`` at
+    ``1e-6``.  The line is where the rounding reaches ``tol``, not a cost;
+    the counts the doubling reaches past it from a start below it are not
+    checked (#818).
+
     **The state** (``target="state"``, #759).  The error of ρ is measured by
     the trace distance, a probability (no unit)::
 
@@ -959,7 +996,9 @@ def step_count(
         entry that is NaN or infinite (#787).  With ``"features"``
         :func:`readout` refuses such a state first, with a ``ValueError``
         (``rho must be finite``); its estimate is not finite only for a
-        finite state whose features overflow.
+        finite state whose features overflow.  And before the first run, if
+        the rounding of the smallest count it can return, ``2n₀ ε``, is above
+        ``tol``, naming ``n₀`` (*Counts the estimate cannot back*, #815).
 
     Notes
     -----
@@ -1065,7 +1104,23 @@ def step_count(
         return 1
     with torch.no_grad():
         # W = E_max − E_min per sample; the batch's largest rate sets n₀
-        start = _starting_count(_spread(h), t, n_atoms, gamma)
+        spread = _spread(h)
+        start = _starting_count(spread, t, n_atoms, gamma)
+        # Counts the estimate cannot back: one segment, S(n) = n solver steps, and
+        # every count that can come back is at least 2n₀.  The counts the doubling
+        # reaches are not checked (#818).
+        rounding = _ROUNDING_PER_STEP * (2 * start)
+        if rounding > tol:
+            raise RuntimeError(
+                f"no count step_count can try for these Hamiltonians is backed at "
+                f"tol={tol:g}: the start is n₀ = {start}, the resolution count "
+                f"ceil(2t (W + Nγ/2)) at t = {t!r} µs and the largest spread "
+                f"W = {spread:.6g} rad/µs.  Every count it can return is at least "
+                f"2n₀ = {2 * start}, which takes {2 * start} solver steps, and their "
+                "rounding, about one machine epsilon (2^-52) per step, is "
+                f"{rounding:.3g}, above tol; the two-run estimate does not see it.  Raise "
+                "tol; evolve at a given n_steps is not affected."
+            )
         if target == "state":
             return _doubling_count(
                 start,
