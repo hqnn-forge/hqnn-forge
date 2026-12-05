@@ -648,6 +648,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   summarisers refuse a row that mixes lines with and without it. Arms C and D keep their
   features and parameter counts, and under `--device aquila` nothing new is checked. Without
   the option a run writes the lines, features and cache keys of before, bit for bit (#820, #827)
+- A results page, `docs/results/rydberg-readout-times-benchmark.md`: arms A and B read at five
+  times along a 5π pulse (#804's grid), with and without the pair correlations, on the chain,
+  the positive control and Iranian Churn, 13 folds of #502, its comparisons and Holm families
+  pre-registered before the run; raw output as `docs/results/rydberg_readout_times_*.jsonl.xz`.
+  Against the published single readout arm A gained at some grid points and lost at none (on
+  Iranian Churn only at `V/Ω = 1`), and on Iranian Churn the interactions still added nothing
+  a head could use (#821, #828)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
