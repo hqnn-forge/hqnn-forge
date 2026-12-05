@@ -2370,8 +2370,10 @@ class RydbergFeatureMap:
         things put ``2n₀`` past the line.  **A short segment** forces
         ``n₀ >= 2^P``, and ``S(2^(P+1)) = Σ_k 2^(P+1−p_k)`` depends on the
         durations alone, so where ``ε S(2^(P+1)) > tol`` the map is refused
-        whatever Ω, γ and the samples, and the message advises lengthening
-        the segment.  Ramp edges and readout gaps are segments alike:
+        whatever Ω, γ and the samples.  Where that segment set ``n₀ = 2^P``,
+        the message advises lengthening it; where ``n₀ > 2^P`` it advises
+        raising ``tol`` (below), even where ``ε S(2^(P+1))`` is above
+        ``tol`` as well.  Ramp edges and readout gaps are segments alike:
         segment ``k`` takes ``n / 2^p_k >= n τ_k / T`` steps and the chain
         lasts ``t_m`` (the last readout time, ``evolution_time`` without
         readout times), so with ``2^(P+1) > T / τ_min``,

@@ -3084,7 +3084,8 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         it; at ``tol = ε S(2n₀)`` the start is kept and returns ``2n₀`` after
         the runs at ``n₀`` and ``2n₀`` (the solver replaced by ``|g⟩⟨g|``),
         and one float below it is refused before any run, advising to raise
-        ``tol``, not to lengthen the edge.
+        ``tol``, not to lengthen the edge.  So is ``tol = 1e-7``, below both
+        lines: the advice follows ``n₀ > 2^P``, not which line is crossed.
         """
         t_ramp, gamma = 2e-10, 1e10
         encoding = GlobalDrivePulseEncoding(
@@ -3115,7 +3116,7 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         assert feature_map.step_count([[0.3]], tol=line, target=target) == 2 * start
         assert runs == [start, 2 * start]
         runs.clear()
-        for tol in (math.nextafter(line, 0.0), 1e-6):
+        for tol in (math.nextafter(line, 0.0), 1e-6, 1e-7):
             self.assert_refused(
                 feature_map, target, tol, tau=t_ramp, p=p, steps=steps, start=start
             )
