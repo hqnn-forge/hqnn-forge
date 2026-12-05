@@ -2370,13 +2370,11 @@ class RydbergFeatureMap:
         things put ``2n₀`` past the line.  **A short segment** forces
         ``n₀ >= 2^P``, and ``S(2^(P+1)) = Σ_k 2^(P+1−p_k)`` depends on the
         durations alone, so where ``ε S(2^(P+1)) > tol`` the map is refused
-        whatever Ω, γ and the samples.  Where that segment set ``n₀ = 2^P``,
-        the message advises lengthening it; where ``n₀ > 2^P`` it advises
-        raising ``tol`` (below), even where ``ε S(2^(P+1))`` is above
-        ``tol`` as well.  Ramp edges and readout gaps are segments alike:
-        segment ``k`` takes ``n / 2^p_k >= n τ_k / T`` steps and the chain
-        lasts ``t_m`` (the last readout time, ``evolution_time`` without
-        readout times), so with ``2^(P+1) > T / τ_min``,
+        whatever Ω, γ and the samples (#808).  Ramp edges and readout gaps
+        are segments alike: segment ``k`` takes ``n / 2^p_k >= n τ_k / T``
+        steps and the chain lasts ``t_m`` (the last readout time,
+        ``evolution_time`` without readout times), so with
+        ``2^(P+1) > T / τ_min``,
         ``S(2^(P+1)) > t_m / τ_min``: a segment no longer than
         ``ε t_m / tol`` is always refused.  An edge of ``6e-17`` µs at
         ``T = 0.25`` µs (``p = 51``, one segment per edge) has
@@ -2389,12 +2387,18 @@ class RydbergFeatureMap:
         a square pulse of ``T = 1`` µs on two atoms 0.5 µm apart, at
         ``Ω = γ = 4π`` and ``x = 0.3``, has ``n₀ = 693816475`` and
         ``ε S(2n₀) = 3.08e-7`` (``step_count``, *Counts the estimate cannot
-        back*).  A longer segment raises its own ``c_k`` there, and can
-        lower ``n₀`` (a smaller ``2^P`` to round up to, a shorter plateau)
-        only toward ``c_k 2^p_k > T (W_k + Nγ/2)``, which holds for every
-        segment ``k`` whatever the durations (``2^p_k τ_k > T/2``), so the
-        message advises raising ``tol``.  The counts the doubling reaches
-        past the line from a start below it are not checked (#818).
+        back*).  **The advice** in the message follows the line of the
+        durations alone, ``ε S(2^(P+1))``, #808's refusal.  Where it is
+        above ``tol``, no Ω, γ or sample is kept with these durations at
+        that ``tol``, and the message advises lengthening the shortest
+        segment or raising ``tol``, as since #808, naming that rounding too
+        where ``n₀ > 2^P``.  Where it is at most ``tol``, ``n₀ > 2^P`` (at
+        ``n₀ = 2^P`` the two lines are one), so some ``c_k 2^p_k`` is above
+        ``2^P``; the message names that rounding and advises raising ``tol``.
+        A ``tol`` of at least ``ε S(2n₀)`` always keeps the start; whether a
+        longer segment, a smaller spread or a smaller γ would, the message
+        does not say (#832).  The counts the doubling reaches past the line
+        from a start below it are not checked (#818).
 
         **Measured** against the exponential of the full Liouvillian per
         segment, chained, and averaged over the registers, on the features
@@ -2606,15 +2610,27 @@ class RydbergFeatureMap:
             omega, tau = min((s for s in segments if s[1] > 0), key=lambda s: s[1])
             p = _halvings(tau, self._encoding.t)
             first = sum(_segment_steps(last, self._encoding.t, start))
-            if start == unit:  # n₀ = 2^P: the short segment set it
+            # The line the durations alone draw, at the smallest start they allow,
+            # 2^P: #808's refusal, with #808's advice wherever it is crossed.
+            floor_steps = sum(_segment_steps(last, self._encoding.t, 2 * unit))
+            floor = _ROUNDING_PER_STEP * floor_steps
+            remedy = (
+                "Lengthen that segment (t_ramp, n_ramp_segments, or readout times further "
+                "apart) or raise tol"
+            )
+            if floor <= tol:  # so n₀ > 2^P (at n₀ = 2^P the two lines are one)
                 remedy = (
-                    "Lengthen that segment (t_ramp, n_ramp_segments, or readout times further "
-                    "apart) or raise tol"
+                    f"Its durations alone are not past the line: at 2^{p + 1} = {2 * unit}, "
+                    f"the smallest count they allow, the chain takes {floor_steps} solver "
+                    f"steps, a rounding of {floor:.3g}.  n₀ is above 2^{p} because a "
+                    "segment's resolution count ceil(2τ_k (W_k + Nγ/2)) times 2^p_k is.  "
+                    "Raise tol"
                 )
-            else:  # n₀ > 2^P: a resolution count set it, > T (W_k + Nγ/2) at any length
+            elif start > unit:
                 remedy = (
-                    f"n₀ is above 2^{p}, so it is set by the resolution count "
-                    "ceil(2τ_k (W_k + Nγ/2)) of a segment, not by that segment's p: raise tol"
+                    f"Its durations alone are past the line as well: at 2^{p + 1} = "
+                    f"{2 * unit}, the smallest count they allow, the chain takes "
+                    f"{floor_steps} solver steps, a rounding of {floor:.3g}.  {remedy}"
                 )
             raise RuntimeError(
                 f"no count step_count can try for this map is backed at tol={tol:g}: its "

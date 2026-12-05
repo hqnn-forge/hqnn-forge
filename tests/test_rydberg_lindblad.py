@@ -2898,8 +2898,10 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
     rounding of a step (*Counts the estimate cannot back* in its
     docstring).  A short ramp edge and two close readout times are the two
     ways to a short segment, whose ``p`` forces ``n₀ >= 2^p``; a large
-    spread raises ``n₀`` above ``2^P`` (#815), where the message advises
-    raising ``tol`` rather than a longer segment.  A start the spread alone
+    spread raises ``n₀`` above ``2^P`` (#815).  The advice follows the line
+    of the durations alone, ``ε S(2^(P+1))``: lengthening the segment or
+    raising ``tol`` where it is crossed (#808), raising ``tol`` where only
+    the start's is.  A start the spread alone
     sets is refused by all three counts alike
     (:class:`TestTheThreeStepCountsRefuseAStartPastTheLine`).
     Every ``S`` is typed in from the segments, with ``p`` from
@@ -2941,15 +2943,20 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         p: int,
         steps: int,
         start: int | None = None,
+        floor_steps: int | None = None,
     ) -> None:
         """
-        ``steps`` is ``S(2n₀)``, and ``start`` the map's ``n₀``, ``2^p`` if not given.
+        ``steps`` is ``S(2n₀)``, ``start`` the map's ``n₀`` and ``floor_steps``
+        ``S(2^(p+1))``, the line of the durations alone; ``2^p`` and ``steps``
+        if not given (``n₀ = 2^p``, where the two lines are one).
 
-        Where ``n₀ = 2^p`` the short segment set it, and the message advises
-        lengthening it; where ``n₀ > 2^p`` a resolution count did, above
-        ``T (W_k + Nγ/2)`` at any length, and it advises raising ``tol``.
+        Where ``ε S(2^(p+1)) > tol`` the message advises lengthening the
+        segment or raising ``tol`` (#808), and names that rounding too where
+        ``n₀ > 2^p``; where it is at most ``tol``, it names it and advises
+        raising ``tol`` alone.
         """
         start = 2**p if start is None else start
+        floor_steps = steps if floor_steps is None else floor_steps
         with pytest.raises(RuntimeError, match="the two-run estimate does not see it") as info:
             feature_map.step_count([[0.3]], tol=tol, target=target)
         message = str(info.value)
@@ -2960,12 +2967,20 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         assert f"at least 2n₀ = {2 * start}, which takes {steps} solver steps" in message
         assert f"is {self.EPS * steps:.3g}" in message
         assert f"tol={tol:g}" in message
-        if start == 2**p:
-            assert "Lengthen that segment" in message
+        floor = (
+            f"at 2^{p + 1} = {2 ** (p + 1)}, the smallest count they allow, the chain takes "
+            f"{floor_steps} solver steps, a rounding of {self.EPS * floor_steps:.3g}."
+        )
+        if self.EPS * floor_steps > tol:
+            assert "Lengthen that segment (t_ramp, n_ramp_segments, or readout times" in message
+            assert "or raise tol" in message
+            assert (f"past the line as well: {floor}" in message) == (start > 2**p)
         else:
+            assert start > 2**p
             assert "Lengthen" not in message
-            assert f"n₀ is above 2^{p}" in message
-            assert "raise tol" in message
+            assert f"not past the line: {floor}" in message
+            assert f"n₀ is above 2^{p} because" in message
+            assert "Raise tol" in message
 
     @pytest.mark.parametrize("target", ["features", "state"])
     def test_a_short_ramp_edge_is_refused_before_any_run(
@@ -3083,9 +3098,11 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         (``ε S = 4.77e-7`` and ``1.43e-6``), so only the start's line refuses
         it; at ``tol = ε S(2n₀)`` the start is kept and returns ``2n₀`` after
         the runs at ``n₀`` and ``2n₀`` (the solver replaced by ``|g⟩⟨g|``),
-        and one float below it is refused before any run, advising to raise
-        ``tol``, not to lengthen the edge.  So is ``tol = 1e-7``, below both
-        lines: the advice follows ``n₀ > 2^P``, not which line is crossed.
+        and one float below it is refused before any run, naming the
+        segment's line and advising to raise ``tol``.  At ``tol = 1e-7``,
+        below both lines, the durations alone refuse it, and the message
+        keeps #808's advice to lengthen the edge or raise ``tol``, naming
+        both roundings: the advice follows the line crossed.
         """
         t_ramp, gamma = 2e-10, 1e10
         encoding = GlobalDrivePulseEncoding(
@@ -3118,7 +3135,14 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         runs.clear()
         for tol in (math.nextafter(line, 0.0), 1e-6, 1e-7):
             self.assert_refused(
-                feature_map, target, tol, tau=t_ramp, p=p, steps=steps, start=start
+                feature_map,
+                target,
+                tol,
+                tau=t_ramp,
+                p=p,
+                steps=steps,
+                start=start,
+                floor_steps=2**31 + 4,
             )
         assert runs == []
 
