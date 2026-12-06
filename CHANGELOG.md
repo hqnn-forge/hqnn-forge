@@ -1115,6 +1115,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shortest segment or raise `tol`; where only the start is, it advises raising `tol`. Without a
   ramp, jitter or readout times, the map still refuses exactly where `step_count` on its
   Hamiltonians does (#815, #831)
+- `step_count`, `AnalogRydbergLayer.step_count` and `RydbergFeatureMap.step_count` stop their
+  doubling at the same line: after a count `n` whose estimate is above `tol`, they raise a
+  `RuntimeError` before the run at `2n` when its solver steps `S(2n)` put the rounding,
+  `2^-52 S(2n)`, above `tol`. They no longer try such a count. A start below the line had
+  doubled past it: a map with a ramp edge of `0.9 T/2^20` µs at `tol = 1e-9` could return
+  `2^25`, whose rounding is `7.45e-9`. The message names the last count tried, the next one,
+  their solver steps and their roundings. Every count returned now has its rounding at most
+  `tol` (#818, #833)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
