@@ -2399,17 +2399,19 @@ class RydbergFeatureMap:
         longer segment, a smaller spread or a smaller γ would, the message
         does not say (#832).
 
-        The doubling stops at the same line (#818), with the same ``S``, as
-        ``step_count``'s does: a start below the line can double past it,
-        since ``S`` grows with ``n``, and such a count is no better backed.
-        After a count ``n`` whose estimate is above ``tol``, where
-        ``ε S(2n) > tol``, ``step_count`` raises a ``RuntimeError`` before
-        the run at ``2n``, naming ``n``, ``2n``, ``S(n)``, ``S(2n)`` and their
-        roundings, so every count tried and returned has ``ε S <= tol``.  An
-        edge of ``0.9 T/2^20`` µs (``p = 20``, one segment per edge) at
-        ``γ = Ω`` has ``n₀ = 2^20`` and ``S(n) = n + 2n/2^20``: at
-        ``tol = 1e-9`` the start is kept (``ε S(2^21) = 4.66e-10``) and
-        ``2^22`` can be tried (``9.31e-10``), ``2^23`` not (``1.86e-9``).
+        The doubling stops at this line too (#818), with this ``S``, as that
+        of :func:`~hqnn_forge.rydberg.step_count` does with its own: a start
+        below the line can double past it, since ``S`` grows with ``n``, and
+        such a count is no better backed.  After a count ``n`` whose estimate
+        is above ``tol``, where ``ε S(2n) > tol``, ``step_count`` raises a
+        ``RuntimeError`` before the run at ``2n``, naming ``n``, ``2n``,
+        ``S(n)`` and ``S(2n)`` (solver steps on the chain read last, as the
+        start's message counts them) and their roundings, so every count
+        tried and returned has ``ε S <= tol``.  An edge of ``0.9 T/2^20`` µs
+        (``p = 20``, one segment per edge) at ``γ = Ω`` has ``n₀ = 2^20`` and
+        ``S(n) = n + 2n/2^20``: at ``tol = 1e-9`` the start is kept
+        (``ε S(2^21) = 4.66e-10``) and ``2^22`` can be tried
+        (``9.31e-10``), ``2^23`` not (``1.86e-9``).
         Features whose error is ``a/n²`` with ``a = 1.5 · 4e-9 · 2^46`` have
         the estimates ``9.6e-8``, ``2.4e-8``, ``6e-9``, ``1.5e-9`` and
         ``3.75e-10`` at ``2^21`` to ``2^25``: before #818 the doubling
@@ -2624,6 +2626,9 @@ class RydbergFeatureMap:
         def solver_steps(n_steps: int) -> int:
             return sum(_segment_steps(last, self._encoding.t, n_steps))
 
+        # Where the messages count S: a run takes more steps in all (the tails of
+        # earlier readout times, one chain per register), none more in one chain.
+        chain = " on the chain read last"
         steps = solver_steps(2 * start)
         rounding = _ROUNDING_PER_STEP * steps
         if rounding > tol:
@@ -2676,6 +2681,7 @@ class RydbergFeatureMap:
                 chunks,
                 tol,
                 solver_steps=solver_steps,
+                chain=chain,
             )
 
         def features(n_steps: int) -> torch.Tensor:
@@ -2690,7 +2696,7 @@ class RydbergFeatureMap:
                 )
             return out
 
-        return _doubling_count(start, features, tol, solver_steps=solver_steps)
+        return _doubling_count(start, features, tol, solver_steps=solver_steps, chain=chain)
 
     def get_config(self) -> dict[str, Any]:
         """

@@ -1182,9 +1182,16 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             # ρ(T), the state density_matrices returns, at n_steps per segment
             return _final_density_matrix(self._pulse._replace(n_steps=n_steps), x, weights)
 
+        # The message names S where the start's does: over the K segments.
+        chain = f" over the {self.n_segments} segments"
         if target == "state":
             return _doubling_count(
-                start, state, tol, solver_steps=solver_steps, distance=_largest_trace_distance
+                start,
+                state,
+                tol,
+                solver_steps=solver_steps,
+                chain=chain,
+                distance=_largest_trace_distance,
             )
         # ⟨n_i⟩ and ⟨n_i n_j⟩ of that state
         return _doubling_count(
@@ -1192,6 +1199,7 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             lambda n_steps: readout(state(n_steps), pairs=True),
             tol,
             solver_steps=solver_steps,
+            chain=chain,
         )
 
     def prepare_inputs(self, x: torch.Tensor) -> torch.Tensor:

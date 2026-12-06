@@ -236,8 +236,9 @@ _SMALLEST_FALL = 2.0
 #: step: the machine epsilon of ``float64``, ``2^-52``, as every run is in
 #: ``complex128`` (*Counts the estimate cannot back* in their docstrings,
 #: #808, #815).  No count ``n`` with ``ε S(n) > tol`` is tried, ``S(n)`` the
-#: solver steps of the run at ``n``: the start by each caller, every later
-#: count by :func:`_doubling` (#818).
+#: solver steps each caller counts for its run at ``n`` (on the map's chain
+#: read last): ``2·start``, and with it the start, by the caller before its
+#: first run (#815), every count after ``2·start`` by :func:`_doubling` (#818).
 _ROUNDING_PER_STEP = 2.0**-52
 
 
@@ -1158,6 +1159,7 @@ def step_count(
                 lambda steps: evolve(h, t, gamma=gamma, n_steps=steps),
                 tol,
                 solver_steps=solver_steps,
+                chain="",
                 distance=_largest_trace_distance,
             )
         return _doubling_count(
@@ -1165,6 +1167,7 @@ def step_count(
             lambda steps: readout(evolve(h, t, gamma=gamma, n_steps=steps), pairs=True),
             tol,
             solver_steps=solver_steps,
+            chain="",
         )
 
 
@@ -1224,6 +1227,7 @@ def _doubling_count(
     tol: float,
     *,
     solver_steps: Callable[[int], int],
+    chain: str,
     distance: Callable[[torch.Tensor, torch.Tensor], float] = _largest_difference,
 ) -> int:
     """
@@ -1239,8 +1243,8 @@ def _doubling_count(
     above ``tol`` is more than half of the one before, or is not finite
     (``step_count``, Raises; ``distance`` returns NaN for a run that is not
     finite), or before a run at a count ``n > 2·start`` past the line,
-    ``ε · solver_steps(n) > tol`` (:func:`_doubling`; ``2·start`` is the
-    caller's to check, before its first run).
+    ``ε · solver_steps(n) > tol`` (:func:`_doubling`, which names
+    ``chain``; ``2·start`` is the caller's to check, before its first run).
     :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.step_count` passes
     its whole chain of segments and registers as ``features``, and
     :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` the layer's
@@ -1259,7 +1263,7 @@ def _doubling_count(
         # D(ρ_2n, ρ) ≈ D(ρ_n, ρ_2n) / 3 for the states
         return distance(coarse, fine) / 3
 
-    return _doubling(start, estimate, tol, solver_steps=solver_steps)
+    return _doubling(start, estimate, tol, solver_steps=solver_steps, chain=chain)
 
 
 def _chunked_doubling_count(
@@ -1269,6 +1273,7 @@ def _chunked_doubling_count(
     tol: float,
     *,
     solver_steps: Callable[[int], int],
+    chain: str,
 ) -> int:
     """
     The doubling of ``target="state"`` with the states of one chunk held at a time.
@@ -1295,6 +1300,7 @@ def _chunked_doubling_count(
             lambda steps: states(only, steps),
             tol,
             solver_steps=solver_steps,
+            chain=chain,
             distance=_largest_trace_distance,
         )
 
@@ -1308,7 +1314,7 @@ def _chunked_doubling_count(
             largest = max(largest, distance)
         return largest / 3
 
-    return _doubling(start, estimate, tol, solver_steps=solver_steps)
+    return _doubling(start, estimate, tol, solver_steps=solver_steps, chain=chain)
 
 
 def _doubling(
@@ -1317,6 +1323,7 @@ def _doubling(
     tol: float,
     *,
     solver_steps: Callable[[int], int],
+    chain: str,
 ) -> int:
     """
     The loop of :func:`_doubling_count`: ``estimate(n)`` is the estimated error at ``2n`` steps.
@@ -1330,20 +1337,25 @@ def _doubling(
     of ``inf`` (#787).
 
     **The line** (#818).  ``solver_steps(n)`` is ``S(n)``, the solver steps
-    of the caller's run at a count ``n`` (``n`` for :func:`step_count`,
-    ``K n`` for the layer's ``K`` segments, ``Σ_k n / 2^p_k`` over the
-    map's chain read last), and ``ε = 2^-52`` the rounding of one step
-    (:data:`_ROUNDING_PER_STEP`): a count with ``ε S(n) > tol`` is not
-    backed by the estimate (*Counts the estimate cannot back* in the
-    callers' docstrings).  After the estimate at ``2n`` comes out above
-    ``tol`` and has fallen by at least :data:`_SMALLEST_FALL`, the next
-    count tried is ``4n``; where ``ε S(4n) > tol`` this raises instead,
-    before ``estimate(2n)`` and so before the run at ``4n``, naming ``2n``,
-    ``S(2n)``, its estimate and rounding, ``4n``, ``S(4n)`` and its
-    rounding.  The first count, ``2·start``, is not checked here: each
-    caller checks it before its first run (#815), with a message naming
-    what set ``start``, so every count tried, and every count returned,
-    has ``ε S <= tol``.  The checks of the estimate just made come first,
+    the caller counts for its run at a count ``n``, and ``chain`` the words
+    after "solver steps" in the message that say where they are counted, as
+    the caller's start check (#815) says it: ``n`` and ``""`` for
+    :func:`step_count`, ``K n`` and ``" over the K segments"`` for the
+    layer, ``Σ_k n / 2^p_k`` and ``" on the chain read last"`` for the map,
+    whose run can take more steps in all (the tails of earlier readout
+    times, one chain per jitter register) but none more in one chain.
+    ``ε = 2^-52`` is the rounding of one step (:data:`_ROUNDING_PER_STEP`):
+    a count with ``ε S(n) > tol`` is not backed by the estimate (*Counts
+    the estimate cannot back* in the callers' docstrings).  After the
+    estimate at ``2n`` comes out above ``tol`` and has fallen by at least
+    :data:`_SMALLEST_FALL`, the next count tried is ``4n``; where
+    ``ε S(4n) > tol`` this raises instead, before ``estimate(2n)`` and so
+    before the run at ``4n``, naming ``2n``, ``S(2n)``, its estimate and
+    rounding, ``4n``, ``S(4n)`` and its rounding.  The first count,
+    ``2·start``, is not checked here: each caller checks it before its
+    first run (#815), with a message naming what set ``start``, so every
+    count tried, and every count returned, has ``ε S <= tol``.  The checks
+    of the estimate just made come first,
     since they are about runs already made and the line about one not yet
     made: an estimate that stopped falling is reported as such even where
     the next count is past the line too.
@@ -1375,10 +1387,10 @@ def _doubling(
             raise RuntimeError(
                 f"the two-run estimate is {current:.3g} at {steps} steps, above tol={tol:g}, "
                 f"and the next count is past the rounding line: the last count tried, "
-                f"{steps}, takes {last} solver steps, a rounding of "
+                f"{steps}, takes {last} solver steps{chain}, a rounding of "
                 f"{_ROUNDING_PER_STEP * last:.3g}; the next, {2 * steps}, would take {after} "
-                "solver steps, and their rounding, about one machine epsilon (2^-52) per "
-                f"step, is {rounding:.3g}, above tol; the two-run estimate does not see it, "
+                f"solver steps{chain}, and their rounding, about one machine epsilon (2^-52) "
+                f"per step, is {rounding:.3g}, above tol; the two-run estimate does not see it, "
                 f"so no count the doubling tries after {steps} would be backed, and none is "
                 "run.  Raise tol; a run at a given n_steps is not affected."
             )

@@ -47,7 +47,7 @@ import re
 import time
 from collections.abc import Callable
 from fractions import Fraction
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import pytest
@@ -2823,9 +2823,15 @@ class TestFeatureMapStepCountForTheState:
             return sigma + a[chunk, None, None].to(C128) * shape / n_steps**2
 
         chunks = [slice(first, first + chunk_size) for first in range(0, 3, chunk_size)]
-        assert lindblad._chunked_doubling_count(1, states, chunks, 1e-4, solver_steps=one) == 128
+        assert (
+            lindblad._chunked_doubling_count(1, states, chunks, 1e-4, solver_steps=one, chain="")
+            == 128
+        )
         others = [slice(s, s + 1) for s in range(3) if s != binding]
-        assert lindblad._chunked_doubling_count(1, states, others, 1e-4, solver_steps=one) == 16
+        assert (
+            lindblad._chunked_doubling_count(1, states, others, 1e-4, solver_steps=one, chain="")
+            == 16
+        )
 
     def test_several_chunks_hold_one_chunk_at_a_time(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3440,7 +3446,8 @@ class TestTheDoublingStopsAtTheLine:
     The doubling of all three counts stops at the line (#818): after a count
     ``n`` whose estimate is above ``tol``, it raises a ``RuntimeError``
     before the run at ``2n`` when ``ε S(2n) > tol``, ``ε = 2^-52`` and ``S``
-    the solver steps of their own run, instead of trying ``2n``.  A start
+    the solver steps of their own run (on the map's chain read last),
+    instead of trying ``2n``.  A start
     below the line had doubled past it: #818's case is a map with a ramp
     edge of ``0.9 T/2^20`` µs (``p = 20``) at ``tol = 1e-9``.
 
@@ -3471,6 +3478,13 @@ class TestTheDoublingStopsAtTheLine:
     EPS = Fraction(1, 2**52)
     T_RAMP = 0.9 * T / 2**20
     CASES = ["step_count", "layer", "map", "ramped map"]
+    #: Where each message counts ``S``, as the start's message of #815 does.
+    CHAIN = {
+        "step_count": "",
+        "layer": " over the 3 segments",
+        "map": " on the chain read last",
+        "ramped map": " on the chain read last",
+    }
 
     def start(self, which: str, gamma: float) -> int:
         """``n₀``: ``2^20`` from the ramped map's edge, else ``ceil(2T (W + γ/2))``."""
@@ -3605,13 +3619,15 @@ class TestTheDoublingStopsAtTheLine:
     def assert_names(self, message: str, which: str, last: int, tol: float) -> None:
         """
         The message names the last count tried, its ``S`` and rounding, and
-        the next count's ``S`` and rounding, above ``tol``.
+        the next count's ``S`` and rounding, above ``tol``, with ``S``
+        counted where the start's message counts it (:attr:`CHAIN`).
         """
         steps, after = self.solver_steps(which, last), self.solver_steps(which, 2 * last)
+        chain = self.CHAIN[which]
         assert f"tol={tol:g}" in message
-        assert f"the last count tried, {last}, takes {steps} solver steps" in message
+        assert f"the last count tried, {last}, takes {steps} solver steps{chain}, " in message
         assert f"a rounding of {float(self.EPS * steps):.3g}" in message
-        assert f"the next, {2 * last}, would take {after} solver steps" in message
+        assert f"the next, {2 * last}, would take {after} solver steps{chain}, " in message
         assert f"is {float(self.EPS * after):.3g}, above tol" in message
         assert "Raise tol" in message
 
@@ -3741,7 +3757,8 @@ class TestTheDoublingStopsAtTheLine:
         """
         The documented identity holds at the doubling's line too: with no
         ramp and no jitter the map and ``step_count`` run the same counts
-        and stop with the same message.
+        and stop with the same message, the same figures included, except
+        that the map's says where it counts them, as its start's does.
         """
         start = self.start("map", self.GAMMA)
         last = self.last_below("map", start, Fraction(1, 10**9))
@@ -3750,9 +3767,122 @@ class TestTheDoublingStopsAtTheLine:
         by_step_count: list[int] = []
         from_map = self.stopped("map", monkeypatch, a, 1e-9, target, by_map)
         from_step_count = self.stopped("step_count", monkeypatch, a, 1e-9, target, by_step_count)
-        assert from_map == from_step_count
+        assert from_step_count.count("solver steps,") == 2
+        assert from_map == from_step_count.replace(
+            "solver steps,", "solver steps on the chain read last,"
+        )
         assert by_map == by_step_count
         assert by_map[-1] == last
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    @pytest.mark.parametrize("several", ["readout times", "jitter"])
+    def test_the_map_counts_s_on_the_chain_read_last(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        several: str,
+        target: Literal["features", "state"],
+    ) -> None:
+        """
+        #818's ramped map with a run of more than one chain: read at ``T/2``
+        and ``T``, or with three jitter registers.  Read at two times, the
+        plateau is two pieces of about ``T/2`` (``p = 1``), so the chain
+        read last takes ``S(n) = n/2^20 + n/2 + n/2 + n/2^20``, as without
+        readout times, and the falling edge is evolved again after the first
+        read, ``n/2^20`` more in all; three registers are three chains of
+        ``S(n)`` each.  The run at ``2^22`` thus takes ``2^22 + 12`` or
+        ``3 (2^22 + 8)`` solver steps in all, but the rounding is counted on
+        the one chain, ``2^22 + 8``: the doubling stops after the same runs
+        as in #818's case, and the message says where it counts ``S``.
+        """
+        gamma, a = self.OMEGA, 1.5 * 4e-9 * 2**46
+        assert halvings(self.T / 2 - self.T_RAMP, self.T) == 1
+        assert halvings((self.T - self.T_RAMP) - (self.T / 2 - self.T_RAMP), self.T) == 1
+        options: dict[str, Any] = (
+            {"readout_times": (self.T / 2, self.T)}
+            if several == "readout times"
+            else {"position_jitter": 0.01, "jitter_samples": 3, "jitter_seed": 818}
+        )
+        pulse = GlobalDrivePulseEncoding(
+            1, omega=self.OMEGA, levels=None, t_ramp=self.T_RAMP, n_ramp_segments=1
+        )
+        feature_map = RydbergFeatureMap(
+            ONE_ATOM, pulse, c6=DEFAULT_C6, gamma=gamma, n_steps=1, **options
+        )
+        segment_steps: list[int] = []
+
+        def evolve_stub(h: torch.Tensor, t: float, **kwargs: object) -> torch.Tensor:
+            n_steps = kwargs["n_steps"]
+            assert isinstance(n_steps, int)
+            segment_steps.append(n_steps)
+            return self.state(0.0, 1, *h.shape[:-2])
+
+        monkeypatch.setattr("hqnn_forge.rydberg.feature_map.evolve", evolve_stub)
+        real = feature_map._evolve_with
+        runs: list[int] = []
+        totals: dict[int, int] = {}
+
+        def evolve_with_stub(delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
+            assert n_steps is not None
+            segment_steps.clear()
+            reads = real(delta, n_steps).shape[1]
+            runs.append(n_steps)
+            totals[n_steps] = sum(segment_steps)
+            return self.state(a, n_steps, delta.shape[0], reads)
+
+        monkeypatch.setattr(feature_map, "_evolve_with", evolve_with_stub)
+        x = torch.tensor([[self.X]], dtype=F64)
+        with pytest.raises(RuntimeError, match="past the rounding line") as info:
+            feature_map.step_count(x, tol=1e-9, target=target)
+        assert runs == [2**20, 2**21, 2**22]
+        chain = {n: self.solver_steps("ramped map", n) for n in runs}
+        if several == "readout times":
+            assert totals == {n: chain[n] + n // 2**20 for n in runs}
+        else:
+            assert totals == {n: 3 * chain[n] for n in runs}
+        self.assert_names(str(info.value), "ramped map", 2**22, 1e-9)
+
+    @pytest.mark.parametrize("target", ["features", "state"])
+    @pytest.mark.parametrize("which", CASES)
+    def test_raising_tol_to_the_last_estimate_returns_the_last_count(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        which: str,
+        target: Literal["features", "state"],
+    ) -> None:
+        """
+        ``step_count``'s docstring: raising ``tol`` to the last estimate
+        returns that count or an earlier one.  With ``a = 3 tol L²`` the
+        doubling stops after the run at ``L`` (as in
+        :meth:`test_one_doubling_below_the_line_returns_and_past_it_stops`),
+        whose estimate is ``3 tol``, the one before it ``12 tol``.  At
+        ``tol`` equal to that estimate as the code computed it, ``L`` comes
+        back after the same runs.
+        """
+        start = self.start(which, self.GAMMA)
+        last = self.last_below(which, start, Fraction(1, 10**9))
+        a = 3 * 1e-9 * last**2
+        counts = [start * 2**k for k in range(last.bit_length() - start.bit_length() + 1)]
+        estimates: list[float] = []
+        real = lindblad._doubling
+
+        def recording(
+            start: int, estimate: Callable[[int], float], tol: float, **kwargs: Any
+        ) -> int:
+            def recorded(n: int) -> float:
+                estimates.append(estimate(n))
+                return estimates[-1]
+
+            return real(start, recorded, tol, **kwargs)
+
+        monkeypatch.setattr(lindblad, "_doubling", recording)
+        runs: list[int] = []
+        message = self.stopped(which, monkeypatch, a, 1e-9, target, runs)
+        assert runs == self.calls(which, counts)
+        assert estimates[-1] == pytest.approx(3e-9, rel=1e-9)
+        assert f"the two-run estimate is {estimates[-1]:.3g} at {last} steps" in message
+        runs.clear()
+        assert self.count(which, monkeypatch, a, estimates[-1], target, runs) == last
+        assert runs == self.calls(which, counts)
 
     def test_a_falling_estimate_is_checked_before_the_line(self) -> None:
         """
@@ -3772,7 +3902,7 @@ class TestTheDoublingStopsAtTheLine:
                 return {1: 1.0, 2: at_four}[n]
 
             with pytest.raises(RuntimeError, match=raised) as info:
-                lindblad._doubling(1, estimate, tol, solver_steps=lambda n: 2**40 * n)
+                lindblad._doubling(1, estimate, tol, solver_steps=lambda n: 2**40 * n, chain="")
             assert asked == [1, 2]
             if raised == "past the rounding line":
                 assert "the last count tried, 4, takes 4398046511104 solver steps" in str(
@@ -3780,7 +3910,7 @@ class TestTheDoublingStopsAtTheLine:
                 )
                 assert "the next, 8, would take 8796093022208 solver steps" in str(info.value)
         kept = {1: 1.0, 2: 5e-4}.__getitem__
-        assert lindblad._doubling(1, kept, tol, solver_steps=lambda n: 2**40 * n) == 4
+        assert lindblad._doubling(1, kept, tol, solver_steps=lambda n: 2**40 * n, chain="") == 4
 
 
 class TestStepCountRefusesANonFiniteEstimate:
@@ -3851,7 +3981,7 @@ class TestStepCountRefusesANonFiniteEstimate:
         states, _ = self.hand_built()
         assert (
             lindblad._chunked_doubling_count(
-                1, states, self.chunks(chunk_size), self.TOL, solver_steps=one
+                1, states, self.chunks(chunk_size), self.TOL, solver_steps=one, chain=""
             )
             == 128
         )
@@ -3861,6 +3991,7 @@ class TestStepCountRefusesANonFiniteEstimate:
                 lambda n: self.populations(states(slice(None), n)),
                 self.TOL,
                 solver_steps=one,
+                chain="",
             )
             == 128
         )
@@ -3880,7 +4011,7 @@ class TestStepCountRefusesANonFiniteEstimate:
         states, runs = self.hand_built(first, sample=sample, entry=entry)
         with pytest.raises(RuntimeError, match=rf"not finite at {named} steps"):
             lindblad._chunked_doubling_count(
-                1, states, self.chunks(chunk_size), self.TOL, solver_steps=one
+                1, states, self.chunks(chunk_size), self.TOL, solver_steps=one, chain=""
             )
         assert max(runs) == named
 
@@ -3894,6 +4025,7 @@ class TestStepCountRefusesANonFiniteEstimate:
                 lambda n: self.populations(states(slice(None), n)),
                 self.TOL,
                 solver_steps=one,
+                chain="",
             )
         assert max(runs) == named
 
@@ -3942,9 +4074,12 @@ class TestStepCountRefusesANonFiniteEstimate:
             calls.append(n)
             return value if 2 * n >= named else 0.0025 / n**2
 
-        assert lindblad._doubling(1, lambda n: 0.0025 / n**2, self.TOL, solver_steps=one) == 128
+        assert (
+            lindblad._doubling(1, lambda n: 0.0025 / n**2, self.TOL, solver_steps=one, chain="")
+            == 128
+        )
         with pytest.raises(RuntimeError, match=rf"not finite at {named} steps") as raised:
-            lindblad._doubling(1, estimate, self.TOL, solver_steps=one)
+            lindblad._doubling(1, estimate, self.TOL, solver_steps=one, chain="")
         assert "stopped falling" not in str(raised.value)
         assert 2 * calls[-1] == named
         assert calls == [2**j for j in range(len(calls))]
