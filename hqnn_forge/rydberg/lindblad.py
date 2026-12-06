@@ -1238,8 +1238,9 @@ def _doubling_count(
     is at most ``tol``; ``RuntimeError`` when an estimate
     above ``tol`` is more than half of the one before, or is not finite
     (``step_count``, Raises; ``distance`` returns NaN for a run that is not
-    finite), or before a run at a count ``n`` past the line,
-    ``ε · solver_steps(n) > tol`` (:func:`_doubling`).
+    finite), or before a run at a count ``n > 2·start`` past the line,
+    ``ε · solver_steps(n) > tol`` (:func:`_doubling`; ``2·start`` is the
+    caller's to check, before its first run).
     :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.step_count` passes
     its whole chain of segments and registers as ``features``, and
     :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` the layer's
