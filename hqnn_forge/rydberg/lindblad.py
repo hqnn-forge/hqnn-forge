@@ -1379,8 +1379,8 @@ def _doubling(
                 f"{_ROUNDING_PER_STEP * last:.3g}; the next, {2 * steps}, would take {after} "
                 "solver steps, and their rounding, about one machine epsilon (2^-52) per "
                 f"step, is {rounding:.3g}, above tol; the two-run estimate does not see it, "
-                f"so no count past {steps} would be backed, and none is run.  Raise tol; a "
-                "run at a given n_steps is not affected."
+                f"so no count the doubling tries after {steps} would be backed, and none is "
+                "run.  Raise tol; a run at a given n_steps is not affected."
             )
 
 
