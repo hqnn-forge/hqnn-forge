@@ -624,13 +624,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
 - `--omega-t` on `examples/benchmark_rydberg_features.py`: the pulse area `ΩT` of arms A and
   B (`Settings.omega_t`, now refused unless finite and > 0), so a run can read past `π/Ω`,
-  e.g. `--omega-t 5π --readout-times 0.25 … 1.25` for five π pulses. Its default is π, so
-  without it a run writes the lines, features and cache keys of before, bit for bit. A late
-  readout time is refused naming `--omega-t` and the smallest value that reads it. Both
+  e.g. `--omega-t 15.707963267948966 --readout-times 0.25 0.5 0.75 1 1.25` for five π pulses
+  (`5π`). Its default is π, so without it a run writes the lines, features and cache keys of
+  before, bit for bit. A late readout time is refused naming `--omega-t` and the smallest
+  value that reads it, and under `--device aquila` also saying when that value's pulse
+  breaks the 4 µs bound, so that no `--omega-t` reads the time on the device. Both
   summarisers refuse a row whose lines differ in the pulse (`omega_t` or the encoding's `t`).
   `--n-steps` stays the count over the whole pulse; the docstring gives the error at `2π`
   and `5π`, the count that keeps the step of `π`, and which statements of
-  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817)
+  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817, #826)
 - `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
   atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
   section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
