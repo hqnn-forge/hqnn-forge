@@ -595,7 +595,10 @@ per sample of its own.
   refusal names ``--omega-t`` and the smallest value that reads the last
   time, :func:`omega_t_to_read`: not ``Ω (t − t_ramp)`` itself, which
   rounds below the bound for some times (``(Ω t)/Ω < t`` for 10 of the 200
-  times 0.05, 0.10, …, 10 µs at the reference Ω).
+  times 0.05, 0.10, …, 10 µs at the reference Ω).  Under ``--device aquila``
+  it also says when the pulse of that value breaks the device's 4 µs bound,
+  ``duration_max``: then no ``--omega-t`` reads the time on the device
+  (#819).
 * *A longer pulse: ``--omega-t``* (``Settings.omega_t``, #810).  The pulse
   area ``ΩT`` in rad, finite and ``> 0``, the same at every grid point:
   ``T = ΩT/Ω``, the whole pulse ``T + t_ramp``.  Its default is π, the
@@ -667,10 +670,18 @@ per sample of its own.
     realism*: Aquila's 4 µs bound the whole pulse, so under ``--device
     aquila`` at the reference Ω ``ΩT <= Ω (4 − t_ramp) = 49.63`` rad,
     about ``15.8π``, refused before any dataset is loaded above it; the
-    ratio ``T/τ_r`` of its *No decay* row grows as ``ΩT/π``.  *Quantum
-    reservoir learning*: "the pulse is ``ΩT = π``, the area of one of the
-    paper's MNIST steps" describes the default; ``--omega-t 5π`` with five
-    readout times is #804's grid of five such steps.
+    ratio ``T/τ_r`` of its *No decay* row grows as ``ΩT/π``.  The ``T =
+    0.25`` µs of its *Pulse bounds* row is the π pulse's at the reference Ω
+    (``T = ΩT/Ω``, 1.25 µs at ``5π``), and so is the ``T`` of which the
+    0.0503 µs edge of its *Constant pulse* row is "about a fifth".  "The
+    slowest π pulse within 4 µs, ``Ω = π/4`` rad/µs" of its *Dephasing
+    rate* row is a π pulse as well: the slowest pulse of area ``ΩT``
+    within 4 µs is ``Ω = ΩT/4`` rad/µs, so the ``γ/Ω`` of 0.22 to 0.68 read
+    there and the lowest ``V/Ω`` a row of 6 atoms reaches, 0.6, both
+    ``∝ 1/Ω``, fall as ``π/ΩT``.  *Quantum reservoir learning*: "the pulse
+    is ``ΩT = π``, the area of one of the paper's MNIST steps" describes the
+    default; ``--omega-t 15.707963267948966`` (``5π``) with five readout
+    times is #804's grid of five such steps.
 
   The statements that do not involve ``T`` (the Hamiltonian, the
   dephasing's rate, the strong-dephasing limit, the readout and the
@@ -1703,6 +1714,21 @@ class Settings:
         plateau; stored as a tuple of floats.  Checked here, after the
         encoding, so that a refused run names the field and the index before
         any dataset is loaded.
+
+        A time after the pulse is refused naming ``--omega-t`` and
+        :func:`omega_t_to_read` of the last time, ``ΩT_min``.  Under a
+        ``device`` of :data:`DEVICES` the refusal also says when the pulse of
+        ``ΩT_min`` breaks the device's ``duration_max`` (#819), which
+        :meth:`_check_device` would refuse next: its whole duration is
+        ``ΩT_min/Ω + t_ramp`` µs, the same ``float64`` operations as ``T +
+        t_ramp`` of the encoding (``t = ΩT/Ω``) that
+        :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`
+        compares, and the message is that method's.  ``ΩT/Ω + t_ramp`` rounds
+        monotonically in ``ΩT``, and ``ΩT_min`` is the smallest area that
+        reads the time, so every area that reads it lasts at least as long:
+        when ``ΩT_min``'s pulse exceeds the bound, no ``--omega-t`` reads the
+        time on that device.  ``ΩT`` changes no other bound of the pulse, nor
+        the register.
         """
         times = self.readout_times
         if times is None:
@@ -1740,13 +1766,25 @@ class Settings:
             if t > duration:
                 last = len(times) - 1
                 needed = omega_t_to_read(float(times[last]), self.omega, t_ramp)
+                device = self.device
+                limits = DEVICES.get(device) if isinstance(device, str) else None
+                bound = ""
+                # The whole pulse of ``needed``, as the encoding's ``T + t_ramp`` is computed.
+                longer = needed / self.omega + t_ramp
+                if limits is not None and longer > limits.duration_max:
+                    bound = (
+                        f"  device={device!r} refuses that pulse (duration_max: T + t_ramp = "
+                        f"{longer:.6g} µs exceeds {limits.duration_max:.6g} µs), and every "
+                        f"larger omega_t lasts at least as long: no --omega-t reads until "
+                        f"readout_times[{last}] under device={device!r}."
+                    )
                 raise ValueError(
                     f"readout_times[{k}] must be at most the duration of the pulse, "
                     f"{duration!r} µs (T = omega_t / omega = {self.evolution_time!r}, plus "
                     f"t_ramp with a ramp); got {t!r}.  The readout times never change the "
                     f"pulse: a later time needs a longer one, --omega-t (Settings.omega_t) of "
                     f"at least {needed!r} to read until readout_times[{last}] = "
-                    f"{times[last]!r} µs."
+                    f"{times[last]!r} µs.{bound}"
                 )
             if t < 2 * t_ramp:
                 raise ValueError(

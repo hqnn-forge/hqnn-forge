@@ -8823,7 +8823,8 @@ class TestPulseArea:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """
-        ``--omega-t 5π --readout-times 0.25 … 1.25`` at ``γ = 0``: ``T = 5π/Ω = 1.25`` µs, and
+        ``--omega-t 15.707963267948966 --readout-times 0.25 0.5 0.75 1 1.25`` (``5π``) at
+        ``γ = 0``: ``T = 5π/Ω = 1.25`` µs, and
         arm B's block ``k`` is the one-atom Rabi formula ``sin²(Ω t_k s_i/2)/s_i²``,
         ``s_i = √(1 + 3 σ(x_i)²)``, at every ``t_k``; the first, ``Ω t_1 = π``, is the page's
         ``f(s)``.  ``--quick`` keeps the option, as it keeps ``--readout-times``.
@@ -9004,6 +9005,159 @@ class TestPulseArea:
         assert value == bench.omega_t_to_read(2.75, OMEGA)
         assert value != OMEGA * 2.75  # 2.75 is one of the 10 times the product misses
         assert _replace(QUICK, omega_t=value, readout_times=(0.2, 0.3, 2.75)).omega_t == value
+
+    #: ``--device aquila --levels 8 --jitter-samples 2`` on the command line.
+    AQUILA_ARGV = ("--device", "aquila", "--levels", "8", "--jitter-samples", "2")
+
+    def test_under_aquila_a_time_past_four_us_is_refused_naming_the_bound(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """
+        #819: under ``--device aquila`` the area that reads 4.5 µs, ``Ω (4.5 − 0.0503)``,
+        lasts 4.5 µs, past ``duration_max = 4`` µs, so the refusal says so.  Its
+        ``duration_max`` text is the one the device check gives when the suggested
+        ``--omega-t`` is passed, and without ``--device`` the refusal has no such clause.
+        """
+        times = ("0.25", "4.5")
+        with pytest.raises(ValueError) as caught:
+            _captured_settings(monkeypatch, tmp_path, *self.AQUILA_ARGV, "--readout-times", *times)
+        message = str(caught.value)
+        value = _suggested(message)
+        assert value == bench.omega_t_to_read(4.5, OMEGA, 0.0503)
+        assert value == pytest.approx(OMEGA * (4.5 - 0.0503), rel=1e-15)
+        assert message == (
+            f"readout_times[1] must be at most the duration of the pulse, {0.25 + 0.0503!r} "
+            "µs (T = omega_t / omega = 0.25, plus t_ramp with a ramp); got 4.5.  The readout "
+            "times never change the pulse: a later time needs a longer one, --omega-t "
+            f"(Settings.omega_t) of at least {value!r} to read until readout_times[1] = 4.5 "
+            "µs.  device='aquila' refuses that pulse (duration_max: T + t_ramp = 4.5 µs "
+            "exceeds 4 µs), and every larger omega_t lasts at least as long: no --omega-t "
+            "reads until readout_times[1] under device='aquila'."
+        )
+        # Following the advice ends in the device's own refusal, of the same bound.
+        with pytest.raises(ValueError) as followed:
+            _captured_settings(
+                monkeypatch,
+                tmp_path,
+                *self.AQUILA_ARGV,
+                *("--omega-t", repr(value), "--readout-times", *times),
+            )
+        refusal = str(followed.value)
+        assert refusal.startswith("device='aquila' refuses the pulse of every grid point")
+        assert refusal.endswith(": duration_max: T + t_ramp = 4.5 µs exceeds 4 µs.")
+        assert "(duration_max: T + t_ramp = 4.5 µs exceeds 4 µs)" in message
+        with pytest.raises(ValueError) as square:
+            _captured_settings(monkeypatch, tmp_path, "--readout-times", *times)
+        assert str(square.value).endswith("to read until readout_times[1] = 4.5 µs.")
+
+    @pytest.mark.parametrize("last", [4.0, math.nextafter(4.0, math.inf)])
+    def test_under_aquila_the_bound_is_named_exactly_when_the_suggestion_breaks_it(
+        self, last: float
+    ) -> None:
+        """
+        At the bound, 4 µs, the suggested area's pulse lasts exactly 4 µs, which passes, and
+        the refusal names no bound; one double above it, the smallest area that reads the
+        time lasts that double, and the refusal says the device refuses it, as the device
+        check then does.  The 1.25 µs of #804's grid stays far inside.
+        """
+        preset = TestDevicePreset._preset
+        with pytest.raises(ValueError) as caught:
+            preset(readout_times=(0.25, last))
+        message = str(caught.value)
+        value = _suggested(message)
+        assert value / OMEGA + 0.0503 == last
+        if last == 4.0:
+            assert message.endswith("to read until readout_times[1] = 4.0 µs.")
+            assert preset(omega_t=value, readout_times=(0.25, last)).omega_t == value
+        else:
+            assert message.endswith(
+                "(duration_max: T + t_ramp = 4 µs exceeds 4 µs), and every larger omega_t "
+                "lasts at least as long: no --omega-t reads until readout_times[1] under "
+                "device='aquila'."
+            )
+            with pytest.raises(ValueError, match=re.escape("duration_max: T + t_ramp = 4 µs")):
+                preset(omega_t=value, readout_times=(0.25, last))
+        with pytest.raises(ValueError) as grid:
+            preset(readout_times=FIVE_PULSES)
+        assert str(grid.value).endswith("to read until readout_times[4] = 1.25 µs.")
+
+
+class TestDocumentedOptionValues:
+    """
+    #819: an option example in the changelog, the docs or a docstring is a command line the
+    runner's parser accepts; ``float`` refuses a pulse area written as ``5π``.
+    """
+
+    #: Where the runner's options are written out: the changelog, the docs and the scripts.
+    FILES = ("CHANGELOG.md", "README.md", "docs/**/*.md", "examples/*.py", "tests/*.py")
+    #: A span in single (Markdown) or double (reST) backticks that starts with an option.
+    SPAN = re.compile(r"(`+)(--[a-z][^`]*?)\1")
+
+    @classmethod
+    def _spans(cls) -> list[tuple[str, str]]:
+        """Every ``(file, span)`` of :attr:`FILES`, the span's text without its backticks."""
+        return [
+            (str(path.relative_to(ROOT)), found.group(2))
+            for pattern in cls.FILES
+            for path in sorted(ROOT.glob(pattern))
+            for found in cls.SPAN.finditer(path.read_text(encoding="utf-8"))
+        ]
+
+    def test_every_written_value_of_a_typed_option_parses(self) -> None:
+        """
+        For each option of the parser with a ``type``, the values written after it in a span
+        are read by that ``type`` whenever one of them starts with a digit or holds a ``π``,
+        so that a concrete example, unlike a placeholder (``--levels L``, ``--readout-times
+        t_1 … t_n``), is entirely concrete: ``5π``, ``π`` alone and the ``…`` of ``0.25 …
+        1.25`` are refused.
+        """
+        typed = {
+            option: action.type
+            for action in bench._parser()._actions
+            if callable(action.type)
+            for option in action.option_strings
+        }
+        starts_a_number = re.compile(r"[-+]?\.?\d")
+        refused = []
+        checked = 0
+        for name, span in self._spans():
+            tokens = span.split()
+            starts = [k for k, token in enumerate(tokens) if token.startswith("--")]
+            for k, end in zip(starts, [*starts[1:], len(tokens)], strict=True):
+                option, _, inline = tokens[k].partition("=")
+                values = ([inline] if inline else []) + tokens[k + 1 : end]
+                concrete = any(starts_a_number.match(v) or "π" in v for v in values)
+                if option not in typed or not concrete:
+                    continue
+                for value in values:
+                    checked += 1
+                    try:
+                        typed[option](value)
+                    except (ValueError, TypeError, argparse.ArgumentTypeError):
+                        refused.append(f"{name}: {span!r} ({value!r})")
+        assert refused == []
+        assert checked >= 18  # the three five-π examples alone hold 3 × 6 values
+
+    def test_the_five_pi_examples_parse_to_five_pi(self) -> None:
+        """
+        Each span that gives ``--omega-t`` a value parses, through the runner's parser, to
+        ``5π`` and #804's five times ``kπ/Ω``, in the three places #819 names and the
+        module docstring's own example.
+        """
+        parser = bench._parser()
+        found: dict[str, list[tuple[float, tuple[float, ...] | None]]] = {}
+        for name, span in self._spans():
+            if re.match(r"--omega-t[\s=]+\d", span):
+                args = parser.parse_args(span.split())
+                times = None if args.readout_times is None else tuple(args.readout_times)
+                found.setdefault(name, []).append((args.omega_t, times))
+        five = (5 * math.pi, tuple(k * math.pi / OMEGA for k in range(1, 6)))
+        assert five[1] == FIVE_PULSES
+        assert found == {
+            "CHANGELOG.md": [five],
+            "examples/benchmark_rydberg_features.py": [five, (5 * math.pi, None)],
+            "tests/test_benchmark_rydberg_features.py": [five],
+        }
 
 
 class TestSummaryPulse:
