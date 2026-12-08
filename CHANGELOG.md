@@ -624,13 +624,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
 - `--omega-t` on `examples/benchmark_rydberg_features.py`: the pulse area `ΩT` of arms A and
   B (`Settings.omega_t`, now refused unless finite and > 0), so a run can read past `π/Ω`,
-  e.g. `--omega-t 5π --readout-times 0.25 … 1.25` for five π pulses. Its default is π, so
-  without it a run writes the lines, features and cache keys of before, bit for bit. A late
-  readout time is refused naming `--omega-t` and the smallest value that reads it. Both
+  e.g. `--omega-t 15.707963267948966 --readout-times 0.25 0.5 0.75 1 1.25` for five π pulses
+  (`5π`). Its default is π, so without it a run writes the lines, features and cache keys of
+  before, bit for bit. A late readout time is refused naming `--omega-t` and the smallest
+  value that reads it, and under `--device aquila` also saying when that value's pulse
+  breaks the 4 µs bound, so that no `--omega-t` reads the time on the device. Both
   summarisers refuse a row whose lines differ in the pulse (`omega_t` or the encoding's `t`).
   `--n-steps` stays the count over the whole pulse; the docstring gives the error at `2π`
   and `5π`, the count that keeps the step of `π`, and which statements of
-  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817)
+  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817, #826)
 - `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
   atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
   section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
@@ -638,6 +640,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   head), the differences (position and global-pulse encodings, 108 atoms on hardware against
   `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
   paper's claims reported as its own (#806, #811)
+- `--correlations` on `examples/benchmark_rydberg_features.py`: arms A and B also read the pair
+  correlations `⟨n_i n_j⟩`, `i < j` (`RydbergFeatureMap(correlations=True)`), from the same
+  bitstrings, so their features are `K · (N + N(N−1)/2)` wide with `K` readout times, the
+  readout of Kornjača, Hu et al. up to an affine map. The option is recorded in `settings`
+  and in each A and B line's `feature_map`, so in its cache key and shot stream, and both
+  summarisers refuse a row that mixes lines with and without it. Arms C and D keep their
+  features and parameter counts, and under `--device aquila` nothing new is checked. Without
+  the option a run writes the lines, features and cache keys of before, bit for bit (#820, #827)
+- A results page, `docs/results/rydberg-readout-times-benchmark.md`: arms A and B read at five
+  times along a 5π pulse (#804's grid), with and without the pair correlations, on the chain,
+  the positive control and Iranian Churn, 13 folds of #502, its comparisons and Holm families
+  pre-registered before the run; raw output as `docs/results/rydberg_readout_times_*.jsonl.xz`.
+  Against the published single readout arm A gained at some grid points and lost at none (on
+  Iranian Churn only at `V/Ω = 1`), and on Iranian Churn the interactions still added nothing
+  a head could use (#821, #828)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
