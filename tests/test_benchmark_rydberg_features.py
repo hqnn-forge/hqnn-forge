@@ -9143,7 +9143,8 @@ class TestDocumentedOptionValues:
         Each span that gives ``--omega-t`` a value parses, through the runner's parser, to
         ``5π`` and #804's five times ``kπ/Ω``, in the three places #819 names and the
         module docstring's own example, and so does #820's command that adds
-        ``--correlations`` to it, in the module docstring and in the test of that command.
+        ``--correlations`` to it, in the module docstring and in the test of that command,
+        and #821's note of the readout-times run.
         """
         parser = bench._parser()
         found: dict[str, list[tuple[float, tuple[float, ...] | None]]] = {}
@@ -9156,6 +9157,7 @@ class TestDocumentedOptionValues:
         assert five[1] == FIVE_PULSES
         assert found == {
             "CHANGELOG.md": [five],
+            "docs/results/rydberg-readout-times-benchmark.md": [five],
             "examples/benchmark_rydberg_features.py": [five, (5 * math.pi, None), five],
             "tests/test_benchmark_rydberg_features.py": [five, five],
         }
