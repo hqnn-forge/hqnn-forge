@@ -855,7 +855,12 @@ class DeviceLimits:
 #: 2024; since then they give ``4E14`` rad/s², 400 rad/µs², as printed by the
 #: Braket examples' ``01_Introduction_to_Aquila.ipynb`` (#824).  The same
 #: properties put the points of a waveform at least ``timeDeltaMin = 5E-8`` s,
-#: 0.05 µs, apart, a bound that ``DeviceLimits`` does not hold.
+#: 0.05 µs, apart, a bound that ``DeviceLimits`` does not hold (#836).  The
+#: field keeps 250 until it does (#838): an edge within ``250`` lasts
+#: ``Ω/250 ≥ 0.05`` µs for every ``Ω ≥ 12.5`` rad/µs, the reference Ω among
+#: them, so there the slew check also refuses every edge shorter than
+#: ``timeDeltaMin``; within ``400`` an edge may last ``Ω/400 ≤ 15.8/400 =
+#: 0.0395`` µs at every Ω up to ``omega_max``, which the device refuses.
 #: The register's sites are at least 4 µm apart, in a site pattern at most 75 µm
 #: wide (``x``) and 76 µm high (``y``), with rows (atoms of equal ``y``) at least
 #: 4 µm apart, the datasheet of Wurtz et al. (2023, §1.5).  Positions are
