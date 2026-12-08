@@ -1565,6 +1565,87 @@ def test_the_runner_and_the_summariser_read_one_pulse_alike() -> None:
 
 
 # ---------------------------------------------------------------------------
+# One row, one set of observables (#820)
+# ---------------------------------------------------------------------------
+
+#: The tail of every refusal of :func:`summary._check_one_correlations`.
+CORRELATIONS_ADVICE = (
+    "Its spread, intervals and paired tests would pool lines whose features hold different "
+    "observables; summarise each run's lines on their own."
+)
+ATOMS_TEXT = "correlations false, ⟨n_i⟩ only"
+PAIRS_TEXT = "correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j"
+
+
+def test_lines_with_and_without_the_pairs_are_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    A run without ``--correlations`` and one with it, of the same data, label, folds,
+    measurement, device model, readout times and pulse: each of the 3 rows of A and B would
+    pool both.  Refused at the first row of the scores table, naming each value with its
+    number of lines, for one input and for either file of ``--against``.
+    """
+    atoms = _modelled(_records(), correlations=False)
+    pairs = _modelled(_records(), correlations=True)
+    assert _refusal(atoms + pairs, capsys) == (
+        "dataset 'toy' has lines of 2 feature sets (correlations) in row A/linear chain "
+        f"V/Ω=1 γ/Ω=0: {ATOMS_TEXT} ({N_FOLDS} lines); {PAIRS_TEXT} ({N_FOLDS} lines) (rows "
+        "with more than one: 3 of 5).  " + CORRELATIONS_ADVICE
+    )
+    for check in (
+        summary.feature_measurement,
+        summary.feature_realism,
+        summary.feature_readout,
+        summary.feature_pulse,
+    ):
+        assert {check(r) for r in atoms} == {check(r) for r in pairs}
+    ideal, device = _ideal_and_device()
+    mixed = [
+        {
+            **r,
+            "feature_map": {
+                **r["feature_map"],
+                "config": {**r["feature_map"]["config"], "correlations": True},
+            },
+        }
+        if r["feature_map"] is not None and r["fold"] == 0
+        else r
+        for r in device
+    ]
+    assert "2 feature sets (correlations)" in _paired_refusal(mixed, ideal, capsys)
+
+
+def test_one_run_with_the_pairs_summarises_as_its_lines_without_a_config() -> None:
+    """
+    Per row: in one run with the option A and B read the pairs and C reads no map, and the
+    output is that of the same lines without any config.  A line without the key, whose
+    config predates it, reads no pairs and joins a line of today without the option.
+    """
+    before = summary.summarise(_records(), permutations=99, long=True)
+    pairs = _modelled(_records(), correlations=True)
+    assert summary.summarise(pairs, permutations=99, long=True) == before
+    atoms = _modelled(_records(), correlations=False)
+    assert summary.summarise(_modelled(_records()) + atoms, permutations=99, long=True) == (
+        summary.summarise(_records() + _records(), permutations=99, long=True)
+    )
+    assert {summary.feature_correlations(r) for r in pairs} == {True, False}
+    assert {summary.feature_correlations(r) for r in _modelled(_records()) + atoms} == {False}
+
+
+def test_the_runner_and_the_summariser_read_one_set_of_observables_alike() -> None:
+    for correlations in (False, True):
+        settings = dataclasses.replace(bench.QUICK, correlations=correlations)
+        found = {}
+        for rep in bench.representations(settings):
+            line = {"feature_map": rep.config}
+            assert summary.feature_correlations(line) == bench.feature_correlations(line)
+            found[rep.arm] = summary.feature_correlations(line)
+        paired = {"A": correlations, "B": correlations}
+        assert found == {**paired, "C": False, "D": False, "D-hybrid": False}
+
+
+# ---------------------------------------------------------------------------
 # Two runs on the same folds (#784)
 # ---------------------------------------------------------------------------
 

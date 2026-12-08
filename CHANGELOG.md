@@ -640,6 +640,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   head), the differences (position and global-pulse encodings, 108 atoms on hardware against
   `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
   paper's claims reported as its own (#806, #811)
+- `--correlations` on `examples/benchmark_rydberg_features.py`: arms A and B also read the pair
+  correlations `⟨n_i n_j⟩`, `i < j` (`RydbergFeatureMap(correlations=True)`), from the same
+  bitstrings, so their features are `K · (N + N(N−1)/2)` wide with `K` readout times, the
+  readout of Kornjača, Hu et al. up to an affine map. The option is recorded in `settings`
+  and in each A and B line's `feature_map`, so in its cache key and shot stream, and both
+  summarisers refuse a row that mixes lines with and without it. Arms C and D keep their
+  features and parameter counts, and under `--device aquila` nothing new is checked. Without
+  the option a run writes the lines, features and cache keys of before, bit for bit (#820, #827)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
