@@ -624,13 +624,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
 - `--omega-t` on `examples/benchmark_rydberg_features.py`: the pulse area `ΩT` of arms A and
   B (`Settings.omega_t`, now refused unless finite and > 0), so a run can read past `π/Ω`,
-  e.g. `--omega-t 5π --readout-times 0.25 … 1.25` for five π pulses. Its default is π, so
-  without it a run writes the lines, features and cache keys of before, bit for bit. A late
-  readout time is refused naming `--omega-t` and the smallest value that reads it. Both
+  e.g. `--omega-t 15.707963267948966 --readout-times 0.25 0.5 0.75 1 1.25` for five π pulses
+  (`5π`). Its default is π, so without it a run writes the lines, features and cache keys of
+  before, bit for bit. A late readout time is refused naming `--omega-t` and the smallest
+  value that reads it, and under `--device aquila` also saying when that value's pulse
+  breaks the 4 µs bound, so that no `--omega-t` reads the time on the device. Both
   summarisers refuse a row whose lines differ in the pulse (`omega_t` or the encoding's `t`).
   `--n-steps` stays the count over the whole pulse; the docstring gives the error at `2π`
   and `5π`, the count that keeps the step of `π`, and which statements of
-  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817)
+  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817, #826)
 - `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
   atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
   section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
@@ -638,6 +640,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   head), the differences (position and global-pulse encodings, 108 atoms on hardware against
   `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
   paper's claims reported as its own (#806, #811)
+- `--correlations` on `examples/benchmark_rydberg_features.py`: arms A and B also read the pair
+  correlations `⟨n_i n_j⟩`, `i < j` (`RydbergFeatureMap(correlations=True)`), from the same
+  bitstrings, so their features are `K · (N + N(N−1)/2)` wide with `K` readout times, the
+  readout of Kornjača, Hu et al. up to an affine map. The option is recorded in `settings`
+  and in each A and B line's `feature_map`, so in its cache key and shot stream, and both
+  summarisers refuse a row that mixes lines with and without it. Arms C and D keep their
+  features and parameter counts, and under `--device aquila` nothing new is checked. Without
+  the option a run writes the lines, features and cache keys of before, bit for bit (#820, #827)
+- A results page, `docs/results/rydberg-readout-times-benchmark.md`: arms A and B read at five
+  times along a 5π pulse (#804's grid), with and without the pair correlations, on the chain,
+  the positive control and Iranian Churn, 13 folds of #502, its comparisons and Holm families
+  pre-registered before the run; raw output as `docs/results/rydberg_readout_times_*.jsonl.xz`.
+  Against the published single readout arm A gained at some grid points and lost at none (on
+  Iranian Churn only at `V/Ω = 1`), and on Iranian Churn the interactions still added nothing
+  a head could use (#821, #828)
 
 ### Changed
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
@@ -1085,6 +1102,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `n₀ >= 2^p` steps without end and without an error: a ramp edge of `6e-17` µs (`p = 51`), or
   readout times one float apart (`p = 52`). Every other map, one without a short segment among
   them, gets the same count as before (#808, #816)
+- `step_count` and `AnalogRydbergLayer.step_count` raise a `RuntimeError` before their first run
+  when the smallest count they can return, `2n₀`, takes so many solver steps (`2n₀`, or `2Kn₀`
+  over the layer's `K` segments) that their rounding, about one machine epsilon (`2^-52`) per
+  step, is above `tol`. `RydbergFeatureMap.step_count` now applies the same rule to its own start,
+  `ε S(2n₀)`, rather than only to the start its shortest segment forces. A large spread
+  (atoms deep in the blockade) can set such a start without any short segment: two atoms 0.5 µm
+  apart, `T = 1` µs, `Ω = γ = 4π`, `x = 0.3` give `n₀ = 693816475` and a rounding of `3.08e-7`.
+  Below that `tol`, all three had run from `n₀`, and any count they returned was one the
+  two-run estimate could not back. The message names `n₀` and the rounding. Where the map's
+  durations alone are past the line (#808), its message keeps the advice to lengthen the
+  shortest segment or raise `tol`; where only the start is, it advises raising `tol`. Without a
+  ramp, jitter or readout times, the map still refuses exactly where `step_count` on its
+  Hamiltonians does (#815, #831)
+- `step_count`, `AnalogRydbergLayer.step_count` and `RydbergFeatureMap.step_count` stop their
+  doubling at the same line: after a count `n` whose estimate is above `tol`, they raise a
+  `RuntimeError` before the run at `2n` when its solver steps `S(2n)` (on the map's chain read
+  last) put the rounding, `2^-52 S(2n)`, above `tol`. They no longer try such a count. A start
+  below the line could double past it: with features whose error is `a/n²` (a stubbed solver,
+  `a = 1.5 · 4e-9 · 2^46`), a map with a ramp edge of `0.9 T/2^20` µs at `tol = 1e-9` returned
+  `2^25`, whose rounding is `7.45e-9`. The message names the last count tried, the next one,
+  their solver steps, counted where the start's message counts them, and their roundings.
+  Every count returned now has its rounding at most `tol` (#818, #833)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

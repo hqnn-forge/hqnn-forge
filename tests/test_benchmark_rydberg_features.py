@@ -43,6 +43,7 @@ import sys
 import warnings
 import zipfile
 import zlib
+from collections.abc import Sequence
 from concurrent.futures import Future
 from pathlib import Path
 from threading import Thread
@@ -52,6 +53,7 @@ from typing import Any, ClassVar
 import numpy as np
 import pennylane as qml
 import pytest
+import scipy.linalg
 import torch
 import torch.nn as nn
 
@@ -8821,7 +8823,8 @@ class TestPulseArea:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """
-        ``--omega-t 5π --readout-times 0.25 … 1.25`` at ``γ = 0``: ``T = 5π/Ω = 1.25`` µs, and
+        ``--omega-t 15.707963267948966 --readout-times 0.25 0.5 0.75 1 1.25`` (``5π``) at
+        ``γ = 0``: ``T = 5π/Ω = 1.25`` µs, and
         arm B's block ``k`` is the one-atom Rabi formula ``sin²(Ω t_k s_i/2)/s_i²``,
         ``s_i = √(1 + 3 σ(x_i)²)``, at every ``t_k``; the first, ``Ω t_1 = π``, is the page's
         ``f(s)``.  ``--quick`` keeps the option, as it keeps ``--readout-times``.
@@ -9003,6 +9006,162 @@ class TestPulseArea:
         assert value != OMEGA * 2.75  # 2.75 is one of the 10 times the product misses
         assert _replace(QUICK, omega_t=value, readout_times=(0.2, 0.3, 2.75)).omega_t == value
 
+    #: ``--device aquila --levels 8 --jitter-samples 2`` on the command line.
+    AQUILA_ARGV = ("--device", "aquila", "--levels", "8", "--jitter-samples", "2")
+
+    def test_under_aquila_a_time_past_four_us_is_refused_naming_the_bound(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """
+        #819: under ``--device aquila`` the area that reads 4.5 µs, ``Ω (4.5 − 0.0503)``,
+        lasts 4.5 µs, past ``duration_max = 4`` µs, so the refusal says so.  Its
+        ``duration_max`` text is the one the device check gives when the suggested
+        ``--omega-t`` is passed, and without ``--device`` the refusal has no such clause.
+        """
+        times = ("0.25", "4.5")
+        with pytest.raises(ValueError) as caught:
+            _captured_settings(monkeypatch, tmp_path, *self.AQUILA_ARGV, "--readout-times", *times)
+        message = str(caught.value)
+        value = _suggested(message)
+        assert value == bench.omega_t_to_read(4.5, OMEGA, 0.0503)
+        assert value == pytest.approx(OMEGA * (4.5 - 0.0503), rel=1e-15)
+        assert message == (
+            f"readout_times[1] must be at most the duration of the pulse, {0.25 + 0.0503!r} "
+            "µs (T = omega_t / omega = 0.25, plus t_ramp with a ramp); got 4.5.  The readout "
+            "times never change the pulse: a later time needs a longer one, --omega-t "
+            f"(Settings.omega_t) of at least {value!r} to read until readout_times[1] = 4.5 "
+            "µs.  device='aquila' refuses that pulse (duration_max: T + t_ramp = 4.5 µs "
+            "exceeds 4 µs), and every larger omega_t lasts at least as long: no --omega-t "
+            "reads until readout_times[1] under device='aquila'."
+        )
+        # Following the advice ends in the device's own refusal, of the same bound.
+        with pytest.raises(ValueError) as followed:
+            _captured_settings(
+                monkeypatch,
+                tmp_path,
+                *self.AQUILA_ARGV,
+                *("--omega-t", repr(value), "--readout-times", *times),
+            )
+        refusal = str(followed.value)
+        assert refusal.startswith("device='aquila' refuses the pulse of every grid point")
+        assert refusal.endswith(": duration_max: T + t_ramp = 4.5 µs exceeds 4 µs.")
+        assert "(duration_max: T + t_ramp = 4.5 µs exceeds 4 µs)" in message
+        with pytest.raises(ValueError) as square:
+            _captured_settings(monkeypatch, tmp_path, "--readout-times", *times)
+        assert str(square.value).endswith("to read until readout_times[1] = 4.5 µs.")
+
+    @pytest.mark.parametrize("last", [4.0, math.nextafter(4.0, math.inf)])
+    def test_under_aquila_the_bound_is_named_exactly_when_the_suggestion_breaks_it(
+        self, last: float
+    ) -> None:
+        """
+        At the bound, 4 µs, the suggested area's pulse lasts exactly 4 µs, which passes, and
+        the refusal names no bound; one double above it, the smallest area that reads the
+        time lasts that double, and the refusal says the device refuses it, as the device
+        check then does.  The 1.25 µs of #804's grid stays far inside.
+        """
+        preset = TestDevicePreset._preset
+        with pytest.raises(ValueError) as caught:
+            preset(readout_times=(0.25, last))
+        message = str(caught.value)
+        value = _suggested(message)
+        assert value / OMEGA + 0.0503 == last
+        if last == 4.0:
+            assert message.endswith("to read until readout_times[1] = 4.0 µs.")
+            assert preset(omega_t=value, readout_times=(0.25, last)).omega_t == value
+        else:
+            assert message.endswith(
+                "(duration_max: T + t_ramp = 4 µs exceeds 4 µs), and every larger omega_t "
+                "lasts at least as long: no --omega-t reads until readout_times[1] under "
+                "device='aquila'."
+            )
+            with pytest.raises(ValueError, match=re.escape("duration_max: T + t_ramp = 4 µs")):
+                preset(omega_t=value, readout_times=(0.25, last))
+        with pytest.raises(ValueError) as grid:
+            preset(readout_times=FIVE_PULSES)
+        assert str(grid.value).endswith("to read until readout_times[4] = 1.25 µs.")
+
+
+class TestDocumentedOptionValues:
+    """
+    #819: an option example in the changelog, the docs or a docstring is a command line the
+    runner's parser accepts; ``float`` refuses a pulse area written as ``5π``.
+    """
+
+    #: Where the runner's options are written out: the changelog, the docs and the scripts.
+    FILES = ("CHANGELOG.md", "README.md", "docs/**/*.md", "examples/*.py", "tests/*.py")
+    #: A span in single (Markdown) or double (reST) backticks that starts with an option.
+    SPAN = re.compile(r"(`+)(--[a-z][^`]*?)\1")
+
+    @classmethod
+    def _spans(cls) -> list[tuple[str, str]]:
+        """Every ``(file, span)`` of :attr:`FILES`, the span's text without its backticks."""
+        return [
+            (str(path.relative_to(ROOT)), found.group(2))
+            for pattern in cls.FILES
+            for path in sorted(ROOT.glob(pattern))
+            for found in cls.SPAN.finditer(path.read_text(encoding="utf-8"))
+        ]
+
+    def test_every_written_value_of_a_typed_option_parses(self) -> None:
+        """
+        For each option of the parser with a ``type``, the values written after it in a span
+        are read by that ``type`` whenever one of them starts with a digit or holds a ``π``,
+        so that a concrete example, unlike a placeholder (``--levels L``, ``--readout-times
+        t_1 … t_n``), is entirely concrete: ``5π``, ``π`` alone and the ``…`` of ``0.25 …
+        1.25`` are refused.
+        """
+        typed = {
+            option: action.type
+            for action in bench._parser()._actions
+            if callable(action.type)
+            for option in action.option_strings
+        }
+        starts_a_number = re.compile(r"[-+]?\.?\d")
+        refused = []
+        checked = 0
+        for name, span in self._spans():
+            tokens = span.split()
+            starts = [k for k, token in enumerate(tokens) if token.startswith("--")]
+            for k, end in zip(starts, [*starts[1:], len(tokens)], strict=True):
+                option, _, inline = tokens[k].partition("=")
+                values = ([inline] if inline else []) + tokens[k + 1 : end]
+                concrete = any(starts_a_number.match(v) or "π" in v for v in values)
+                if option not in typed or not concrete:
+                    continue
+                for value in values:
+                    checked += 1
+                    try:
+                        typed[option](value)
+                    except (ValueError, TypeError, argparse.ArgumentTypeError):
+                        refused.append(f"{name}: {span!r} ({value!r})")
+        assert refused == []
+        assert checked >= 18  # the three five-π examples alone hold 3 × 6 values
+
+    def test_the_five_pi_examples_parse_to_five_pi(self) -> None:
+        """
+        Each span that gives ``--omega-t`` a value parses, through the runner's parser, to
+        ``5π`` and #804's five times ``kπ/Ω``, in the three places #819 names and the
+        module docstring's own example, and so does #820's command that adds
+        ``--correlations`` to it, in the module docstring and in the test of that command,
+        and #821's note of the readout-times run.
+        """
+        parser = bench._parser()
+        found: dict[str, list[tuple[float, tuple[float, ...] | None]]] = {}
+        for name, span in self._spans():
+            if re.match(r"--omega-t[\s=]+\d", span):
+                args = parser.parse_args(span.split())
+                times = None if args.readout_times is None else tuple(args.readout_times)
+                found.setdefault(name, []).append((args.omega_t, times))
+        five = (5 * math.pi, tuple(k * math.pi / OMEGA for k in range(1, 6)))
+        assert five[1] == FIVE_PULSES
+        assert found == {
+            "CHANGELOG.md": [five],
+            "docs/results/rydberg-readout-times-benchmark.md": [five],
+            "examples/benchmark_rydberg_features.py": [five, (5 * math.pi, None), five],
+            "tests/test_benchmark_rydberg_features.py": [five, five],
+        }
+
 
 class TestSummaryPulse:
     """#810: a row of :func:`summarise` must not pool lines of pulses of different lengths."""
@@ -9075,3 +9234,467 @@ class TestSummaryPulse:
         }
         pulse = (2 * math.pi, 0.5)
         assert found == {"A": pulse, "B": pulse, "C": None, "D": None, "D-hybrid": None}
+
+
+# ---------------------------------------------------------------------------
+# The pair correlations on the command line (#820)
+# ---------------------------------------------------------------------------
+
+#: The pairs ``(i, j)``, ``i < j``, of 4 atoms in the order of the map's readout, typed in.
+FOUR_PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+
+
+def _pair_column(n: int, i: int, j: int) -> int:
+    """
+    Column of ``⟨n_i n_j⟩`` in a block of ``w = N + N(N−1)/2``, as the module docstring
+    states it: ``N + iN − i(i+1)/2 + (j − i − 1)``, the pairs of the rows before ``i``
+    (``N − 1 − r`` in row ``r``) after the ``N`` atoms.
+    """
+    return n + i * n - i * (i + 1) // 2 + (j - i - 1)
+
+
+def _correlators_by_expm(x: np.ndarray, times: Sequence[float], v: float = 1.0) -> np.ndarray:
+    """
+    ``⟨n_i⟩`` and ``⟨n_i n_j⟩`` (``i < j``, in the order of :data:`FOUR_PAIRS`) of the chain
+    of 4 at ``V/Ω = v``, ``γ = 0``, at each of ``times``, side by side: the state vector
+    ``e^(−iHt)|gggg⟩`` with ``scipy.linalg.expm`` of the page's Hamiltonian
+    ``H = Ω/2 Σ X_i − Σ Δ_i n_i + Σ_{i<j} C6/r_ij⁶ n_i n_j``, ``Δ_i = √3 Ω σ(x_i)``, atom 0
+    the most significant bit of the basis index; not through the library.
+    """
+    n = 4
+    a = (DEFAULT_C6 / OMEGA) ** (1 / 6) * v ** (-1 / 6)
+    index = np.arange(2**n)
+    bits = (index[:, None] >> (n - 1 - np.arange(n))) & 1
+    rows = []
+    for sample in x:
+        delta = math.sqrt(3) * OMEGA / (1.0 + np.exp(-sample))
+        energy = -(bits @ delta)
+        for i, j in FOUR_PAIRS:
+            energy = energy + DEFAULT_C6 / (a * (j - i)) ** 6 * bits[:, i] * bits[:, j]
+        h = np.diag(energy).astype(np.complex128)
+        for i in range(n):
+            h[index ^ (1 << (n - 1 - i)), index] += OMEGA / 2
+        row: list[float] = []
+        for t in times:
+            psi = scipy.linalg.expm(-1j * h * t)[:, 0]
+            p = np.abs(psi) ** 2
+            row += [float(p @ bits[:, i]) for i in range(n)]
+            row += [float(p @ (bits[:, i] * bits[:, j])) for i, j in FOUR_PAIRS]
+        rows.append(row)
+    return np.array(rows)
+
+
+class TestCorrelations:
+    """
+    ``--correlations`` (``Settings.correlations``) passes ``correlations=True`` to every map
+    of arms A and B, whose readouts then hold ``⟨n_i⟩`` and ``⟨n_i n_j⟩``, ``i < j``: blocks
+    of ``w = N + N(N−1)/2``, time-major, ``K · w`` features with ``K`` readout times.
+    """
+
+    def test_the_pair_column_formula_is_the_order_of_the_readout(self) -> None:
+        """
+        The docstring's column ``N + iN − i(i+1)/2 + (j − i − 1)`` of pair ``(i, j)`` gives
+        the pairs ``(0,1), (0,2), …, (N−2,N−1)`` the columns ``N, N+1, …, w − 1`` in turn.
+        """
+        for n in range(2, 11):
+            pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
+            assert [_pair_column(n, i, j) for i, j in pairs] == list(
+                range(n, n + n * (n - 1) // 2)
+            )
+        assert [_pair_column(4, i, j) for i, j in FOUR_PAIRS] == [4, 5, 6, 7, 8, 9]
+
+    def test_arm_b_reads_products_of_the_one_atom_formula(self) -> None:
+        """
+        ``γ = 0``, no interactions: the state is a product, so at ``t_k`` feature ``i`` is
+        ``q_i = sin²(Ω t_k s_i/2)/s_i²``, ``s_i = √(1 + 3 σ(x_i)²)``, and pair ``(i, j)`` is
+        ``q_i q_j``, at column ``k·w + N + iN − i(i+1)/2 + (j − i − 1)`` with ``w = 10``.
+        The width is ``K·(N + N(N−1)/2) = 2·(4 + 6) = 20``.
+        """
+        times = (0.125, 0.25)
+        settings = _replace(QUICK, gamma_over_omega=(0.0,), readout_times=times, correlations=True)
+        features = _rep(settings, "B").compute(REALISM_X)
+        assert features.shape == (4, 2 * (4 + 4 * 3 // 2))
+        s = np.sqrt(1.0 + 3.0 / (1.0 + np.exp(-REALISM_X)) ** 2)
+        for k, t in enumerate(times):
+            q = np.sin(OMEGA * t * s / 2) ** 2 / s**2
+            np.testing.assert_allclose(features[:, 10 * k : 10 * k + 4], q, rtol=0, atol=1e-14)
+            for i, j in FOUR_PAIRS:
+                column = 10 * k + _pair_column(4, i, j)
+                np.testing.assert_allclose(
+                    features[:, column], q[:, i] * q[:, j], rtol=0, atol=1e-14
+                )
+        # The last block's atoms, at T = π/Ω, are the page's f(s).
+        np.testing.assert_allclose(features[:, 10:14], _single_atom_feature(REALISM_X), atol=1e-14)
+
+    @pytest.mark.parametrize("times", [None, (0.125, 0.25)])
+    def test_arm_a_reads_the_correlators_of_the_state_vector(
+        self, times: tuple[float, ...] | None
+    ) -> None:
+        """
+        ``γ = 0`` with interactions at ``V/Ω = 1``: every column against
+        :func:`_correlators_by_expm`, block by block, once at ``T = 0.25`` µs or at the two
+        times.  The pairs are not products here (the interactions entangle the atoms).
+        """
+        settings = _replace(QUICK, gamma_over_omega=(0.0,), readout_times=times, correlations=True)
+        features = _rep(settings, "A").compute(REALISM_X)
+        expected = _correlators_by_expm(REALISM_X, (0.25,) if times is None else times)
+        assert features.shape == expected.shape == (4, (1 if times is None else 2) * 10)
+        np.testing.assert_allclose(features, expected, rtol=0, atol=1e-12)
+        last = features[:, -10:]
+        products = np.stack([last[:, i] * last[:, j] for i, j in FOUR_PAIRS], axis=1)
+        assert np.abs(last[:, 4:] - products).max() > 0.01
+
+    @pytest.mark.parametrize("realistic", [False, True])
+    @pytest.mark.parametrize("arm", ["A", "B"])
+    def test_the_atoms_are_the_features_without_the_option(
+        self, arm: str, realistic: bool
+    ) -> None:
+        """
+        With exact features the first ``N`` columns of each block are the features of the
+        run without the option, bit for bit, dephasing and readout times included, and with
+        the detection error, jitter and a ramped drive: the pairs are appended.
+        """
+        times = (0.125, 0.25) if not realistic else (0.15, PRESET_DURATION)
+        base = (
+            _realistic(readout_times=times) if realistic else _replace(QUICK, readout_times=times)
+        )
+        paired = _replace(base, correlations=True)
+        features = _rep(paired, arm).compute(REALISM_X)
+        without = _rep(base, arm).compute(REALISM_X)
+        for k in range(2):
+            np.testing.assert_array_equal(
+                features[:, 10 * k : 10 * k + 4], without[:, 4 * k : 4 * (k + 1)]
+            )
+
+    def test_the_option_is_in_the_cache_key_and_the_shot_stream(self) -> None:
+        """
+        The map's ``get_config()`` records ``correlations`` always, ``false`` without the
+        option: with it, its line's ``feature_map``, its cache key and its stream seed
+        change, and nothing else in the config does.  Arm D's config does not change.
+        """
+        plain = _replace(QUICK, shots=16)
+        paired = _replace(plain, correlations=True)
+        for arm in ("A", "B"):
+            config, without = _rep(paired, arm).config, _rep(plain, arm).config
+            assert (config["config"]["correlations"], without["config"]["correlations"]) == (
+                True,
+                False,
+            )
+            assert {**config["config"], "correlations": None} == {
+                **without["config"],
+                "correlations": None,
+            }
+            key = bench.cache_key("0" * 64, config, TestGeometry.KEY_ENV, "c" * 64)
+            assert key != bench.cache_key("0" * 64, without, TestGeometry.KEY_ENV, "c" * 64)
+            assert bench.shot_stream_seed(config, PIN_X) != bench.shot_stream_seed(without, PIN_X)
+        assert _rep(paired, "D").config == _rep(plain, "D").config
+        assert _rep(paired, "C").config is None
+
+    @pytest.mark.slow
+    def test_the_lines_of_a_run_record_the_option_and_the_wider_features(self) -> None:
+        """
+        ``K = 2`` times and the pairs, ``N = 4``, quick's ``hidden = 4``: A and B have
+        ``feature_dim = K·(N + N(N−1)/2) = 20``, the linear head ``20 + 1 = 21`` parameters
+        and the MLP ``hidden · (20 + 2) + 1 = 89``; C keeps ``N + 1 = 5`` and
+        ``4 · 6 + 1 = 25``.  The separation measures of the test rows are those of a map
+        built here with both options.  ``settings`` records the option on every line.
+        """
+        times = (0.125, 0.25)
+        settings = _replace(QUICK, arms=FAST, n_trials=0, readout_times=times, correlations=True)
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        fold = _fold_by_hand(X, y, settings, 0)
+        test = fold.inputs[fold.test_idx]
+        assert {(r["arm"], r["head"]): r["n_parameters"] for r in records} == {
+            ("A", "linear"): 21,
+            ("A", "mlp"): 89,
+            ("B", "linear"): 21,
+            ("B", "mlp"): 89,
+            ("C", "linear"): 5,
+            ("C", "mlp"): 25,
+        }
+        for record in records:
+            assert record["settings"]["correlations"] is True
+            if record["arm"] == "C":
+                assert record["feature_dim"] == 4
+                assert record["feature_map"] is None
+                continue
+            assert record["feature_dim"] == 20
+            assert record["feature_map"]["config"]["correlations"] is True
+            interactions = record["arm"] == "A"
+            fmap = _map_by_hand(
+                4, 1.0, 0.1, 40, interactions=interactions, readout_times=times, correlations=True
+            )
+            expected = separation_measures(fmap.transform(test).numpy(), y[fold.test_idx])
+            assert record["separation"]["test"] == pytest.approx(
+                expected.to_dict(), rel=1e-7, abs=1e-12
+            )
+
+    def test_a_run_without_the_option_records_it_as_before(self, quick: Any) -> None:
+        """
+        A default line's ``settings`` has no ``correlations`` (``as_dict`` leaves it out at
+        ``False``), and its map config has ``false``, as before #820;
+        :class:`TestDefaultRunIsUnchanged` and :class:`TestSeededRunsAreUnchanged` pin its
+        cache keys, features and scores.
+        """
+        for record in quick.lines:
+            assert "correlations" not in record["settings"]
+            if record["arm"] in ("A", "B"):
+                assert record["feature_map"]["config"]["correlations"] is False
+        assert "correlations" not in QUICK.as_dict()
+        assert QUICK.correlations is False
+
+    def test_the_record_of_the_option(self) -> None:
+        settings = _replace(QUICK, correlations=True)
+        recorded = json.loads(json.dumps(settings.as_dict()))
+        assert recorded["correlations"] is True
+        assert {k: v for k, v in recorded.items() if k != "correlations"} == json.loads(
+            json.dumps(QUICK.as_dict())
+        )
+
+    @pytest.mark.parametrize("value", [1, 0, "true", None, np.bool_(True)])
+    def test_a_value_that_is_not_a_bool_is_refused(self, value: Any) -> None:
+        """A ``TypeError`` naming the field, as the map raises it."""
+        message = re.escape(f"correlations must be a bool; got {value!r}.")
+        with pytest.raises(TypeError, match=message):
+            _replace(QUICK, correlations=value)
+
+    def test_the_command_line_passes_the_option(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """``--quick`` keeps it, as it keeps ``--readout-times`` and ``--omega-t``."""
+        assert _captured_settings(monkeypatch, tmp_path, "--correlations") == bench.Settings(
+            correlations=True
+        )
+        assert _captured_settings(monkeypatch, tmp_path, "--quick", "--correlations") == _replace(
+            QUICK, correlations=True
+        )
+        both = _captured_settings(
+            monkeypatch, tmp_path, "--quick", "--correlations", "--readout-times", "0.125", "0.25"
+        )
+        assert both == _replace(QUICK, correlations=True, readout_times=(0.125, 0.25))
+        assert _captured_settings(monkeypatch, tmp_path) == bench.Settings()
+        assert _captured_settings(monkeypatch, tmp_path, "--quick") == QUICK
+        option = next(a for a in bench._parser()._actions if "--quick" in a.option_strings)
+        assert "--correlations" in str(option.help)
+        (flag,) = [a for a in bench._parser()._actions if "--correlations" in a.option_strings]
+        assert "N(N-1)/2" in str(flag.help)
+
+    def test_the_docstring_command_reads_both_at_five_pi_pulses(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """
+        ``--omega-t 15.707963267948966 --readout-times 0.25 0.5 0.75 1 1.25 --correlations``
+        (the module docstring's command): ``5 · (4 + 6) = 50`` features, and at ``γ = 0``
+        arm B's block ``k`` is ``q_i = sin²(Ω t_k s_i/2)/s_i²`` and its products.
+        """
+        settings = _captured_settings(
+            monkeypatch,
+            tmp_path,
+            *("--omega-t", "15.707963267948966", "--readout-times", "0.25", "0.5", "0.75"),
+            *("1", "1.25", "--correlations", "--gamma-over-omega", "0", "--v-over-omega", "1"),
+        )
+        assert (settings.omega_t, settings.readout_times) == (5 * math.pi, FIVE_PULSES)
+        assert settings.correlations is True
+        features = _rep(settings, "B").compute(REALISM_X)
+        assert features.shape == (4, 50)
+        s = np.sqrt(1.0 + 3.0 / (1.0 + np.exp(-REALISM_X)) ** 2)
+        for k, t in enumerate(FIVE_PULSES):
+            q = np.sin(OMEGA * t * s / 2) ** 2 / s**2
+            pairs = np.stack([q[:, i] * q[:, j] for i, j in FOUR_PAIRS], axis=1)
+            expected = np.concatenate([q, pairs], axis=1)
+            np.testing.assert_allclose(features[:, 10 * k : 10 * (k + 1)], expected, atol=1e-13)
+
+    def test_arm_b_hands_the_control_the_products_of_its_bonds(self) -> None:
+        """
+        The module docstring's figures: on 2000 samples of the chain's control, with the
+        inputs of step 2 fitted on all of them, the class means of arm B's pairs of the bonds
+        ``(0, 1)``, ``(1, 2)``, ``(2, 3)`` differ by more than 0.1, those of its atoms by less
+        than 0.04 and those of the pair ``(0, 2)``, no bond, by less than 0.002.
+        """
+        settings = _replace(QUICK, n_samples=2000, gamma_over_omega=(0.0,), correlations=True)
+        X, y, _ = bench.load_dataset("positive-control", settings)
+        inputs, _ = bench.fit_inputs(X, np.arange(len(y)), 4)
+        features = _rep(settings, "B").compute(inputs)
+        gap = features[y == 1].mean(axis=0) - features[y == 0].mean(axis=0)
+        bonds = [_pair_column(4, i, i + 1) for i in range(3)]
+        assert np.round(features[y == 1].mean(axis=0)[bonds], 2).tolist() == [0.31, 0.28, 0.29]
+        assert np.round(features[y == 0].mean(axis=0)[bonds], 2).tolist() == [0.15, 0.17, 0.15]
+        assert np.abs(gap[:4]).max() < 0.04
+        assert abs(gap[_pair_column(4, 0, 2)]) < 0.002
+
+    @pytest.mark.parametrize("arm", ["A", "B"])
+    def test_step_4_removes_the_detection_error_from_the_atoms_only(self, arm: str) -> None:
+        """
+        *Device realism* and *Step counts*: with exact features a pair is read as
+        ``p01² + p01 c (F_i + F_j) + c² F_ij`` of the error-free block, ``c = 1 − p01 − p10``,
+        in ``[p01², (1 − p10)²]``.  Standardised, the atoms are those without the error to
+        rounding and the pairs are not: the error is affine in the block, not in the column.
+        """
+        p01, p10 = AQUILA_ERROR
+        c = 1 - p01 - p10
+        x = np.random.default_rng(0).uniform(-math.pi, math.pi, (64, 4))
+        paired = _replace(QUICK, correlations=True)
+        clean = _rep(paired, arm).compute(x)
+        read = _rep(_replace(paired, readout_error=AQUILA_ERROR), arm).compute(x)
+        np.testing.assert_allclose(read[:, :4], p01 + c * clean[:, :4], rtol=0, atol=1e-15)
+        for i, j in FOUR_PAIRS:
+            column = _pair_column(4, i, j)
+            expected = p01**2 + p01 * c * (clean[:, i] + clean[:, j]) + c**2 * clean[:, column]
+            np.testing.assert_allclose(read[:, column], expected, rtol=0, atol=1e-15)
+        assert p01**2 <= read[:, 4:].min() and read[:, 4:].max() <= (1 - p10) ** 2
+        if arm == "B":  # below the atoms' bound p01, so a smaller shot error
+            assert read[:, 4:].min() < p01
+        rows = np.arange(len(x))
+        gap = np.abs(
+            bench.standardise_features(read, rows) - bench.standardise_features(clean, rows)
+        )
+        assert gap[:, :4].max() < 1e-12
+        assert gap[:, 4:].max() > 0.01
+
+
+class TestCorrelationsUnderThePreset:
+    """
+    #820: under ``--device aquila`` nothing new is checked, since the pairs are read from the
+    bitstrings that give the atoms.
+    """
+
+    def test_the_device_checks_are_those_without_the_option(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        The same pulse, programs and registers are checked, in the same order, with the
+        readout times too; and a line's ``device_violations`` and ``register_violations``
+        are those without the option.
+        """
+        calls: list[Any] = []
+        pulse_check = GlobalDrivePulseEncoding.device_violations
+        register_check = AtomRegister.device_violations
+
+        def counted_pulse(self: GlobalDrivePulseEncoding, limits: Any) -> list[str]:
+            calls.append(("pulse", self.duration))
+            return pulse_check(self, limits)
+
+        def counted_register(self: AtomRegister, limits: Any) -> list[str]:
+            calls.append(("register", self.positions.tolist()))
+            return register_check(self, limits)
+
+        monkeypatch.setattr(GlobalDrivePulseEncoding, "device_violations", counted_pulse)
+        monkeypatch.setattr(AtomRegister, "device_violations", counted_register)
+        times = TestReadoutProgramsUnderThePreset.TIMES
+        for changes in ({}, {"readout_times": times}):
+            calls.clear()
+            without = TestDevicePreset._preset(v_over_omega=(1.0, 3.0), **changes)
+            checked = list(calls)
+            calls.clear()
+            paired = TestDevicePreset._preset(
+                v_over_omega=(1.0, 3.0), correlations=True, **changes
+            )
+            assert calls == checked
+            # The pulse, each program of the times and the registers of the two V/Ω.
+            assert len(checked) == 1 + (len(times) if changes else 0) + 2
+            for arm in ("A", "B"):
+                for v in (1.0, 3.0):
+                    config, base = _rep(paired, arm, v).config, _rep(without, arm, v).config
+                    assert config["device_violations"] == base["device_violations"] == []
+                    assert config["register_violations"] == base["register_violations"] == []
+
+    @pytest.mark.parametrize("arm", ["A", "B"])
+    def test_one_shot_reads_each_pair_as_the_product_of_its_bits(self, arm: str) -> None:
+        """
+        With ``S = 1`` every feature is one bit, read through the detection error, and pair
+        ``(i, j)`` is ``b_i b_j`` of the same bitstring: the product of the atoms' columns,
+        exactly, at every time.  Bits of different shots would not give this.
+        """
+        settings = _realistic(shots=1, readout_times=(0.15, PRESET_DURATION), correlations=True)
+        features = _rep(settings, arm).compute(np.tile(REALISM_X, (8, 1)))
+        assert features.shape == (32, 20)
+        assert set(np.unique(features)) <= {0.0, 1.0}
+        for k in range(2):
+            block = features[:, 10 * k : 10 * (k + 1)]
+            for i, j in FOUR_PAIRS:
+                np.testing.assert_array_equal(
+                    block[:, _pair_column(4, i, j)], block[:, i] * block[:, j]
+                )
+        # Some pairs read 1, so the products are not all 0 = 0 · 0.
+        assert features[:, 4:10].sum() > 0 and features[:, 14:].sum() > 0
+
+
+class TestSummaryCorrelations:
+    """#820: a row of :func:`summarise` must not pool lines with and without the pairs."""
+
+    ADVICE = (
+        "Its mean and spread would pool lines whose features hold different observables; "
+        "summarise each run's lines on their own."
+    )
+
+    @staticmethod
+    def _run(settings: Any) -> list[dict[str, Any]]:
+        """
+        Two folds of A and B at ``V/Ω = 1`` and two of C, each line with the ``feature_map``
+        the runner writes for ``settings``' representations.
+        """
+        lines = []
+        for rep in bench.representations(_replace(settings, arms=FAST)):
+            fields = bench._grid_fields(rep, settings)
+            line = TestSummary._line(
+                fields["v_over_omega"], rep.arm, 1.0, 1.0, feature_map=rep.config
+            )
+            lines += [line] * 2
+        return lines
+
+    def test_lines_with_and_without_the_pairs_are_refused(self) -> None:
+        once, paired = self._run(QUICK), self._run(_replace(QUICK, correlations=True))
+        with pytest.raises(ValueError) as caught:
+            bench.summarise(once + paired)
+        assert str(caught.value) == (
+            "dataset 'positive-control' has lines of 2 feature sets (correlations) in row "
+            "A/linear chain V/Ω=1 γ/Ω=0.1: correlations false, ⟨n_i⟩ only (2 lines); "
+            "correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j (2 lines) (rows with more than "
+            "one: 2 of 3).  " + self.ADVICE
+        )
+        # Every other guard lets them through: they differ in the pairs alone.
+        for check in (
+            bench.feature_measurement,
+            bench.feature_realism,
+            bench.feature_readout,
+            bench.feature_pulse,
+        ):
+            assert {check(r) for r in once} == {check(r) for r in paired}
+
+    def test_one_run_summarises_and_a_line_without_the_key_reads_no_pairs(self) -> None:
+        """
+        Per row: C reads no map and A and B the run's, so one run never fails the check.  A
+        line whose config has no ``correlations`` reads no pairs, so it joins a default line
+        of today and is refused beside a run with the option.
+        """
+        paired = self._run(_replace(QUICK, correlations=True))
+        assert len(bench.summarise(paired + paired).splitlines()) == 4
+        old = [
+            {**r, "feature_map": {"config": {"encoding": r["feature_map"]["config"]["encoding"]}}}
+            if r["feature_map"] is not None
+            else r
+            for r in self._run(QUICK)
+        ]
+        assert bench.summarise(old + self._run(QUICK)) == bench.summarise(
+            self._run(QUICK) + self._run(QUICK)
+        )
+        with pytest.raises(
+            ValueError, match=re.escape("correlations false, ⟨n_i⟩ only (2 lines)")
+        ):
+            bench.summarise(old + paired)
+        assert bench.feature_correlations(old[0]) is False
+        assert bench.feature_correlations(paired[0]) is True
+        assert bench.feature_correlations(paired[-1]) is False
+
+    def test_the_representations_of_a_run_read_alike_per_arm(self) -> None:
+        settings = _replace(QUICK, correlations=True)
+        found = {
+            r.arm: bench.feature_correlations({"feature_map": r.config})
+            for r in bench.representations(settings)
+        }
+        assert found == {"A": True, "B": True, "C": False, "D": False, "D-hybrid": False}
