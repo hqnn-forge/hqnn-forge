@@ -663,8 +663,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped as erasures). Only a `GlobalDrivePulseEncoding` with `t_ramp > 0` is exported; the
   map's noise, jitter, detection error and `C6` do not enter a program. The local detuning is
   written as Aquila accepts it, and the export warns about each of its rules a program still
-  breaks (see *Changed*, #823). The features agree with the SDK's local simulator `braket_ahs` within five standard errors for
-  1 to 4 atoms (#822, #825)
+  breaks (see *Changed*, #823). The features agree with the SDK's local simulator `braket_ahs`
+  within five standard errors for 1 to 4 atoms (#822, #825)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global

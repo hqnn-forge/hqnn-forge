@@ -146,10 +146,11 @@ device properties (as printed by the Braket examples'
 most 256 such sites, ``timeDeltaMin`` ``5E-8`` s (0.05 µs) between two
 points of the series and ``timeResolution`` ``1E-9`` s (0.001 µs), and in
 ``rydberg.rydbergGlobal`` ``detuningRange`` ``[−1.25e8, 1.25e8]`` rad/s,
-``timeMax`` ``4E-6`` s and the same ``timeDeltaMin`` and ``timeResolution``.  The map holds
-``Δ_local > 0`` constant over the whole drive, ramps included; written as
-the local waveform, that would start and end at ``Δ_local`` and be positive
-(#822).  Two rewrites keep the rules, and change nothing the map computes:
+``timeMax`` ``4E-6`` s and the same ``timeDeltaMin`` and
+``timeResolution``.  The map holds ``Δ_local > 0`` constant over the whole
+drive, ramps included; written as the local waveform, that would start and
+end at ``Δ_local`` and be positive (#822).  Two rewrites keep the rules, and
+change nothing the map computes:
 
 **The sign.**  Atom ``k``'s term is ``−Δ_global n_k − Δ′ h′_k n_k``.  With
 ``Δ_global = Δ_local``, ``Δ′ = −Δ_local`` and ``h′_k = 1 − h_k`` it is

@@ -772,8 +772,7 @@ alike.
   section *Access to local detuning on QuEra Aquila*; Aquila's `rydberg.rydbergLocal`
   (`detuningRange` `[−1.25e8, 0]` rad/s, `detuningSlewRateMax` `2.5e15` rad/s²,
   `siteCoefficientRange` `[0, 1]`, `timeDeltaMin` `5E-8` s, `timeResolution` `1E-9` s) as
-  printed by the Braket examples'
-  `01_Introduction_to_Aquila.ipynb`.
+  printed by the Braket examples' `01_Introduction_to_Aquila.ipynb`.
 - Bernien, Schwartz, Keesling, Levine, Omran, Pichler, Choi, Zibrov, Endres, Greiner, Vuletić
   & Lukin (2017), "Probing many-body dynamics on a 51-atom quantum simulator", *Nature* 551,
   579–584, doi:10.1038/nature24622, arXiv:1707.04344.
