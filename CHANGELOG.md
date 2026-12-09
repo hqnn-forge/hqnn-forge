@@ -667,6 +667,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1 to 4 atoms (#822, #825)
 
 ### Changed
+- `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
+  detuning `Δ_local`, a local one of `−Δ_local` on the pattern `1 − h_k` (with `levels`, level
+  `m` exported as level `L − 1 − m`), ramped from and to 0 on 0.05 µs edges before and after
+  the drive, where Ω is 0 and every population stays as it is. Each program is 0.1 µs longer.
+  It warns only about a rule a program still breaks (`Δ_local > 125` rad/µs, a readout time
+  under 0.05 µs, more than 4 µs with the edges), and the map's reference programs break none
+  (#823, #841)
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
   `GlobalDrivePulseEncoding` drive with its duration: `n_steps` is the count of the square
   pulse, `dt = T/n_steps`, and a segment of `τ` µs takes `ceil(n_steps / 2^p)` steps, `2^p`
