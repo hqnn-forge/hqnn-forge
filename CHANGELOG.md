@@ -892,7 +892,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "device − ideal", also for two ideal runs such as #821's; `--against` takes `OTHER`, any
   second run of the same data, seeds and folds. The guards, the pairing, the Holm family and
   every number are unchanged, and `docs/results/rydberg-readout-times-benchmark.md` shows the
-  new headings (#829)
+  new headings (#829, #846)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
