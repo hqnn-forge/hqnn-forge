@@ -42,8 +42,8 @@ it each label (*Groups* below), it prints, as Markdown:
   family is A − B only: the section of the baselines is then one line that
   says so.  With one baseline, only its grids and its column of the other
   arms are printed, and no grid or table of them without rows (#830).
-  The device − ideal comparisons of ``--against`` (*Two runs on the same
-  folds* below) are a family of their own, never pooled with this one.  They
+  The ``results − OTHER`` comparisons of ``--against`` (*Two runs on the
+  same folds* below) are a family of their own, never pooled with this one.  They
   are not printed with this summary: ``--against`` prints them in its place.
 * **Mechanism**: the separation measures of arms A and B on the real rows
   of the training part (as the runner records them under ``"train"``),
@@ -178,14 +178,16 @@ value found there with its number of lines (:func:`_check_one_correlations`).
 A line without the key reads no pairs, and so do arms C, D and ``D-hybrid``;
 the committed results, all without the option, summarise as before.
 
-**Two runs on the same folds** (``--against``, #784).  The guards of one
-measurement and one device model keep an ideal run and a device run (the
-runner's ``--device aquila``) out of one row, so the two cannot be read as
-one input.  ``results --against IDEAL``
-compares them instead: ``results`` is the device run and ``IDEAL`` a second
-run of the same data, seeds and folds, and **every difference is ``results``
-− ``IDEAL``, device − ideal**, as the output's first line of each section
-names the two files.  An option rather than a second positional file
+**Two runs on the same folds** (``--against``, #784).  The guards above keep
+two runs that differ by design out of one row, so the two cannot be read as
+one input: for example a device run (the runner's ``--device aquila``) and
+the ideal run, or two ideal runs that differ only in ``--readout-times``,
+``--omega-t`` or ``--correlations`` (#821).  ``results --against OTHER``
+compares them instead: ``results`` is the positional file and ``OTHER`` any
+second run of the same data, seeds and folds, and **every difference is
+``results − OTHER``**, as the output's first line of each section and its
+table headings name the two files (#829); with a device run against the
+ideal run, device − ideal.  An option rather than a second positional file
 because the positional file stays the one run that the script, without the
 option, summarises in every documented command, and the run that ``--against``
 names is the one subtracted from it.  With the option the script prints only
@@ -206,14 +208,14 @@ not used.
    the 0-based ``fold`` of a line; with the test sets equal, fold ``k`` of
    one file is the same rows as fold ``k`` of the other, so pairing by ``k``
    pairs scores of the same test rows.
-3. *Per group of both* (:func:`paired_comparisons`), with ``M^D_k`` and
-   ``M^I_k`` the test MCC of fold ``k`` in the device and the ideal file: for
+3. *Per group of both* (:func:`paired_comparisons`), with ``M^R_k`` and
+   ``M^O_k`` the test MCC of fold ``k`` in ``results`` and in ``OTHER``: for
    every row in both (arm, head, arm A's geometry, grid point) the mean over
-   the folds of ``M^D_k − M^I_k``, and for every A − B cell (A's row and its
-   B row in both) the mean of ``[M^D_k(A) − M^D_k(B)] − [M^I_k(A) −
-   M^I_k(B)]``, each over the folds its rows have in both files, with the
+   the folds of ``M^R_k − M^O_k``, and for every A − B cell (A's row and its
+   B row in both) the mean of ``[M^R_k(A) − M^R_k(B)] − [M^O_k(A) −
+   M^O_k(B)]``, each over the folds its rows have in both files, with the
    exact two-sided Wilcoxon p-value of those differences and its floor, as
-   the summary's.  **All device − ideal comparisons of one group (its rows
+   the summary's.  **All ``results − OTHER`` comparisons of one group (its rows
    and its A − B cells) form one Holm family**, an undefined test holding a
    ``p = 1`` slot as above; it is not pooled with the family of either
    file's own summary.  A row of one file only is listed under ``Rows of one
@@ -225,7 +227,8 @@ Usage::
     python examples/summarise_rydberg_benchmark.py \\
         docs/results/rydberg_features_benchmark.jsonl.xz
 
-    # device − ideal, paired by fold: the device run first, the ideal run after --against
+    # results − OTHER, paired by fold, OTHER any second run of the same data, seeds and
+    # folds; here device − ideal: the device run first, the ideal run after --against
     python examples/summarise_rydberg_benchmark.py DEVICE.jsonl.xz \\
         --against docs/results/rydberg_features_geometries_control_chain.jsonl.xz
 
@@ -1750,16 +1753,19 @@ def summarise_paired(
     long: bool = False,
 ) -> str:
     """
-    Device − ideal of two runs on the same folds, as Markdown; ``long`` adds one row per A − B test.
+    Results − other of two runs on the same folds, as Markdown; ``long`` adds a row per A − B test.
 
     ``device`` and ``ideal`` are the lines of the two files (the positional file and
-    ``--against``), ``names`` their names in the same order; every difference is
-    ``device − ideal``.  One section per group of either file, the device file's in the
-    order first seen, then those of the ideal file only, each headed as in
-    :func:`summarise`.  A group of both gets one Holm family (:func:`paired_comparisons`):
-    the table of every row, the rows of one file only (listed, not compared), and the A − B
-    differences of differences as ``V/Ω`` × ``γ/Ω`` grids per head (and per geometry, with
-    several).  A group of one file only says so and is not compared.
+    ``--against``, any second run of the same data, seeds and folds; a device run against
+    the ideal run is the example the names keep), ``names`` their names in the same order;
+    every difference is ``device − ideal``, and each section's first line and its table
+    headings name it by the two ``names`` (#829).  One section per group of either file,
+    the device file's in the order first seen, then those of the ideal file only, each
+    headed as in :func:`summarise`.  A group of both gets one Holm family
+    (:func:`paired_comparisons`): the table of every row, the rows of one file only
+    (listed, not compared), and the A − B differences of differences as ``V/Ω`` × ``γ/Ω``
+    grids per head (and per geometry, with several).  A group of one file only says so and
+    is not compared.
 
     Raises
     ------
@@ -1815,7 +1821,7 @@ def summarise_paired(
             )
         sections += [
             (
-                f"Device − ideal, paired by fold: `{names[0]}` − `{names[1]}` (`--against`).  "
+                f"Paired by fold: `{names[0]}` − `{names[1]}` (`--against`).  "
                 f"Folds per comparison: {sorted({c['n_folds'] for c in family})}.  Holm "
                 f"family: {m} comparisons at α = {ALPHA}, first threshold α/m = "
                 f"{_p(ALPHA / m) if m else '–'}; its own, apart from the family of each "
@@ -1827,7 +1833,7 @@ def summarise_paired(
                 f"{', '.join(only_one) if set(rows[0]) ^ set(rows[1]) else 'none'}."
             ),
             "",
-            "### Every row: device − ideal (MCC, paired by fold)",
+            f"### Every row: `{names[0]}` − `{names[1]}` (MCC, paired by fold)",
             "",
             (
                 f"Mean ΔMCC = `{names[0]}` − `{names[1]}` over the folds (exact two-sided "
@@ -1836,7 +1842,7 @@ def summarise_paired(
             "",
             paired_row_table(family),
             "",
-            "### A − B: device − ideal (MCC, paired by fold)",
+            f"### A − B: `{names[0]}` − `{names[1]}` (MCC, paired by fold)",
             "",
             (
                 f"Mean Δ(A − B) = (A − B in `{names[0]}`) − (A − B in `{names[1]}`) over the "
@@ -1885,11 +1891,11 @@ def main(
     parser.add_argument(
         "--against",
         type=Path,
-        metavar="IDEAL",
+        metavar="OTHER",
         help=(
-            "a second run of the same data, seeds and folds (the ideal model): print, in place "
-            "of the summary, results − IDEAL of every row and every A − B difference, paired "
-            "by fold, as a Holm family of its own"
+            "any second run of the same data, seeds and folds (e.g. the ideal run against a "
+            "device run): print, in place of the summary, results − OTHER of every row and "
+            "every A − B difference, paired by fold, as a Holm family of its own"
         ),
     )
     args = parser.parse_args(argv)

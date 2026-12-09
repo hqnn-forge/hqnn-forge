@@ -887,6 +887,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value before April 2024, which `omega_slew_max` keeps, and the 400 rad/µs² the properties give
   since. 250 stays until `DeviceLimits` checks the 0.05 µs `timeDeltaMin` (#836, #838): within
   400 an edge at any `Ω ≤ 15.8 rad/µs` may be shorter than that (#824, #837)
+- `examples/summarise_rydberg_benchmark.py results --against OTHER` heads each section and its
+  two tables by the two files, `` `results` − `OTHER` ``, where it called every pairing
+  "device − ideal", also for two ideal runs such as #821's; `--against` takes `OTHER`, any
+  second run of the same data, seeds and folds. The guards, the pairing, the Holm family and
+  every number are unchanged, and `docs/results/rydberg-readout-times-benchmark.md` shows the
+  new headings (#829)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
