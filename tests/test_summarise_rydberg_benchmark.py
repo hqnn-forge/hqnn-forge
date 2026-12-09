@@ -347,6 +347,35 @@ def test_one_baseline_prints_only_its_grids_and_column() -> None:
     assert _empty_tables(text) == []
 
 
+def test_a_head_missing_from_one_geometry_prints_no_empty_baseline_grid() -> None:
+    """
+    #830: with both baselines, a head that arm A has in one geometry only (here ``mlp`` in the
+    chain, not on the 2 × 2 grid) has no cell against a baseline in the other, so that grid is
+    left out and every other one printed: of the 2 heads × 2 baselines × 2 geometries, the 6
+    with cells, each with its 2 ``V/Ω`` rows, 12 rows for the 12 arm A − baseline comparisons.
+    """
+    records = _two_geometries() + [
+        {**r, "head": "mlp"} for r in _records() if r["arm"] in ("A", "B")
+    ]
+    family = summary.comparisons(summary._rows(records))
+    a_against_c = [c for c in family if c["kind"] == "arm − baseline" and c["a"][0] == "A"]
+    assert len(a_against_c) == 12
+    section = _baseline_section(summary.summarise(records, permutations=99))
+    assert [line for line in section.splitlines() if line.startswith("Arm A")] == [
+        f"Arm A, head `{head}`, geometry `{shape}`, against {base}:"
+        for head, base, shape in [
+            ("linear", "C/linear", "chain"),
+            ("linear", "C/linear", "grid-2x2"),
+            ("linear", "C/mlp", "chain"),
+            ("linear", "C/mlp", "grid-2x2"),
+            ("mlp", "C/linear", "chain"),
+            ("mlp", "C/mlp", "chain"),
+        ]
+    ]
+    assert sum(line.startswith(("| 1 |", "| 10 |")) for line in section.splitlines()) == 12
+    assert _empty_tables(section) == []
+
+
 def _two_geometries() -> list[dict[str, Any]]:
     """
     :func:`_records` (chain lines without the field, as before #733) and arm A on a 2 × 2
