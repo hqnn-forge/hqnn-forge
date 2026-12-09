@@ -49,6 +49,13 @@ dependencies = [
     # 0.38 breaks with autoray>=0.7 (NumpyMimic removed) and PennyLane declares
     # no upper bound of its own
     "pennylane>=0.45",
+    # pennylane requires pennylane-lightning itself, without an upper bound, so every
+    # install has it. From 0.46 on (0.46.0.dev51, 0.46.0rc0 and later on TestPyPI) it
+    # requires pennylane2, PennyLane under a new top-level module that PyPI has no files
+    # for, and registers lightning.qubit with pennylane2 only: qml.device("lightning.qubit")
+    # from pennylane no longer finds it, and "auto" falls back to default.qubit. Capped
+    # until the library supports pennylane2 (#835, #839). Same bound in the lightning extra.
+    "pennylane-lightning>=0.45,<0.46",
     # pennylane>=0.45 already requires numpy>=2.0, so a lower floor is unreachable.
     # First cp313 wheels: 2.1; first cp314 wheels: 2.3.2.
     "numpy>=2.0; python_version < '3.13'",
@@ -65,7 +72,8 @@ Changelog = "https://github.com/hqnn-forge/hqnn-forge/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 lightning = [
-    "pennylane-lightning>=0.45",  # enables adjoint diff on CPU
+    # enables adjoint diff on CPU; capped as in the runtime dependencies above
+    "pennylane-lightning>=0.45,<0.46",
 ]
 dev = [
     "pytest>=8.0",
