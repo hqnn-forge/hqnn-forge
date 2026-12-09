@@ -4,7 +4,9 @@ tests/test_rydberg_braket.py
 ``to_braket_ahs`` and ``features_from_braket_ahs`` (#822): the feature map's
 programs in the Braket SDK's format, and the solver cross-checked against the
 SDK's local simulator ``braket_ahs``, which reads the device's own program
-format and shares no code with ``hqnn_forge``.
+format and shares no code with ``hqnn_forge``.  The programs carry a local
+detuning Aquila accepts (#823): every test exports with warnings turned into
+errors (``export``), so none of them breaks a rule the export checks.
 
 What each expected value comes from
 -----------------------------------
@@ -17,6 +19,13 @@ What each expected value comes from
   ramp, so a π pulse leaves it in ``|r⟩`` and a 2π pulse in ``|g⟩``.  The raw
   ``post_sequence`` bits of the local simulator are asserted, before any
   reading of ours: 0 after the π pulse, 1 after the 2π pulse.
+* **The device-valid local detuning** (``TestDeviceValidLocalDetuning``):
+  the waveforms typed in from the settings and Aquila's ``timeDeltaMin``; the
+  identity ``Δ_global + Δ′ h′_k = Δ_local h_k`` evaluated on the program's own
+  series wherever its Ω is not 0; Aquila's rules checked on the IR, apart
+  from the export's own check; and the program propagated from its IR with
+  SciPy's ``expm``, whose features are the map's, and unchanged by the two
+  edges where Ω is 0.
 * **Reading back** (``TestReadBack``): shots written by hand, with the
   features counted by hand.
 * **The cross-check** (``TestCrossCheck``): the features of the local
@@ -66,6 +75,7 @@ them, and ``TestConvention`` would fail with the bits read the other way.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import sys
@@ -76,6 +86,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import scipy.linalg
 import torch
 
 from hqnn_forge.rydberg import (
@@ -119,6 +130,8 @@ NEAR = 6.0
 GRID = 7.0
 #: Atoms this far apart interact with ``V/Ω = 5.9e-4``.
 WIDE = 30.0
+#: Aquila's ``rydbergLocal.timeDeltaMin``, ``5E-8`` s, in µs: each detuning edge lasts this long.
+EDGE = 0.05
 #: rad/µs · µm⁶ to rad/s · m⁶.
 C6_TO_SI = 1e-30
 
@@ -144,7 +157,14 @@ def feature_map(register: AtomRegister, **kwargs: Any) -> RydbergFeatureMap:
 
 
 def export(fm: RydbergFeatureMap, X: Any) -> list[list[Any]]:
-    """``to_braket_ahs`` with its warning about Aquila's local detuning silenced."""
+    """``to_braket_ahs`` with every warning an error: the programs must break no rule it checks."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        return to_braket_ahs(fm, X)
+
+
+def export_quietly(fm: RydbergFeatureMap, X: Any) -> list[list[Any]]:
+    """``to_braket_ahs`` with its warning silenced, for a map whose programs break a rule."""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="the exported programs break")
         return to_braket_ahs(fm, X)
@@ -183,12 +203,16 @@ class TestProgram:
         (program,) = export(fm, self.X)[0]
         drive, local = program.hamiltonian.terms
         t = math.pi / OMEGA  # T = π/Ω = 0.25 µs
+        end = t + T_RAMP + 2 * EDGE  # the trapezoid between two detuning edges
         amplitude = drive.amplitude.time_series
+        # Ω is 0 on both edges, and the trapezoid of the encoding between them.
         assert amplitude.times() == pytest.approx(
-            [0.0, T_RAMP * 1e-6, t * 1e-6, (t + T_RAMP) * 1e-6], rel=1e-15, abs=0
+            [x * 1e-6 for x in (0.0, EDGE, EDGE + T_RAMP, EDGE + t, EDGE + t + T_RAMP, end)],
+            rel=1e-15,
+            abs=0,
         )
         assert amplitude.values() == pytest.approx(
-            [0.0, OMEGA * 1e6, OMEGA * 1e6, 0.0], rel=1e-15, abs=0
+            [0.0, 0.0, OMEGA * 1e6, OMEGA * 1e6, 0.0, 0.0], rel=1e-15, abs=0
         )
         # ∫Ω dt of the piecewise-linear series is the pulse area ΩT = π.
         times, values = amplitude.times(), amplitude.values()
@@ -197,34 +221,53 @@ class TestProgram:
             for k in range(len(times) - 1)
         )
         assert area == pytest.approx(math.pi, rel=1e-14)
-        for flat in (drive.phase.time_series, drive.detuning.time_series):
-            assert flat.times() == pytest.approx([0.0, (t + T_RAMP) * 1e-6], rel=1e-15, abs=0)
-            assert flat.values() == [0.0, 0.0]
-        detuning = local.magnitude.time_series
+        assert drive.phase.time_series.times() == pytest.approx([0.0, end * 1e-6], rel=1e-15)
+        assert drive.phase.time_series.values() == [0.0, 0.0]
         delta_local = math.sqrt(3) * OMEGA * 1e6  # the default √3 Ω, in rad/s
-        assert detuning.times() == pytest.approx([0.0, (t + T_RAMP) * 1e-6], rel=1e-15, abs=0)
+        # Δ_global = +Δ_local throughout, Δ′ = −Δ_local between its two edges.
+        detuning = drive.detuning.time_series
+        assert detuning.times() == pytest.approx([0.0, end * 1e-6], rel=1e-15, abs=0)
         assert detuning.values() == pytest.approx([delta_local, delta_local], rel=1e-15)
+        magnitude = local.magnitude.time_series
+        assert magnitude.times() == pytest.approx(
+            [x * 1e-6 for x in (0.0, EDGE, end - EDGE, end)], rel=1e-15, abs=0
+        )
+        assert magnitude.values() == pytest.approx(
+            [0.0, -delta_local, -delta_local, 0.0], rel=1e-15, abs=0
+        )
 
     def test_a_triangle_has_no_plateau(self) -> None:
         fm = feature_map(AtomRegister.chain(1, NEAR), encoding=encoding(1, t=T_RAMP))
         (program,) = export(fm, [[0.0]])[0]
         amplitude = program.hamiltonian.terms[0].amplitude.time_series
         assert amplitude.times() == pytest.approx(
-            [0.0, T_RAMP * 1e-6, 2 * T_RAMP * 1e-6], rel=1e-15, abs=0
+            [
+                x * 1e-6
+                for x in (0.0, EDGE, EDGE + T_RAMP, EDGE + 2 * T_RAMP, 2 * EDGE + 2 * T_RAMP)
+            ],
+            rel=1e-15,
+            abs=0,
         )
-        assert amplitude.values() == pytest.approx([0.0, OMEGA * 1e6, 0.0], rel=1e-15, abs=0)
+        assert amplitude.values() == pytest.approx(
+            [0.0, 0.0, OMEGA * 1e6, 0.0, 0.0], rel=1e-15, abs=0
+        )
 
-    @pytest.mark.parametrize("levels", [None, 2, 5])
-    def test_the_pattern_is_the_maps(self, levels: int | None) -> None:
+    @pytest.mark.parametrize("levels", [None, 2, 4, 5])
+    def test_the_pattern_is_the_maps_mirrored(self, levels: int | None) -> None:
+        # h′ = 1 − h; level m of L is exported as level L − 1 − m, exactly.
         fm = feature_map(AtomRegister.chain(3, NEAR), encoding=encoding(3, levels=levels))
         X = [[-1.3, 0.2, 2.5], [0.0, -0.1, 40.0]]
         programs = export(fm, X)
         for row, x in zip(programs, X, strict=True):
-            expected = [logistic(v) for v in x]
-            if levels is not None:
-                expected = [round(h * (levels - 1)) / (levels - 1) for h in expected]
-            pattern = row[0].hamiltonian.terms[1].magnitude.pattern.series
-            assert [float(h) for h in pattern] == pytest.approx(expected, rel=1e-15, abs=1e-16)
+            pattern = [float(h) for h in row[0].hamiltonian.terms[1].magnitude.pattern.series]
+            if levels is None:
+                expected = [1 - logistic(v) for v in x]
+                assert pattern == pytest.approx(expected, rel=1e-15, abs=1e-16)
+            else:
+                top = levels - 1
+                expected = [(top - round(logistic(v) * top)) / top for v in x]
+                assert pattern == expected  # bit for bit on the grid m/(L − 1)
+                assert set(pattern) <= {m / top for m in range(levels)}
             assert all(0 <= h <= 1 for h in pattern)
 
     def test_positions_are_rounded_as_the_sdk_discretizes(self) -> None:
@@ -261,13 +304,18 @@ class TestProgram:
             for program, t_k in zip(row, times, strict=True):
                 drive, local = program.hamiltonian.terms
                 amplitude = drive.amplitude.time_series
-                # Both edges kept, the plateau shortened: the program lasts t_k.
-                assert amplitude.times()[-1] == pytest.approx(t_k * 1e-6, rel=1e-14)
-                assert amplitude.times()[1] == pytest.approx(T_RAMP * 1e-6, rel=1e-15)
-                assert amplitude.times()[-2] == pytest.approx((t_k - T_RAMP) * 1e-6, rel=1e-14)
+                # Both edges kept, the plateau shortened: the drive lasts t_k, and
+                # the program t_k and the two detuning edges.
+                assert amplitude.times()[-1] == pytest.approx((t_k + 2 * EDGE) * 1e-6, rel=1e-14)
+                assert amplitude.times()[2] == pytest.approx((EDGE + T_RAMP) * 1e-6, rel=1e-15)
+                assert amplitude.times()[-3] == pytest.approx(
+                    (EDGE + t_k - T_RAMP) * 1e-6, rel=1e-14
+                )
+                assert amplitude.times()[-2] == pytest.approx((EDGE + t_k) * 1e-6, rel=1e-14)
                 assert local.magnitude.time_series.times()[-1] == amplitude.times()[-1]
-        # The first time is the two edges alone: a triangle.
-        assert len(programs[0][0].hamiltonian.terms[0].amplitude.time_series.times()) == 3
+                assert drive.detuning.time_series.times()[-1] == amplitude.times()[-1]
+        # The first time is the two edges alone: a triangle between the detuning edges.
+        assert len(programs[0][0].hamiltonian.terms[0].amplitude.time_series.times()) == 5
 
     def test_device_settings_do_not_enter_the_program(self) -> None:
         register = AtomRegister.chain(3, NEAR)
@@ -293,12 +341,241 @@ class TestProgram:
         assert data["setup"]["ahs_register"]["filling"] == [1, 1, 1, 1]
         assert len(data["hamiltonian"]["drivingFields"]) == 1
         (local,) = data["hamiltonian"]["localDetuning"]
-        assert [float(h) for h in local["magnitude"]["pattern"]] == [0.0, 0.5, 1.0, 0.5]
+        # h = (0, ½, 1, ½), exported as h′ = 1 − h.
+        assert [float(h) for h in local["magnitude"]["pattern"]] == [1.0, 0.5, 0.0, 0.5]
 
     def test_the_c6_conversion(self) -> None:
         # 2π · 862 690 rad/µs · µm⁶ in rad/s · m⁶, and its distance from the SDK's 5.42e-24.
         assert DEFAULT_C6 * C6_TO_SI == pytest.approx(2 * math.pi * 862_690e-30, rel=1e-15)
         assert DEFAULT_C6 * C6_TO_SI / 5.42e-24 - 1 == pytest.approx(8.1e-5, abs=0.05e-5)
+
+
+def waveforms(program: Any) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """The program's four series from its IR, as ``(times in µs, values in rad/µs)``."""
+    data = ir(program)
+    (drive,) = data["hamiltonian"]["drivingFields"]
+    (local,) = data["hamiltonian"]["localDetuning"]
+    fields = {
+        "omega": drive["amplitude"],
+        "phase": drive["phase"],
+        "global": drive["detuning"],
+        "local": local["magnitude"],
+    }
+    return {
+        name: (
+            np.array([float(t) * 1e6 for t in field["time_series"]["times"]]),
+            np.array([float(v) * 1e-6 for v in field["time_series"]["values"]]),
+        )
+        for name, field in fields.items()
+    }
+
+
+def pattern_of(program: Any) -> np.ndarray:
+    (local,) = ir(program)["hamiltonian"]["localDetuning"]
+    return np.array([float(h) for h in local["magnitude"]["pattern"]])
+
+
+def sites_of(program: Any) -> np.ndarray:
+    """The sites in µm, from the IR."""
+    sites = ir(program)["setup"]["ahs_register"]["sites"]
+    return np.array([[float(c) * 1e6 for c in site] for site in sites])
+
+
+def aquila_rules_broken(program: Any) -> list[str]:
+    """
+    Aquila's rules of a program with a local detuning, read off its IR here.
+
+    Written apart from ``to_braket_ahs``'s own check, from the AWS guide
+    ("must start and end at zero with all values being less than or equal to
+    zero") and Aquila's device properties as printed by
+    ``01_Introduction_to_Aquila.ipynb``: ``rydbergLocal`` ``detuningRange``
+    ``[−1.25e8, 0]`` rad/s, ``detuningSlewRateMax`` ``2.5e15`` rad/s²,
+    ``timeDeltaMin`` ``5E-8`` s; ``rydbergGlobal`` ``detuningRange``
+    ``±1.25e8`` rad/s, ``timeMax`` ``4E-6`` s; Ω starts and ends at 0; and every
+    series ends at one time.  In SI units, as the device reads them.
+    """
+    data = ir(program)
+    (drive,) = data["hamiltonian"]["drivingFields"]
+    (local,) = data["hamiltonian"]["localDetuning"]
+
+    def series(field: dict[str, Any]) -> tuple[list[float], list[float]]:
+        ts = field["time_series"]
+        return [float(t) for t in ts["times"]], [float(v) for v in ts["values"]]
+
+    broken = []
+    times, values = series(local["magnitude"])
+    if values[0] != 0 or values[-1] != 0:
+        broken.append("local: start and end at 0")
+    if max(values) > 0 or min(values) < -1.25e8:
+        broken.append("local: range")
+    steps = np.diff(times)
+    if np.any(np.abs(np.diff(values)) / steps > 2.5e15 * (1 + 1e-12)):
+        broken.append("local: slew")
+    if np.any(steps < 5e-8 * (1 - 1e-12)):
+        broken.append("local: time step")
+    if not all(0 <= float(h) <= 1 for h in local["magnitude"]["pattern"]):
+        broken.append("local: pattern")
+    _, global_values = series(drive["detuning"])
+    if max(abs(v) for v in global_values) > 1.25e8:
+        broken.append("global: range")
+    _, omega = series(drive["amplitude"])
+    if omega[0] != 0 or omega[-1] != 0:
+        broken.append("omega: start and end at 0")
+    ends = {series(drive[name])[0][-1] for name in ("amplitude", "phase", "detuning")}
+    ends.add(times[-1])
+    if len(ends) != 1:
+        broken.append("one end time")
+    if times[-1] > 4e-6:
+        broken.append("duration")
+    return broken
+
+
+def propagate(program: Any, c6: float, substeps: int) -> list[tuple[float, np.ndarray]]:
+    """
+    ``ψ(t)`` of a program from its IR, at each time point of its series, with SciPy's ``expm``.
+
+    The SDK's Hamiltonian at φ = 0, in rad/µs, µs and µm (module docstring of
+    ``braket_ahs``), read only from the IR::
+
+        H(t) = Ω(t)/2 Σ_k X_k − Σ_k (Δ_global(t) + Δ′(t) h′_k) n_k + Σ_{k<l} c6/d_kl⁶ n_k n_l
+
+    Every series is linear between its points, so between two consecutive
+    points of all of them ``H`` is linear in ``t``; each such piece is cut
+    into ``substeps`` steps, each evolved by ``expm(−i H(t_mid) dt)``
+    (midpoint rule, error ``O(dt²)``).  Basis state ``z`` holds atom ``i``
+    in bit ``n − 1 − i`` (atom 0 the most significant), ``1`` for ``|r⟩``.
+    """
+    series = waveforms(program)
+    assert np.all(series["phase"][1] == 0)
+    h_prime = pattern_of(program)
+    sites = sites_of(program)
+    n = len(sites)
+    dim = 2**n
+    bits = np.array([[(z >> (n - 1 - i)) & 1 for i in range(n)] for z in range(dim)], dtype=float)
+    interaction = np.zeros(dim)
+    for k in range(n):
+        for m in range(k + 1, n):
+            interaction += c6 / np.linalg.norm(sites[k] - sites[m]) ** 6 * bits[:, k] * bits[:, m]
+    x_sum = np.zeros((dim, dim))
+    for z in range(dim):
+        for i in range(n):
+            x_sum[z ^ (1 << (n - 1 - i)), z] = 1.0
+
+    def at(name: str, t: float) -> float:
+        times, values = series[name]
+        return float(np.interp(t, times, values))
+
+    def hamiltonian(t: float) -> np.ndarray:
+        detunings = at("global", t) + at("local", t) * h_prime
+        diagonal = -(bits @ detunings) + interaction
+        return at("omega", t) / 2 * x_sum + np.diag(diagonal)
+
+    points = sorted({float(t) for times, _ in series.values() for t in times})
+    psi = np.zeros(dim, dtype=complex)
+    psi[0] = 1.0
+    states = [(points[0], psi.copy())]
+    for a, b in itertools.pairwise(points):
+        dt = (b - a) / substeps
+        for s in range(substeps):
+            psi = scipy.linalg.expm(-1j * hamiltonian(a + (s + 0.5) * dt) * dt) @ psi
+        states.append((b, psi.copy()))
+    return states
+
+
+def features_of(psi: np.ndarray, n: int) -> np.ndarray:
+    """``⟨n_i⟩``, then ``⟨n_i n_j⟩`` for ``i < j`` in the map's order, from ``|ψ_z|²``."""
+    populations = np.abs(psi) ** 2
+    bits = np.array([[(z >> (n - 1 - i)) & 1 for i in range(n)] for z in range(2**n)], dtype=float)
+    singles = populations @ bits
+    pairs = [populations @ (bits[:, i] * bits[:, j]) for i in range(n) for j in range(i + 1, n)]
+    return np.concatenate([singles, pairs])
+
+
+class TestDeviceValidLocalDetuning:
+    """The rewritten local detuning (#823): Aquila's rules kept, the map's Hamiltonian unchanged."""
+
+    MAPS = [
+        ("continuous", {"encoding": encoding(3)}),
+        ("levels-4", {"encoding": encoding(3, levels=4)}),
+        ("readout-times", {"readout_times": (2 * T_RAMP, 0.2, 0.25 + T_RAMP)}),
+    ]
+    X = [[-1.3, 0.2, 2.5], [0.0, -0.1, 40.0]]
+
+    @pytest.mark.parametrize("kwargs", [m[1] for m in MAPS], ids=[m[0] for m in MAPS])
+    def test_each_atoms_detuning_is_the_maps_while_omega_is_on(
+        self, kwargs: dict[str, Any]
+    ) -> None:
+        """``Δ_global(t) + Δ′(t) h′_k = Δ_local h_k`` wherever ``Ω(t) ≠ 0``, from the series."""
+        fm = feature_map(AtomRegister.chain(3, NEAR), **kwargs)
+        enc = fm.encoding
+        assert isinstance(enc, GlobalDrivePulseEncoding)
+        expected = enc.detunings(self.X).numpy()  # Δ_local h_k, rad/µs
+        for row, delta in zip(export(fm, self.X), expected, strict=True):
+            for program in row:
+                series = waveforms(program)
+                h_prime = pattern_of(program)
+                points = sorted({float(t) for times, _ in series.values() for t in times})
+                # The points of every series and the midpoints between them: the series are
+                # linear in between, so these decide every t.
+                grid = np.union1d(points, np.convolve(points, [0.5, 0.5], mode="valid"))
+                omega = np.interp(grid, *series["omega"])
+                on = grid[omega > 0]
+                assert on.min() > EDGE * (1 - 1e-12)  # Ω is 0 on the first edge
+                assert on.max() < series["omega"][0][-1] - EDGE * (1 - 1e-12)  # and the last
+                for t in on:
+                    device = np.interp(t, *series["global"]) + np.interp(t, *series["local"]) * (
+                        h_prime
+                    )
+                    assert device == pytest.approx(delta, rel=0, abs=1e-14 * enc.delta_local)
+
+    @pytest.mark.parametrize("kwargs", [m[1] for m in MAPS], ids=[m[0] for m in MAPS])
+    def test_aquilas_rules_read_off_the_ir(self, kwargs: dict[str, Any]) -> None:
+        fm = feature_map(AtomRegister.chain(3, NEAR), **kwargs)
+        for row in export(fm, self.X):
+            for program in row:
+                assert aquila_rules_broken(program) == []
+        # The check here can fail: it names what a constant positive Δ_local broke in #822.
+        (program,) = export(feature_map(AtomRegister.chain(3, NEAR)), self.X)[0]
+        constant = ir(program)
+        magnitude = constant["hamiltonian"]["localDetuning"][0]["magnitude"]
+        end = magnitude["time_series"]["times"][-1]
+        magnitude["time_series"] = {"times": ["0.0", end], "values": ["2.1e7", "2.1e7"]}
+        bad = SimpleNamespace(to_ir=lambda: SimpleNamespace(json=lambda: json.dumps(constant)))
+        assert aquila_rules_broken(bad) == ["local: start and end at 0", "local: range"]
+
+    @pytest.mark.parametrize("levels", [None, 3])
+    def test_an_independent_propagation_of_the_program_gives_the_maps_features(
+        self, levels: int | None
+    ) -> None:
+        """
+        The program, propagated from its IR with SciPy's ``expm``, against ``transform``.
+
+        At 8 µm (``V/Ω = 1.6``) the interaction and the detunings are of one
+        scale, so a wrong sign or a wrong pattern moves the features by up to
+        0.4 (``test_a_flipped_detuning_sign_is_rejected``).  The two runs differ
+        by their discretisations only: the map's segments, below
+        ``SEGMENT_CAP`` (asserted), and the midpoint rule here, 64 steps per
+        piece.  On the edges where Ω is 0 the Hamiltonian is diagonal, so the
+        populations at the end of the drive and at the end of the program
+        agree to rounding, and after the first edge the state is still
+        ``|g…g⟩``.
+        """
+        register = AtomRegister.chain(3, 8.0)
+        fm = feature_map(register, encoding=encoding(3, levels=levels), correlations=True)
+        X = torch.tensor([[1.0, -0.4, 2.0]], dtype=torch.float64)
+        expected = fm.transform(X)[0].numpy()
+        assert segment_error(fm, X) <= SEGMENT_CAP
+        (program,) = export(fm, X)[0]
+        states = propagate(program, fm.c6, substeps=64)
+        times = [t for t, _ in states]
+        end = times[-1]
+        lead_in = next(psi for t, psi in states if t == pytest.approx(EDGE, rel=1e-12))
+        assert abs(lead_in[0]) == pytest.approx(1.0, abs=1e-14)  # still |ggg⟩
+        drive_end = next(psi for t, psi in states if t == pytest.approx(end - EDGE, rel=1e-12))
+        assert features_of(states[-1][1], 3) == pytest.approx(
+            features_of(drive_end, 3), rel=0, abs=1e-13
+        )
+        assert features_of(states[-1][1], 3) == pytest.approx(expected, rel=0, abs=SEGMENT_CAP)
 
 
 class TestRefusalsAndWarnings:
@@ -328,19 +605,53 @@ class TestRefusalsAndWarnings:
         with pytest.raises(ValueError, match="NaN"):
             to_braket_ahs(fm, [[0.0, math.nan]])
 
-    def test_every_broken_rule_of_the_local_detuning_is_named(self) -> None:
-        fm = feature_map(AtomRegister.chain(2, NEAR))
-        with pytest.warns(UserWarning, match="the exported programs break") as record:
+    def test_the_reference_programs_break_no_rule(self) -> None:
+        # The programs of #822 broke "start and end at 0" and "values <= 0"; these break none.
+        fm = feature_map(AtomRegister.chain(2, NEAR), encoding=encoding(2, levels=3))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             to_braket_ahs(fm, [[0.0, 0.0]])
+        # Δ_local = 125 rad/µs is the edge of the range, at the slew bound over 0.05 µs.
+        edge = feature_map(AtomRegister.chain(2, NEAR), encoding=encoding(2, delta_local=125.0))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            to_braket_ahs(edge, [[0.0, 0.0]])
+
+    def test_a_detuning_outside_the_range_is_named(self) -> None:
+        # 130 rad/µs: an edge of 130/2500 = 0.052 µs keeps the slew, not the range.
+        large = feature_map(AtomRegister.chain(2, NEAR), encoding=encoding(2, delta_local=130.0))
+        with pytest.warns(UserWarning, match="the exported programs break") as record:
+            to_braket_ahs(large, [[0.0, 0.0]])
         (warning,) = record
         message = str(warning.message)
-        assert "start and end at 0" in message
-        assert "values <= 0" in message
-        assert "magnitude" not in message  # √3 Ω = 21.8 rad/µs is within 125
+        assert "detuning range: the local detuning reaches -130 rad/µs" in message
+        assert "slew" not in message
+        assert "start and end at 0" not in message
+        assert "values <= 0" not in message
         assert warning.filename == __file__  # attributed to the caller
-        large = feature_map(AtomRegister.chain(2, NEAR), encoding=encoding(2, delta_local=130.0))
-        with pytest.warns(UserWarning, match=r"magnitude <= 125 rad/µs: \|Δ_local\| = 130"):
-            to_braket_ahs(large, [[0.0, 0.0]])
+        (program,) = export_quietly(large, [[0.0, 0.0]])[0]
+        magnitude = program.hamiltonian.terms[1].magnitude.time_series
+        assert magnitude.times()[1] == pytest.approx(130 / 2500 * 1e-6, rel=1e-15)
+
+    def test_a_short_step_is_named(self) -> None:
+        # A drive read 0.02 µs in holds the local detuning at -Δ_local for 0.02 µs < 0.05 µs.
+        fast = GlobalDrivePulseEncoding(
+            2, omega=OMEGA, levels=None, t_ramp=0.01, n_ramp_segments=4
+        )
+        fm = feature_map(AtomRegister.chain(2, NEAR), encoding=fast, readout_times=(0.02, 0.26))
+        with pytest.warns(UserWarning, match=r"time step: .* 0\.02 µs .* 0\.05 µs") as record:
+            to_braket_ahs(fm, [[0.0, 0.0]])
+        assert "duration" not in str(record[0].message)
+
+    def test_a_program_longer_than_aquilas_is_named(self) -> None:
+        # The encoding lasts 3.95 µs, within 4; its program with both edges 4.05 µs.
+        slow = GlobalDrivePulseEncoding(
+            2, omega=1.0, t=3.9, levels=None, t_ramp=0.05, n_ramp_segments=4
+        )
+        assert slow.device_violations() == []
+        fm = feature_map(AtomRegister.chain(2, NEAR), encoding=slow)
+        with pytest.warns(UserWarning, match=r"duration: .* 4\.05 µs .* 4 µs"):
+            to_braket_ahs(fm, [[0.0, 0.0]])
 
     def test_without_the_sdk_the_error_names_the_extra(
         self, monkeypatch: pytest.MonkeyPatch

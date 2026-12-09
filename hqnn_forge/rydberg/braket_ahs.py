@@ -31,23 +31,31 @@ The map's Hamiltonian (``docs/rydberg-model.md``, *Hamiltonian*) is::
 
     H = Ω/2 · Σ_i X_i − Σ_i Δ_i n_i + Σ_{i<j} V_ij n_i n_j,     Δ_i = Δ_local · h_i
 
-so the program sets, for each sample and readout time:
+so the program sets, for each sample and readout time, while Ω is on:
 
 * **φ(t) = 0**: then ``e^(±iφ) = 1`` and the drive is
   ``Ω/2 (|g⟩⟨r| + |r⟩⟨g|) = Ω/2 X``, the map's first term.  (The SDK's
   local simulator writes the phase on the other operator,
   ``Ω e^(iφ) |r⟩⟨g|/2 + h.c.``; at ``φ = 0`` the two conventions agree.)
-* **Δ_global(t) = 0**: the map has no global detuning.
-* **Δ_local(t) = +Δ_local and h_k = h_k of the sample**: then
-  ``−Δ_local h_k n_k = −Δ_k n_k``, the map's second term with the map's
-  sign; both write a positive detuning as lowering the energy of ``|r⟩``.
+* **Δ_global(t) = +Δ_local, the local waveform −Δ_local, and the pattern
+  h′_k = 1 − h_k** of the sample's ``h_k``: then atom ``k`` sees::
+
+      −Δ_global n_k − (−Δ_local) h′_k n_k = −Δ_local n_k + Δ_local (1 − h_k) n_k
+                                          = −Δ_local h_k n_k = −Δ_k n_k
+
+  the map's second term with the map's sign; both write a positive
+  detuning as lowering the energy of ``|r⟩``.  Here ``Δ_local > 0`` is the
+  map's constant (``encoding.delta_local``); the SDK's local waveform
+  ``Δ_local(t)`` is written ``Δ′(t)`` from here on, to keep the two apart.
+  Why the sign moves into a global detuning, and what the program does
+  before and after Ω is on, is derived in *Aquila's local detuning*.
 * **The interaction** is the device's own, ``C6 / d_kl⁶`` with the device's
   ``C6`` at the program's positions: the map's third term when the device's
   ``C6`` is the map's (below).
 
 **Atom order.**  Site ``k`` of the ``AtomArrangement`` is atom ``k`` of the
 map, the row ``k`` of ``feature_map.register.positions``, fed by input column
-``k``; entry ``k`` of the pattern is its ``h_k``, and entry ``k`` of a shot's
+``k``; entry ``k`` of the pattern is its ``h′_k = 1 − h_k``, and entry ``k`` of a shot's
 ``pre_sequence`` and ``post_sequence`` is its measurement.  Every site is
 filled.
 
@@ -79,22 +87,25 @@ The drive
 Only a :class:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding` with
 ``t_ramp > 0`` is exported: a device's Ω starts and ends at 0.  Program ``k``
 (:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`, ``T_k`` its ``t``,
-``τ = t_ramp``) is the trapezoid of the encoding's docstring, as the four
-points of a piecewise-linear time series, which the SDK interpolates
-linearly between its points::
+``τ = t_ramp``, ``t_k = T_k + τ`` its duration) is the trapezoid of the
+encoding's docstring, as points of a piecewise-linear time series, which the
+SDK interpolates linearly between its points, between two edges of ``ε`` µs
+on which Ω is 0 (*Aquila's local detuning*)::
 
-    times   0,   τ,   T_k,   T_k + τ         (µs; the last one is t_k)
-    Ω       0,   Ω,   Ω,     0               (rad/µs)
+    times   0,   ε,   ε + τ,   ε + T_k,   ε + t_k,   t_k + 2ε      (µs)
+    Ω       0,   0,   Ω,       Ω,         0,         0             (rad/µs)
 
-or, without a plateau (``T_k = τ``), the triangle ``(0, 0), (τ, Ω),
-(2τ, 0)``.  This is the drive ``Ω(t)`` itself, not the map's
-``n_ramp_segments`` constant segments of it: the map approximates the
-program, with the second-order error the encoding's docstring derives
-(``t_ramp² ΔΩ / (24 n²)`` per edge, in the operator norm, for one atom), and
-the local simulator integrates the program.  The phase and the global
-detuning are the two points ``(0, 0), (t_k, 0)``; the local detuning is
-``(0, Δ_local), (t_k, Δ_local)``, constant over the whole program, ramps
-included, as the map holds it.
+or, without a plateau (``T_k = τ``), the triangle ``(ε, 0), (ε + τ, Ω),
+(ε + 2τ, 0)`` between the same two edges.  This is the drive ``Ω(t)``
+itself, not the map's ``n_ramp_segments`` constant segments of it: the map
+approximates the program, with the second-order error the encoding's
+docstring derives (``t_ramp² ΔΩ / (24 n²)`` per edge, in the operator norm,
+for one atom), and the local simulator integrates the program.  The phase is
+the two points ``(0, 0), (t_k + 2ε, 0)``; the global detuning
+``(0, Δ_local), (t_k + 2ε, Δ_local)``; the local detuning
+``(0, 0), (ε, −Δ_local), (ε + t_k, −Δ_local), (t_k + 2ε, 0)``, with the
+pattern ``h′_k``.  Every series ends at ``t_k + 2ε``, where the device reads
+the atoms.
 
 What is exported, what is refused, what is ignored
 --------------------------------------------------
@@ -124,34 +135,107 @@ and does not enter it:
 Aquila's local detuning
 -----------------------
 The local detuning is an experimental capability of Aquila, available on
-request (AWS, *Explore Experimental Capabilities*), whose rules a program of
-this map breaks.  The developer guide states that "the time series of the
-local detuning field must start and end at zero with all values being less
-than or equal to zero", and Aquila's device properties
-(``rydberg.rydbergLocal``, as printed by the Braket examples'
-``01_Introduction_to_Aquila.ipynb``) give ``detuningRange`` ``[−1.25e8, 0]``
-rad/s, ``detuningSlewRateMax`` ``2.5e15`` rad/s² (2500 rad/µs²),
-``siteCoefficientRange`` ``[0, 1]``, ``spacingRadialMin`` 4 µm between sites
-with a nonzero ``h_k``, at most 256 such sites, and ``timeDeltaMin``
-``5e-8`` s.  The map holds ``Δ_local > 0`` constant from the start of the
-drive to its end, so:
+request (AWS, *Explore Experimental Capabilities*).  The developer guide
+states that "the time series of the local detuning field must start and end
+at zero with all values being less than or equal to zero", and Aquila's
+device properties (as printed by the Braket examples'
+``01_Introduction_to_Aquila.ipynb``) give, in ``rydberg.rydbergLocal``,
+``detuningRange`` ``[−1.25e8, 0]`` rad/s, ``detuningSlewRateMax``
+``2.5e15`` rad/s² (2500 rad/µs²), ``siteCoefficientRange`` ``[0, 1]``,
+``spacingRadialMin`` 4 µm between sites with a nonzero pattern entry, at
+most 256 such sites, and ``timeDeltaMin`` ``5E-8`` s (0.05 µs) between two
+points of the series, and in ``rydberg.rydbergGlobal`` ``detuningRange``
+``[−1.25e8, 1.25e8]`` rad/s and ``timeMax`` ``4E-6`` s.  The map holds
+``Δ_local > 0`` constant over the whole drive, ramps included; written as
+the local waveform, that would start and end at ``Δ_local`` and be positive
+(#822).  Two rewrites keep the rules, and change nothing the map computes:
 
-* the waveform starts and ends at ``Δ_local``, not at 0;
-* its values are positive, outside ``[−125, 0]`` rad/µs;
-* and, if ``Δ_local > 125`` rad/µs, its magnitude exceeds the range as well.
+**The sign.**  Atom ``k``'s term is ``−Δ_global n_k − Δ′ h′_k n_k``.  With
+``Δ_global = Δ_local``, ``Δ′ = −Δ_local`` and ``h′_k = 1 − h_k`` it is
+``−Δ_local h_k n_k`` (*The Hamiltonian, term by term*): the same operator at
+every time, so the same evolution, exactly, and the local waveform is
+``−Δ_local ≤ 0``.  The pattern stays in ``[0, 1]``.  With ``levels = L``
+the levels of ``h′`` are those of ``h`` mirrored: an atom at level ``m``,
+``h = m/(L − 1)``, is exported at level ``L − 1 − m``, computed as
+``(L − 1 − m)/(L − 1)``, so ``h′`` takes the same ``L`` values as ``h``, bit
+for bit (``1 − m/(L − 1)`` misses some of them by one unit in the last
+place, at ``L = 4`` for one).  With ``levels=None``, ``h′ = 1 − h`` in
+``float64``.  Either way ``Δ_local − Δ_local h′_k`` is ``Δ_local h_k`` to a
+few units of ``float64`` rounding, about ``10⁻¹⁵ Δ_local``.  The sites with
+a nonzero ``h′_k`` are those with ``h_k < 1``, others than before;
+``spacingRadialMin`` equals the register's ``min_spacing`` in
+:data:`~hqnn_forge.rydberg.AQUILA_LIMITS`, which bounds every pair anyway.
 
-The slew of a constant waveform is 0, within the bound.  **These programs
-are exported as they are, and every call of** :func:`to_braket_ahs`
-**reports the violations in one** ``UserWarning`` **naming each rule**: they
-are the map's programs, the ones its features describe and the local
-simulator runs (it checks none of these rules), and a waveform changed to
-meet them (ramped to 0 at both ends, or the sign moved into a global
-detuning) would be another program with other features.  Aquila itself would
-refuse them.  The register and the drive are checked against Aquila by the
-existing checks, on request, as before:
-``feature_map.register.device_violations(AQUILA_LIMITS)`` and
-``program.device_violations()`` for each of
-:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`.
+**The ends.**  ``Δ′`` has to start and end at 0, and has to be
+``−Δ_local`` while Ω is on: for two atoms with ``h_k ≠ h_l``, the two
+equations ``Δ_global + Δ′ h′_k = Δ_local h_k`` and the same for ``l``
+determine ``Δ′ = −Δ_local``, whatever ``Δ_global(t)`` is.  So ``Δ′`` ramps
+from 0 to ``−Δ_local`` on an edge ``[0, ε]`` *before* Ω starts, and back to
+0 on ``[ε + t_k, t_k + 2ε]`` *after* Ω ends, with ``Ω = 0`` on both edges.
+There the Hamiltonian is diagonal in the basis of bitstrings ``|z⟩``::
+
+    H(t) = −Σ_k Δ_k(t) n_k + Σ_{k<l} V_kl n_k n_l,      H(t) |z⟩ = E_z(t) |z⟩
+
+for whatever ``Δ_k(t)`` the edge gives each atom, all ``H(t)`` commute, and
+the edge's propagator is ``U = Σ_z e^(−i ∫E_z dt) |z⟩⟨z|``:
+
+* **Before Ω starts** the state is ``|g…g⟩``, the ``z`` with no atom in
+  ``|r⟩``, where ``E_z(t) = 0`` (``n_k |g⟩ = 0``): ``U |g…g⟩ = |g…g⟩``,
+  exactly, without even a phase.
+* **After Ω ends** ``U`` multiplies each amplitude ``⟨z|ψ⟩`` by a phase, so
+  the populations ``|⟨z|ψ⟩|²`` are unchanged, and with them every feature
+  (``⟨n_i⟩`` and ``⟨n_i n_j⟩`` are sums of populations) and the
+  distribution of the shots.
+
+So the edges change nothing the map computes, at any order in ``ε``: there
+is nothing for the map to simulate or approximate on them.  They lengthen
+the program by ``2ε``, and the device reads the atoms at ``t_k + 2ε`` with
+the populations of the map's ``t_k``.  On a device the edges are time in
+which an atom in ``|r⟩`` can decay (0.05 µs against lifetimes of tens of
+µs, *No decay* under *Hardware realism* in ``docs/rydberg-model.md``), and
+part of the faster decoherence AWS reports for programs with a local
+detuning: those are the device's, as its other noise is.
+
+**The edge's length** is the shortest the device allows::
+
+    ε = max(timeDeltaMin, Δ_local / detuningSlewRateMax)
+      = max(0.05 µs, Δ_local / (2500 rad/µs²))
+
+so the edge's slope ``Δ_local / ε`` is at most the slew bound and its two
+points are at least ``timeDeltaMin`` apart.  For every ``Δ_local`` within
+the range, ``≤ 125`` rad/µs, ``ε = 0.05`` µs; the reference
+``Δ_local = √3 · 4π = 21.8`` rad/µs ramps at 435 rad/µs².
+``Δ_global = Δ_local`` is constant over the whole program, without edges of
+its own: the guide's example program has a global detuning that starts and
+ends away from 0 (AWS, *Submit an analog program using QuEra Aquila*), and no
+rule asks for more.
+
+**What is still checked.**  :func:`to_braket_ahs` reads the local waveform
+it wrote, in rad/µs and µs, and names in one ``UserWarning`` each rule it
+breaks; the map's programs at ``Δ_local ≤ 125`` rad/µs, with readout times
+at least 0.05 µs and lasting at most 4 µs with the edges, break none, and
+give no warning:
+
+* *start and end at 0* and *values <= 0*: kept by construction, and
+  checked all the same;
+* *detuning range*: a value below ``−125`` rad/µs, i.e. ``Δ_local > 125``,
+  which also puts ``Δ_global`` outside ``rydbergGlobal.detuningRange``;
+* *slew*: ``|ΔΔ′/Δt| > 2500`` rad/µs² between two points, kept by ``ε``;
+* *time step*: two points less than 0.05 µs apart: a program whose
+  ``t_k`` is shorter than that;
+* *duration*: a program, ``t_k + 2ε``, longer than Aquila's 4 µs
+  (``AQUILA_LIMITS.duration_max``), which the encoding's own
+  ``device_violations`` does not see, since it checks ``t_k`` without the
+  edges.
+
+The bounds are compared with a relative allowance of ``10⁻¹²`` for
+``float64`` rounding (``ε = 0.05`` is not a binary fraction).  The register
+and the drive are checked against Aquila by the existing checks, on
+request, as before: ``feature_map.register.device_violations(AQUILA_LIMITS)``
+and ``program.device_violations()`` for each of
+:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`.  The local
+``timeDeltaMin`` is not a field of :class:`~hqnn_forge.rydberg.DeviceLimits`;
+the drive's own ``timeDeltaMin`` is #836.
 
 Reading the results back
 ------------------------
@@ -235,6 +319,15 @@ _MICRO = 1e-6
 #: Aquila's ``rydberg.rydbergLocal.detuningRange`` in rad/µs (``[−1.25e8, 0]`` rad/s).
 _LOCAL_DETUNING_RANGE = (-125.0, 0.0)
 
+#: Aquila's ``rydberg.rydbergLocal.detuningSlewRateMax`` in rad/µs² (``2.5e15`` rad/s²).
+_LOCAL_DETUNING_SLEW_MAX = 2500.0
+
+#: Aquila's ``rydberg.rydbergLocal.timeDeltaMin`` in µs (``5E-8`` s).
+_LOCAL_TIME_DELTA_MIN = 0.05
+
+#: Relative allowance for ``float64`` rounding when a value is compared with a bound.
+_ROUNDING = 1e-12
+
 
 def _position_resolution() -> Decimal:
     """Aquila's position resolution in m as a ``Decimal``: ``0.01`` µm is ``1E-8`` m."""
@@ -252,28 +345,65 @@ def _discretized(coordinate_um: float, resolution: Decimal) -> Decimal:
     return round(Decimal(metres) / resolution) * resolution
 
 
-def _local_detuning_violations(delta_local: float) -> list[str]:
+def _edge(delta_local: float) -> float:
     """
-    The rules of Aquila's local detuning that ``Δ_local(t) = Δ_local``, constant, breaks.
+    ``ε`` in µs, the edge on which the local detuning ramps between 0 and ``−Δ_local``.
 
-    ``delta_local`` in rad/µs; module docstring, *Aquila's local detuning*.
+    ``max(timeDeltaMin, Δ_local / detuningSlewRateMax)`` (module docstring,
+    *Aquila's local detuning*): 0.05 µs for ``Δ_local ≤ 125`` rad/µs.
+    """
+    return max(_LOCAL_TIME_DELTA_MIN, delta_local / _LOCAL_DETUNING_SLEW_MAX)
+
+
+def _local_detuning_violations(
+    times: Sequence[float], values: Sequence[float], duration_max: float
+) -> list[str]:
+    """
+    The rules of Aquila's local detuning that one exported waveform breaks.
+
+    ``times`` in µs and ``values`` (the SDK's ``Δ′(t)``) in rad/µs, the
+    points of the local detuning as :func:`to_braket_ahs` writes them; the
+    program lasts ``times[-1]``.  Module docstring, *Aquila's local
+    detuning*, *What is still checked*.
     """
     low, high = _LOCAL_DETUNING_RANGE
+    tol = 1 + _ROUNDING
     violations = []
-    if delta_local != 0:
+    if values[0] != 0 or values[-1] != 0:
         violations.append(
-            f"start and end at 0: the local detuning is Δ_local = {delta_local:.6g} rad/µs "
-            "over the whole drive, ramps included, so it starts and ends there"
+            f"start and end at 0: the local detuning starts at {values[0]:.6g} and ends at "
+            f"{values[-1]:.6g} rad/µs"
         )
-    if delta_local > high:
+    if max(values) > high:
+        violations.append(f"values <= 0: the local detuning reaches {max(values):.6g} rad/µs")
+    if min(values) < low * tol:
         violations.append(
-            f"values <= 0: Δ_local = {delta_local:.6g} rad/µs is positive, and Aquila's "
-            f"rydbergLocal.detuningRange is [{low:.6g}, {high:.6g}] rad/µs"
+            f"detuning range: the local detuning reaches {min(values):.6g} rad/µs, below "
+            f"rydbergLocal.detuningRange [{low:.6g}, {high:.6g}] rad/µs, and the global "
+            f"detuning {-min(values):.6g} rad/µs is outside rydbergGlobal.detuningRange "
+            f"[{low:.6g}, {-low:.6g}] rad/µs"
         )
-    if abs(delta_local) > -low:
+    steps = [
+        (t1 - t0, abs(v1 - v0))
+        for t0, t1, v0, v1 in zip(times[:-1], times[1:], values[:-1], values[1:], strict=True)
+    ]
+    slew = max(change / step for step, change in steps)
+    if slew > _LOCAL_DETUNING_SLEW_MAX * tol:
         violations.append(
-            f"magnitude <= {-low:.6g} rad/µs: |Δ_local| = {abs(delta_local):.6g} rad/µs "
-            "exceeds rydbergLocal.detuningRange"
+            f"slew: the local detuning changes by {slew:.6g} rad/µs², more than "
+            f"rydbergLocal.detuningSlewRateMax {_LOCAL_DETUNING_SLEW_MAX:.6g} rad/µs²"
+        )
+    shortest = min(step for step, _ in steps)
+    if shortest < _LOCAL_TIME_DELTA_MIN / tol:
+        violations.append(
+            f"time step: two points of the local detuning are {shortest:.6g} µs apart, less "
+            f"than rydbergLocal.timeDeltaMin {_LOCAL_TIME_DELTA_MIN:.6g} µs (a readout time "
+            "shorter than that)"
+        )
+    if times[-1] > duration_max * tol:
+        violations.append(
+            f"duration: a program lasts {times[-1]:.6g} µs with the two detuning edges, more "
+            f"than {duration_max:.6g} µs"
         )
     return violations
 
@@ -312,11 +442,14 @@ def to_braket_ahs(
     of sample ``b`` read at the ``k``-th time of
     :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs` (a single time,
     the end of the drive, without ``readout_times``; the list of a sample
-    then has one program).  Each is the register, the trapezoidal drive and
-    the local detuning ``Δ_local`` with the sample's pattern ``h_k``, in SI
-    units, the positions rounded to Aquila's 0.01 µm, as derived in the
-    module docstring, which also states which settings of the map are refused
-    and which are ignored.
+    then has one program).  Each is the register, the trapezoidal drive, a
+    global detuning ``Δ_local`` and a local detuning that ramps from 0 to
+    ``−Δ_local`` and back on two edges where Ω is 0, with the pattern
+    ``h′_k = 1 − h_k`` of the sample's ``h_k``, in SI units, the positions
+    rounded to Aquila's 0.01 µm.  The module docstring derives that this is
+    the map's Hamiltonian while Ω is on and leaves every feature unchanged
+    on the edges, that it keeps the rules of Aquila's local detuning, and
+    which settings of the map are refused and which are ignored.
 
     The SDK objects are returned rather than their IR: they are what
     ``LocalSimulator.run`` and ``AwsDevice.run`` take, and what the SDK's
@@ -352,17 +485,18 @@ def to_braket_ahs(
     Warns
     -----
     UserWarning
-        On every call: the rules of Aquila's local detuning the programs
-        break (start and end at 0, values at most 0, and the magnitude if
-        ``Δ_local > 125`` rad/µs), each named.  The programs are exported as
-        they are; the local simulator runs them.
+        If a program breaks a rule of Aquila's local detuning, each named:
+        the detuning range (``Δ_local > 125`` rad/µs), the slew, the time
+        step (a readout time under 0.05 µs) or the duration (a program longer
+        than 4 µs with its two detuning edges).  The programs are exported
+        as they are; the local simulator runs them.
 
     Examples
     --------
     A resonant atom under a ramped π pulse ends in ``|r⟩`` (``⟨n⟩ =
     sin²(ΩT/2) = 1`` for any ramp), so every shot reads it as excited:
 
-    >>> import math, warnings
+    >>> import math
     >>> import numpy as np
     >>> from braket.devices import LocalSimulator
     >>> from hqnn_forge.rydberg import (
@@ -378,9 +512,7 @@ def to_braket_ahs(
     ...     gamma=0.0,
     ... )
     >>> X = [[-3.0]]  # level 0: h = 0, Δ = 0
-    >>> with warnings.catch_warnings():
-    ...     warnings.simplefilter("ignore")  # Aquila's local-detuning rules
-    ...     programs = to_braket_ahs(feature_map, X)
+    >>> programs = to_braket_ahs(feature_map, X)  # keeps Aquila's rules: no warning
     >>> np.random.seed(0)  # the local simulator draws its shots from NumPy's global generator
     >>> result = LocalSimulator("braket_ahs").run(
     ...     programs[0][0], shots=100, rydberg_interaction_coef=feature_map.c6 * 1e-30
@@ -391,7 +523,13 @@ def to_braket_ahs(
     [[1.0]]
     """
     encoding = _exportable(feature_map)
-    pattern = encoding._pattern(X).tolist()
+    h = encoding._pattern(X)
+    if encoding.levels is None:
+        mirrored = 1 - h
+    else:  # level m exported as level L − 1 − m, on the grid m/(L − 1) bit for bit
+        top = encoding.levels - 1
+        mirrored = (top - torch.round(h * top)) / top
+    pattern = mirrored.tolist()
     try:
         from braket.ahs import (
             AnalogHamiltonianSimulation,
@@ -406,7 +544,28 @@ def to_braket_ahs(
             'pip install -e ".[braket]" (amazon-braket-sdk).'
         ) from error
 
-    violations = _local_detuning_violations(encoding.delta_local)
+    # The waveforms in rad/µs and µs (module docstring, *The drive* and
+    # *Aquila's local detuning*), one per readout time.
+    delta = encoding.delta_local
+    edge = _edge(delta)
+    waveforms = []
+    violations: list[str] = []
+    for program in feature_map.programs():
+        assert isinstance(program, GlobalDrivePulseEncoding)
+        tau, plateau_end, t_k = program.t_ramp, program.t, program.duration
+        end = t_k + 2 * edge
+        if program.t > program.t_ramp:
+            drive = [(edge + tau, encoding.omega), (edge + plateau_end, encoding.omega)]
+        else:  # a triangle: T = t_ramp, no plateau
+            drive = [(edge + tau, encoding.omega)]
+        amplitude = [(0.0, 0.0), (edge, 0.0), *drive, (edge + t_k, 0.0), (end, 0.0)]
+        local = [(0.0, 0.0), (edge, -delta), (edge + t_k, -delta), (end, 0.0)]
+        for rule in _local_detuning_violations(
+            [t for t, _ in local], [v for _, v in local], AQUILA_LIMITS.duration_max
+        ):
+            if rule not in violations:
+                violations.append(rule)
+        waveforms.append((end, amplitude, local))
     if violations:
         warnings.warn(
             "the exported programs break the rules of Aquila's local detuning (an "
@@ -421,40 +580,34 @@ def to_braket_ahs(
         (_discretized(x, resolution), _discretized(y, resolution))
         for x, y in feature_map.register.positions.tolist()
     ]
-    omega = encoding.omega / _MICRO
-    delta_local = encoding.delta_local / _MICRO
 
     def series(points: Sequence[tuple[float, float]]) -> Any:
+        """A ``TimeSeries`` in SI units from points in µs and rad/µs."""
         ts = TimeSeries()
         for time, value in points:
-            ts.put(time, value)
+            ts.put(time * _MICRO, value / _MICRO)
         return ts
 
-    drives = []
-    for program in feature_map.programs():
-        assert isinstance(program, GlobalDrivePulseEncoding)
-        ramp = program.t_ramp * _MICRO
-        plateau_end = program.t * _MICRO
-        end = program.duration * _MICRO
-        if program.t > program.t_ramp:
-            amplitude = [(0.0, 0.0), (ramp, omega), (plateau_end, omega), (end, 0.0)]
-        else:  # a triangle: T = t_ramp, no plateau
-            amplitude = [(0.0, 0.0), (ramp, omega), (end, 0.0)]
-        flat = [(0.0, 0.0), (end, 0.0)]
-        drives.append((end, amplitude, flat))
-
     programs: list[list[AnalogHamiltonianSimulation]] = []
-    for h in pattern:
+    for h_prime in pattern:
         row = []
-        for end, amplitude, flat in drives:
+        for end, amplitude, local in waveforms:
             register = AtomArrangement()
             for site in sites:
                 register.add(site)
-            drive = DrivingField(
-                amplitude=series(amplitude), phase=series(flat), detuning=series(flat)
+            drive_field = DrivingField(
+                amplitude=series(amplitude),
+                phase=series([(0.0, 0.0), (end, 0.0)]),
+                detuning=series([(0.0, delta), (end, delta)]),
             )
-            local = LocalDetuning.from_lists([0.0, end], [delta_local, delta_local], h)
-            row.append(AnalogHamiltonianSimulation(register=register, hamiltonian=drive + local))
+            local_detuning = LocalDetuning.from_lists(
+                [t * _MICRO for t, _ in local], [v / _MICRO for _, v in local], h_prime
+            )
+            row.append(
+                AnalogHamiltonianSimulation(
+                    register=register, hamiltonian=drive_field + local_detuning
+                )
+            )
         programs.append(row)
     return programs
 
