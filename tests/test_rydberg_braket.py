@@ -5,8 +5,9 @@ tests/test_rydberg_braket.py
 programs in the Braket SDK's format, and the solver cross-checked against the
 SDK's local simulator ``braket_ahs``, which reads the device's own program
 format and shares no code with ``hqnn_forge``.  The programs carry a local
-detuning Aquila accepts (#823): every test exports with warnings turned into
-errors (``export``), so none of them breaks a rule the export checks.
+detuning Aquila accepts (#823): every test exports with the export's warning
+turned into an error (``export``), so none of them breaks a rule the export
+checks.
 
 What each expected value comes from
 -----------------------------------
@@ -20,10 +21,12 @@ What each expected value comes from
   ``post_sequence`` bits of the local simulator are asserted, before any
   reading of ours: 0 after the π pulse, 1 after the 2π pulse.
 * **The device-valid local detuning** (``TestDeviceValidLocalDetuning``):
-  the waveforms typed in from the settings and Aquila's ``timeDeltaMin``; the
-  identity ``Δ_global + Δ′ h′_k = Δ_local h_k`` evaluated on the program's own
-  series wherever its Ω is not 0; Aquila's rules checked on the IR, apart
-  from the export's own check; and the program propagated from its IR with
+  the waveforms typed in from the settings, Aquila's ``timeDeltaMin`` and its
+  ``timeResolution``; the identity ``Δ_global + Δ′ h′_k = Δ_local h_k``
+  evaluated on the program's own series wherever its Ω is not 0; Aquila's
+  rules checked on the IR, apart from the export's own check, as exported and
+  after the SDK's ``discretize`` (edges of 50 to 52 ns, each end moved by at
+  most half of 1 ns); and the program propagated from its IR with
   SciPy's ``expm``, whose features are the map's, and unchanged by the two
   edges where Ω is 0.
 * **Reading back** (``TestReadBack``): shots written by hand, with the
@@ -106,7 +109,7 @@ from hqnn_forge.rydberg import (
 # floor), and the SDK is pure Python with no interpreter-specific wheels, so
 # no may_skip: a skip in CI means the cross-check stopped running.
 pytest.importorskip("braket.ahs")
-from braket.ahs import AtomArrangement
+from braket.ahs import AnalogHamiltonianSimulation, AtomArrangement
 from braket.ahs.atom_arrangement import SiteType
 from braket.devices import LocalSimulator
 from braket.tasks.analog_hamiltonian_simulation_quantum_task_result import (
@@ -130,8 +133,24 @@ NEAR = 6.0
 GRID = 7.0
 #: Atoms this far apart interact with ``V/Ω = 5.9e-4``.
 WIDE = 30.0
-#: Aquila's ``rydbergLocal.timeDeltaMin``, ``5E-8`` s, in µs: each detuning edge lasts this long.
-EDGE = 0.05
+#: Each detuning edge, in µs: Aquila's ``timeDeltaMin`` of ``5E-8`` s and one ``timeResolution``
+#: of ``1E-9`` s, the margin ``discretize`` can take off it.
+EDGE = 0.051
+#: The program as a device runs it, ``program.discretize(device)``: Aquila's ``timeResolution``
+#: of ``1E-9`` s in ``rydbergGlobal`` and ``rydbergLocal``, positions to ``1E-8`` m, values as
+#: they are (only times decide the steps and the local detuning's values are not rounded).
+AQUILA_RESOLUTIONS = SimpleNamespace(
+    lattice=SimpleNamespace(geometry=SimpleNamespace(positionResolution=Decimal("1E-8"))),
+    rydberg=SimpleNamespace(
+        rydbergGlobal=SimpleNamespace(
+            timeResolution=Decimal("1E-9"),
+            rabiFrequencyResolution=None,
+            phaseResolution=None,
+            detuningResolution=None,
+        ),
+        rydbergLocal=SimpleNamespace(timeResolution=Decimal("1E-9")),
+    ),
+)
 #: rad/µs · µm⁶ to rad/s · m⁶.
 C6_TO_SI = 1e-30
 
@@ -157,9 +176,11 @@ def feature_map(register: AtomRegister, **kwargs: Any) -> RydbergFeatureMap:
 
 
 def export(fm: RydbergFeatureMap, X: Any) -> list[list[Any]]:
-    """``to_braket_ahs`` with every warning an error: the programs must break no rule it checks."""
+    """``to_braket_ahs`` with its warning an error: the programs must break no rule it checks."""
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.filterwarnings(
+            "error", message="the exported programs break", category=UserWarning
+        )
         return to_braket_ahs(fm, X)
 
 
@@ -391,7 +412,8 @@ def aquila_rules_broken(program: Any) -> list[str]:
     ``01_Introduction_to_Aquila.ipynb``: ``rydbergLocal`` ``detuningRange``
     ``[−1.25e8, 0]`` rad/s, ``detuningSlewRateMax`` ``2.5e15`` rad/s²,
     ``timeDeltaMin`` ``5E-8`` s; ``rydbergGlobal`` ``detuningRange``
-    ``±1.25e8`` rad/s, ``timeMax`` ``4E-6`` s; Ω starts and ends at 0; and every
+    ``±1.25e8`` rad/s, ``timeMax`` ``4E-6`` s, ``timeDeltaMin`` ``5E-8`` s
+    for each of its series; Ω starts and ends at 0; and every
     series ends at one time.  In SI units, as the device reads them.
     """
     data = ir(program)
@@ -413,6 +435,11 @@ def aquila_rules_broken(program: Any) -> list[str]:
         broken.append("local: slew")
     if np.any(steps < 5e-8 * (1 - 1e-12)):
         broken.append("local: time step")
+    if any(
+        np.any(np.diff(series(drive[name])[0]) < 5e-8 * (1 - 1e-12))
+        for name in ("amplitude", "phase", "detuning")
+    ):
+        broken.append("global: time step")
     if not all(0 <= float(h) <= 1 for h in local["magnitude"]["pattern"]):
         broken.append("local: pattern")
     _, global_values = series(drive["detuning"])
@@ -543,6 +570,53 @@ class TestDeviceValidLocalDetuning:
         bad = SimpleNamespace(to_ir=lambda: SimpleNamespace(json=lambda: json.dumps(constant)))
         assert aquila_rules_broken(bad) == ["local: start and end at 0", "local: range"]
 
+    @pytest.mark.parametrize("delta_local", [math.sqrt(3) * OMEGA, 125.0], ids=["ref", "125"])
+    def test_aquilas_rules_hold_after_the_sdks_discretize(self, delta_local: float) -> None:
+        """
+        Every program keeps Aquila's rules once ``discretize`` has put it on the 1 ns grid (#841).
+
+        A device runs ``program.discretize(device)``, which rounds each time
+        to Aquila's ``timeResolution`` of 1 ns on its own.  The 200 readout
+        times from 0.2005 to 0.3 µs put every other program's later points
+        half way between two ns.  With an edge of exactly 0.05 µs, the
+        ``float64`` ends of the closing edge then rounded apart at eight of
+        them, 0.2045 µs the first: an edge of 49 ns in the local series and
+        in Ω, a local slope of 125/0.049 = 2551 rad/µs² at 125 rad/µs.  With
+        ``EDGE`` = 51 ns, each end moved by at most 0.5 ns, every edge lasts
+        50, 51 or 52 ns, so the slope is at most ``Δ_local``/50 ns, 2500
+        rad/µs² at 125.
+        """
+        readout_times = tuple(round(0.2005 + 0.0005 * k, 4) for k in range(200))
+        fm = feature_map(
+            AtomRegister.chain(2, NEAR),
+            encoding=encoding(2, delta_local=delta_local),
+            readout_times=readout_times,
+        )
+        (row,) = export(fm, [[0.0, 0.0]])
+        edges_ns = set()
+        for program in row:
+            device = AnalogHamiltonianSimulation(
+                register=program.register.discretize(AQUILA_RESOLUTIONS),
+                hamiltonian=program.hamiltonian.discretize(AQUILA_RESOLUTIONS),
+            )
+            assert aquila_rules_broken(device) == []
+            drive, local = program.hamiltonian.terms
+            device_drive, device_local = device.hamiltonian.terms
+            for written, rounded in (
+                (local.magnitude.time_series, device_local.magnitude.time_series),
+                (drive.amplitude.time_series, device_drive.amplitude.time_series),
+            ):
+                times = rounded.times()
+                # Each time a whole number of ns, at most half a ns from the written one.
+                assert all(t % Decimal("1E-9") == 0 for t in times)
+                for t, w in zip(times, written.times(), strict=True):
+                    assert abs(float(t) - w) <= 0.5e-9 * (1 + 1e-9)
+                edges_ns |= {(times[1] - times[0]) * 10**9, (times[-1] - times[-2]) * 10**9}
+            values = device_local.magnitude.time_series.values()
+            assert values == pytest.approx([0.0, -delta_local * 1e6, -delta_local * 1e6, 0.0])
+        assert edges_ns <= {50, 51, 52}
+        assert 50 in edges_ns  # the rounding did take a ns off some edge
+
     @pytest.mark.parametrize("levels", [None, 3])
     def test_an_independent_propagation_of_the_program_gives_the_maps_features(
         self, levels: int | None
@@ -608,17 +682,14 @@ class TestRefusalsAndWarnings:
     def test_the_reference_programs_break_no_rule(self) -> None:
         # The programs of #822 broke "start and end at 0" and "values <= 0"; these break none.
         fm = feature_map(AtomRegister.chain(2, NEAR), encoding=encoding(2, levels=3))
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            to_braket_ahs(fm, [[0.0, 0.0]])
-        # Δ_local = 125 rad/µs is the edge of the range, at the slew bound over 0.05 µs.
+        export(fm, [[0.0, 0.0]])
+        # Δ_local = 125 rad/µs is the edge of the range: 2451 rad/µs² over 0.051 µs, and at
+        # most the slew bound over the 0.05 µs that discretize can leave of it.
         edge = feature_map(AtomRegister.chain(2, NEAR), encoding=encoding(2, delta_local=125.0))
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            to_braket_ahs(edge, [[0.0, 0.0]])
+        export(edge, [[0.0, 0.0]])
 
     def test_a_detuning_outside_the_range_is_named(self) -> None:
-        # 130 rad/µs: an edge of 130/2500 = 0.052 µs keeps the slew, not the range.
+        # 130 rad/µs: an edge of 130/2500 + 0.001 = 0.053 µs keeps the slew, not the range.
         large = feature_map(AtomRegister.chain(2, NEAR), encoding=encoding(2, delta_local=130.0))
         with pytest.warns(UserWarning, match="the exported programs break") as record:
             to_braket_ahs(large, [[0.0, 0.0]])
@@ -631,7 +702,7 @@ class TestRefusalsAndWarnings:
         assert warning.filename == __file__  # attributed to the caller
         (program,) = export_quietly(large, [[0.0, 0.0]])[0]
         magnitude = program.hamiltonian.terms[1].magnitude.time_series
-        assert magnitude.times()[1] == pytest.approx(130 / 2500 * 1e-6, rel=1e-15)
+        assert magnitude.times()[1] == pytest.approx(0.053e-6, rel=1e-15)
 
     def test_a_short_step_is_named(self) -> None:
         # A drive read 0.02 µs in holds the local detuning at -Δ_local for 0.02 µs < 0.05 µs.
@@ -644,13 +715,13 @@ class TestRefusalsAndWarnings:
         assert "duration" not in str(record[0].message)
 
     def test_a_program_longer_than_aquilas_is_named(self) -> None:
-        # The encoding lasts 3.95 µs, within 4; its program with both edges 4.05 µs.
+        # The encoding lasts 3.95 µs, within 4; its program with both edges 4.052 µs.
         slow = GlobalDrivePulseEncoding(
             2, omega=1.0, t=3.9, levels=None, t_ramp=0.05, n_ramp_segments=4
         )
         assert slow.device_violations() == []
         fm = feature_map(AtomRegister.chain(2, NEAR), encoding=slow)
-        with pytest.warns(UserWarning, match=r"duration: .* 4\.05 µs .* 4 µs"):
+        with pytest.warns(UserWarning, match=r"duration: .* 4\.052 µs .* 4 µs"):
             to_braket_ahs(fm, [[0.0, 0.0]])
 
     def test_without_the_sdk_the_error_names_the_extra(

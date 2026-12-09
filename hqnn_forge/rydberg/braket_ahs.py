@@ -143,9 +143,10 @@ device properties (as printed by the Braket examples'
 ``detuningRange`` ``[−1.25e8, 0]`` rad/s, ``detuningSlewRateMax``
 ``2.5e15`` rad/s² (2500 rad/µs²), ``siteCoefficientRange`` ``[0, 1]``,
 ``spacingRadialMin`` 4 µm between sites with a nonzero pattern entry, at
-most 256 such sites, and ``timeDeltaMin`` ``5E-8`` s (0.05 µs) between two
-points of the series, and in ``rydberg.rydbergGlobal`` ``detuningRange``
-``[−1.25e8, 1.25e8]`` rad/s and ``timeMax`` ``4E-6`` s.  The map holds
+most 256 such sites, ``timeDeltaMin`` ``5E-8`` s (0.05 µs) between two
+points of the series and ``timeResolution`` ``1E-9`` s (0.001 µs), and in
+``rydberg.rydbergGlobal`` ``detuningRange`` ``[−1.25e8, 1.25e8]`` rad/s,
+``timeMax`` ``4E-6`` s and the same ``timeDeltaMin`` and ``timeResolution``.  The map holds
 ``Δ_local > 0`` constant over the whole drive, ramps included; written as
 the local waveform, that would start and end at ``Δ_local`` and be positive
 (#822).  Two rewrites keep the rules, and change nothing the map computes:
@@ -191,20 +192,32 @@ So the edges change nothing the map computes, at any order in ``ε``: there
 is nothing for the map to simulate or approximate on them.  They lengthen
 the program by ``2ε``, and the device reads the atoms at ``t_k + 2ε`` with
 the populations of the map's ``t_k``.  On a device the edges are time in
-which an atom in ``|r⟩`` can decay (0.05 µs against lifetimes of tens of
+which an atom in ``|r⟩`` can decay (0.051 µs against lifetimes of tens of
 µs, *No decay* under *Hardware realism* in ``docs/rydberg-model.md``), and
 part of the faster decoherence AWS reports for programs with a local
 detuning: those are the device's, as its other noise is.
 
-**The edge's length** is the shortest the device allows::
+**The edge's length** is the shortest the device allows once the program
+is on the device's time grid::
 
-    ε = max(timeDeltaMin, Δ_local / detuningSlewRateMax)
-      = max(0.05 µs, Δ_local / (2500 rad/µs²))
+    ε = max(timeDeltaMin, Δ_local / detuningSlewRateMax) + r
+      = max(0.05 µs, Δ_local / (2500 rad/µs²)) + 0.001 µs
 
-so the edge's slope ``Δ_local / ε`` is at most the slew bound and its two
-points are at least ``timeDeltaMin`` apart.  For every ``Δ_local`` within
-the range, ``≤ 125`` rad/µs, ``ε = 0.05`` µs; the reference
-``Δ_local = √3 · 4π = 21.8`` rad/µs ramps at 435 rad/µs².
+with ``r = 0.001`` µs the ``timeResolution``.  A device runs
+``program.discretize(device)``, which rounds every time of every series on
+its own to the nearest multiple of ``r`` (``round(Decimal(t) / r) · r``),
+so each point moves by at most ``r/2`` and a step of ``g`` µs becomes a
+multiple of ``r`` no shorter than ``g − r``.  An edge of ``ε`` therefore
+lasts at least ``max(timeDeltaMin, Δ_local / detuningSlewRateMax)`` after
+the rounding: its two points stay ``timeDeltaMin`` apart, and its slope, at
+most ``Δ_local / (ε − r)``, stays within the slew bound.  An edge of
+exactly ``timeDeltaMin`` has no such margin: when ``t_k`` lies half way
+between two multiples of ``r``, the ``float64`` sums ``ε + t_k`` and
+``t_k + 2ε`` can round in opposite directions, and the closing edge becomes
+0.049 µs in the local series and in Ω's, a slope of 2551 rad/µs² at
+``Δ_local = 125`` rad/µs (#841).  For every ``Δ_local`` within the range,
+``≤ 125`` rad/µs, ``ε = 0.051`` µs, itself a multiple of ``r``; the
+reference ``Δ_local = √3 · 4π = 21.8`` rad/µs ramps at 427 rad/µs².
 ``Δ_global = Δ_local`` is constant over the whole program, without edges of
 its own: the guide's example program has a global detuning that starts and
 ends away from 0 (AWS, *Submit an analog program using QuEra Aquila*), and no
@@ -214,7 +227,14 @@ rule asks for more.
 it wrote, in rad/µs and µs, and names in one ``UserWarning`` each rule it
 breaks; the map's programs at ``Δ_local ≤ 125`` rad/µs, with readout times
 at least 0.05 µs and lasting at most 4 µs with the edges, break none, and
-give no warning:
+give no warning.  The check reads the times before ``discretize`` rounds
+them, and what it passes keeps the rules after the rounding too: the edges
+by the margin ``r`` of ``ε``; the hold at ``−Δ_local``, from ``ε`` (a
+multiple of ``r``, so not moved) to ``ε + t_k`` (moved by at most
+``r/2``), by lasting a multiple of ``r`` no shorter than ``t_k − r/2``,
+hence at least ``timeDeltaMin = 50 r`` whenever ``t_k ≥ timeDeltaMin``; and
+a program within 4 µs, a multiple of ``r``, by not rounding past it.  The
+rules:
 
 * *start and end at 0* and *values <= 0*: kept by construction, and
   checked all the same;
@@ -229,13 +249,16 @@ give no warning:
   edges.
 
 The bounds are compared with a relative allowance of ``10⁻¹²`` for
-``float64`` rounding (``ε = 0.05`` is not a binary fraction).  The register
+``float64`` rounding (``ε = 0.051`` is not a binary fraction).  The register
 and the drive are checked against Aquila by the existing checks, on
 request, as before: ``feature_map.register.device_violations(AQUILA_LIMITS)``
 and ``program.device_violations()`` for each of
 :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`.  The local
-``timeDeltaMin`` is not a field of :class:`~hqnn_forge.rydberg.DeviceLimits`;
-the drive's own ``timeDeltaMin`` is #836.
+``timeDeltaMin`` and the ``timeResolution`` are not fields of
+:class:`~hqnn_forge.rydberg.DeviceLimits`; the drive's own ``timeDeltaMin``
+is #836, and its own points ``ε + τ`` and ``ε + T_k``, off the grid of
+``r`` in general, are rounded by ``discretize`` as they were before the
+edges were added.
 
 Reading the results back
 ------------------------
@@ -325,6 +348,10 @@ _LOCAL_DETUNING_SLEW_MAX = 2500.0
 #: Aquila's ``rydberg.rydbergLocal.timeDeltaMin`` in µs (``5E-8`` s).
 _LOCAL_TIME_DELTA_MIN = 0.05
 
+#: Aquila's ``timeResolution`` in ``rydbergLocal`` and ``rydbergGlobal``, in µs (``1E-9`` s):
+#: the SDK's ``discretize`` rounds every time of a series to a multiple of it.
+_TIME_RESOLUTION = 0.001
+
 #: Relative allowance for ``float64`` rounding when a value is compared with a bound.
 _ROUNDING = 1e-12
 
@@ -349,10 +376,13 @@ def _edge(delta_local: float) -> float:
     """
     ``ε`` in µs, the edge on which the local detuning ramps between 0 and ``−Δ_local``.
 
-    ``max(timeDeltaMin, Δ_local / detuningSlewRateMax)`` (module docstring,
-    *Aquila's local detuning*): 0.05 µs for ``Δ_local ≤ 125`` rad/µs.
+    ``max(timeDeltaMin, Δ_local / detuningSlewRateMax) + timeResolution``
+    (module docstring, *Aquila's local detuning*): 0.051 µs for
+    ``Δ_local ≤ 125`` rad/µs, so that the edge keeps both bounds after the
+    SDK's ``discretize`` has moved each of its ends by up to half a
+    ``timeResolution``.
     """
-    return max(_LOCAL_TIME_DELTA_MIN, delta_local / _LOCAL_DETUNING_SLEW_MAX)
+    return max(_LOCAL_TIME_DELTA_MIN, delta_local / _LOCAL_DETUNING_SLEW_MAX) + _TIME_RESOLUTION
 
 
 def _local_detuning_violations(
