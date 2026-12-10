@@ -365,6 +365,36 @@ class TestDeviceLimits:
             position_resolution=0.01,
         )
 
+    def test_the_slew_bound_is_the_datasheets(self) -> None:
+        """
+        ``|dΩ/dt| ≤ 250`` rad/µs², kept beside the device properties' 400 (#824, #838).
+
+        Wurtz et al. (2023, §1.5) and ``rabiFrequencySlewRateMax`` ``2.5E14``
+        rad/s² in Aquila's Braket device properties before April 2024
+        (``4E14`` since); one rad/µs² is ``10¹²`` rad/s².
+        """
+        assert AQUILA_LIMITS.omega_slew_max * 1e12 == 2.5e14
+
+    def test_at_the_reference_omega_the_slew_bound_also_keeps_time_delta_min(self) -> None:
+        """
+        The reason 250 stays until ``DeviceLimits`` holds ``timeDeltaMin`` (#836).
+
+        Aquila's waveform points are at least 0.05 µs apart, so a one-segment
+        edge of 0.0499 µs is refused by the device.  At ``Ω = 4π`` its slope is
+        ``4π / 0.0499 = 251.83`` rad/µs², above 250 and below 400: flagged
+        under ``AQUILA_LIMITS``, passed under the device properties' 400.
+        Within 400 no edge at ``Ω ≤ 15.8`` needs to reach 0.05 µs
+        (``15.8 / 400 = 0.0395``), while within 250 every edge at
+        ``Ω ≥ 250 · 0.05 = 12.5`` does.
+        """
+        short = device_encoding(t_ramp=0.0499, n_ramp_segments=1)
+        assert short.device_violations() == [
+            "omega_slew_max: Ω / t_ramp = 251.831 rad/µs² exceeds 250 rad/µs²"
+        ]
+        current = DeviceLimits(15.8, 125.0, 4.0, 400.0)
+        assert short.device_violations(current) == []
+        assert AQUILA_LIMITS.omega_max / 400.0 < 0.05 <= 12.5 / AQUILA_LIMITS.omega_slew_max
+
     def test_the_register_fields_default_to_no_bound(self) -> None:
         """A pulse-only ``DeviceLimits``, as written before #783, bounds no register."""
         pulse_only = DeviceLimits(15.8, 125.0, 4.0, 250.0)
