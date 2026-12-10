@@ -857,6 +857,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   linear loss at `V/Ω = 1`, `γ/Ω = 0` is −0.183 there (Holm p 0.0509), its MLP gain at
   `V/Ω = 10`, `γ/Ω = 1` +0.013 (Holm p 1.0000). Its own tables and its significance statements
   for its 13 folds are unchanged (#754, #757)
+- `pennylane-lightning` is capped below 0.46, in the runtime dependencies (`pennylane` installs
+  it anyway) and in the `lightning` extra. Its 0.46 release candidates, and its nightlies from
+  0.46.0.dev51 on, require `pennylane2`, PennyLane under a new top-level module that is not on
+  PyPI, and register `lightning.qubit` with it only, so the `pennylane` this library imports
+  would no longer find the device and `"auto"` would fall back to `default.qubit` above 12
+  qubits. Support for `pennylane2` is #839 (#835, #840)
+- `AQUILA_LIMITS` and *Hardware realism* in `docs/rydberg-model.md` give both sources of
+  Aquila's Rabi slew bound: the datasheet's 250 rad/µs², also the Braket device properties'
+  value before April 2024, which `omega_slew_max` keeps, and the 400 rad/µs² the properties give
+  since. 250 stays until `DeviceLimits` checks the 0.05 µs `timeDeltaMin` (#836, #838): within
+  400 an edge at any `Ω ≤ 15.8 rad/µs` may be shorter than that (#824, #837)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same

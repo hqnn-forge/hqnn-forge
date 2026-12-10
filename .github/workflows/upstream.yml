@@ -12,6 +12,12 @@ name: Upstream PennyLane
 #   pre-release -- the newest (pre-)release of each on PyPI (pip --pre)
 #   nightly     -- the nightly dev builds PennyLane publishes to TestPyPI
 #
+# PennyLane continues as pennylane2, a new top-level module; the pennylane
+# nightlies ended at 0.46.0.dev167.  The library imports pennylane and caps
+# pennylane-lightning below 0.46, the first version that requires pennylane2
+# (pyproject.toml, #835), so the nightly leg stays on the pennylane line until
+# the library supports pennylane2 (#839).
+#
 # A failure never blocks a PR.  On the schedule or a manual run it opens one
 # tracking issue per source, or comments on the open one; the run on a PR that
 # edits this file only proves the workflow itself works, so there a test
@@ -58,7 +64,7 @@ jobs:
       with:
         persist-credentials: false
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         python-version: "3.12"
     - name: Install the package and its test dependencies
@@ -72,9 +78,13 @@ jobs:
         else
           # --no-deps: only these two packages come from TestPyPI.  Anything
           # else resolved there would be whatever someone uploaded under that
-          # name.
+          # name.  pennylane-lightning 0.46.0.dev51 and later require
+          # pennylane2 and register lightning.qubit with it only, so pennylane
+          # cannot create the device from them; dev50 is the last build for
+          # pennylane.  The step after the next checks that the pair works.
           uv pip install --upgrade --prerelease allow --no-deps \
-            --index-url https://test.pypi.org/simple/ pennylane pennylane-lightning
+            --index-url https://test.pypi.org/simple/ \
+            pennylane "pennylane-lightning<0.46.0.dev51"
           # Their own requirements, which a nightly can add to (it gained jax),
           # then come from PyPI: read from the installed metadata, without the
           # two packages themselves, which PyPI would replace with a release.
@@ -102,6 +112,37 @@ jobs:
         # Unsatisfied requirements of the new builds are reported, not fatal:
         # the tests below show whether they matter.
         uv pip check || true
+    # A pennylane-lightning that registers with another PennyLane installs
+    # without an error, and the lightning tests below then fail, which a PR run
+    # leaves green (#835).  So the pair is checked here, where a failure fails
+    # the check.  RX(x)|0> = cos(x/2)|0> - i sin(x/2)|1>, so
+    # <Z> = cos^2(x/2) - sin^2(x/2) = cos x, and d<Z>/dx = -sin x.  The torch
+    # interface returns single precision here (PennyLane 0.45.1 too), so the
+    # tolerance is 1e-6, about 17 times the float32 spacing (6e-8) at both values.
+    - name: Check that lightning.qubit works with the installed PennyLane
+      run: |
+        uv run --no-sync python - <<'PY'
+        import math
+
+        import pennylane as qml
+        import torch
+
+        dev = qml.device("lightning.qubit", wires=1)
+
+
+        @qml.qnode(dev, interface="torch", diff_method="adjoint")
+        def z(x):
+            qml.RX(x, wires=0)
+            return qml.expval(qml.PauliZ(0))
+
+
+        x = torch.tensor(0.7, dtype=torch.float64, requires_grad=True)
+        value = z(x)
+        value.backward()
+        print(f"{dev.name}: <Z> = {value.item()!r}, d<Z>/dx = {x.grad.item()!r}")
+        assert math.isclose(value.item(), math.cos(0.7), abs_tol=1e-6), value
+        assert math.isclose(x.grad.item(), -math.sin(0.7), abs_tol=1e-6), x.grad
+        PY
     # As in tests.yml, a skip not marked may_skip fails.  The lightning tests
     # skip whenever lightning.qubit cannot be created, so without this a
     # lightning build that breaks against PennyLane would pass as skips.
