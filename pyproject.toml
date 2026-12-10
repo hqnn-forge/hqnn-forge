@@ -100,6 +100,14 @@ sklearn = [
     "scikit-learn>=1.6; python_version < '3.14'",
     "scikit-learn>=1.7.2; python_version >= '3.14'",
 ]
+braket = [
+    # hqnn_forge.rydberg.to_braket_ahs, and the local simulator braket_ahs that
+    # tests/test_rydberg_braket.py cross-checks the feature map against; imported
+    # inside to_braket_ahs only. Pure Python, one floor for every interpreter:
+    # 1.82.0 is the first release without numpy<2 (up to 1.81.1); 1.70 and older
+    # import pkg_resources, which current setuptools no longer ships.
+    "amazon-braket-sdk>=1.82.0",
+]
 examples = [
     # dataset generation in examples, and hqnn_forge.sklearn; floors as in sklearn
     "scikit-learn>=1.6; python_version < '3.14'",
