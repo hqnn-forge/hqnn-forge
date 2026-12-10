@@ -1130,7 +1130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header-only grid per head and baseline and an empty table *The other arms*, which read as if
   the comparisons had been run. With one baseline only its grids and its column are printed,
   and `--long` leaves out an empty arm − baseline table. The Holm family is unchanged, and a
-  group with both baselines prints what it printed before (#830, #844)
+  group with both baselines prints what it printed before, less a grid or table that had no
+  rows (#830, #844)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
