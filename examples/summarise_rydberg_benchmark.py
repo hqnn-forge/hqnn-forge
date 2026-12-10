@@ -1413,8 +1413,10 @@ def summarise(
     the table of the other arms; with one baseline, its grids and its column
     only.  No grid or table of the baselines is printed without rows, with
     ``long`` neither (#830); a group with both prints what it printed before,
-    less the grids and the table of the other arms that had no rows (a head
-    of arm A missing from one geometry, or no arm but A compared).
+    less a grid or table that had no rows: the grids of a head of arm A
+    missing from one geometry, the table of the other arms when no arm but A
+    is compared, and with ``long`` the arm − baseline table of a group of arm
+    C only.
 
     Raises
     ------
