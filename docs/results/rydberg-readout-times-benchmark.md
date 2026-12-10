@@ -281,12 +281,12 @@ Measured on the laptop of *Setup*, one run at a time, at commit `2f49289`.
   arm against the classical baselines* of its own summary is one line that says so (#830). The
   part left out is the section of `K5 --against π` on
   Iranian Churn that says #502's file also holds a positive control, "not compared". In the
-  `--against` tables the summariser calls the positional file "device" and the other
-  "ideal" (#829); here both are ideal runs, and every difference is the first file named
-  minus the second. Columns and marks are those of #502's note: `n` folds, the 95 %
-  t-interval, `dim` and `params`, the seconds of feature simulation, and per comparison the
-  mean MCC difference with its Holm-adjusted p-value (✓: at most α = 0.05 in its own
-  family).
+  `--against` tables the headings name the two files, and every difference is the first file
+  named minus the second (#829; the "device" and "ideal" of *Pre-registration* are the
+  summariser's headings before it). Columns and marks are those of #502's note: `n` folds,
+  the 95 % t-interval, `dim` and `params`, the seconds of feature simulation, and per
+  comparison the mean MCC difference with its Holm-adjusted p-value (✓: at most α = 0.05 in
+  its own family).
 
 ### Positive control
 
@@ -454,11 +454,11 @@ Head `mlp`:
 
 #### F3: `K5` against `5π, K = 1`
 
-Device − ideal, paired by fold: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_readout_times_control_k1.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
+Paired by fold: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_readout_times_control_k1.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
 
 Rows of one file only, not compared: none.
 
-##### Every row: device − ideal (MCC, paired by fold)
+##### Every row: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_readout_times_control_k1.jsonl.xz` (MCC, paired by fold)
 
 Mean ΔMCC = `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_readout_times_control_k1.jsonl.xz` over the folds (exact two-sided Wilcoxon p and Holm-adjusted p; ✓: at most α).
 
@@ -485,7 +485,7 @@ Mean ΔMCC = `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/
 | B/mlp γ/Ω=0 | 13 | +0.228 | 13 | 2.44e-04 | 2.44e-04 | 0.0088 **✓** | +1.00 |
 | B/mlp γ/Ω=0.1 | 13 | +0.221 | 13 | 4.88e-04 | 2.44e-04 | 0.0088 **✓** | +0.98 |
 
-##### A − B: device − ideal (MCC, paired by fold)
+##### A − B: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_readout_times_control_k1.jsonl.xz` (MCC, paired by fold)
 
 Mean Δ(A − B) = (A − B in `docs/results/rydberg_readout_times_control_k5.jsonl.xz`) − (A − B in `docs/results/rydberg_readout_times_control_k1.jsonl.xz`) over the folds (Holm-adjusted p; ✓: at most α).
 
@@ -509,11 +509,11 @@ Head `mlp`:
 
 #### F4: `K5` against the published lines (`π`)
 
-Device − ideal, paired by fold: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_features_geometries_control_chain.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
+Paired by fold: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_features_geometries_control_chain.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
 
 Rows of one file only, not compared: in `docs/results/rydberg_readout_times_control_k5.jsonl.xz` none, in `docs/results/rydberg_features_geometries_control_chain.jsonl.xz` 49 (A/linear chain V/Ω=0.1 γ/Ω=0, A/linear chain V/Ω=0.3 γ/Ω=0, A/linear chain V/Ω=30 γ/Ω=0, A/linear chain V/Ω=0.1 γ/Ω=0.1, A/linear chain V/Ω=0.3 γ/Ω=0.1, A/linear chain V/Ω=30 γ/Ω=0.1, A/linear chain V/Ω=0.1 γ/Ω=1, A/linear chain V/Ω=0.3 γ/Ω=1, A/linear chain V/Ω=1 γ/Ω=1, A/linear chain V/Ω=3 γ/Ω=1, A/linear chain V/Ω=10 γ/Ω=1, A/linear chain V/Ω=30 γ/Ω=1, A/linear chain V/Ω=100 γ/Ω=1, A/linear chain V/Ω=0.1 γ/Ω=10, A/linear chain V/Ω=0.3 γ/Ω=10, A/linear chain V/Ω=1 γ/Ω=10, A/linear chain V/Ω=3 γ/Ω=10, A/linear chain V/Ω=10 γ/Ω=10, A/linear chain V/Ω=30 γ/Ω=10, A/linear chain V/Ω=100 γ/Ω=10, A/mlp chain V/Ω=0.1 γ/Ω=0, A/mlp chain V/Ω=0.3 γ/Ω=0, A/mlp chain V/Ω=30 γ/Ω=0, A/mlp chain V/Ω=0.1 γ/Ω=0.1, A/mlp chain V/Ω=0.3 γ/Ω=0.1, A/mlp chain V/Ω=30 γ/Ω=0.1, A/mlp chain V/Ω=0.1 γ/Ω=1, A/mlp chain V/Ω=0.3 γ/Ω=1, A/mlp chain V/Ω=1 γ/Ω=1, A/mlp chain V/Ω=3 γ/Ω=1, A/mlp chain V/Ω=10 γ/Ω=1, A/mlp chain V/Ω=30 γ/Ω=1, A/mlp chain V/Ω=100 γ/Ω=1, A/mlp chain V/Ω=0.1 γ/Ω=10, A/mlp chain V/Ω=0.3 γ/Ω=10, A/mlp chain V/Ω=1 γ/Ω=10, A/mlp chain V/Ω=3 γ/Ω=10, A/mlp chain V/Ω=10 γ/Ω=10, A/mlp chain V/Ω=30 γ/Ω=10, A/mlp chain V/Ω=100 γ/Ω=10, B/linear γ/Ω=1, B/linear γ/Ω=10, B/mlp γ/Ω=1, B/mlp γ/Ω=10, C/linear, C/mlp, D/linear, D/mlp, D-hybrid/hybrid).
 
-##### Every row: device − ideal (MCC, paired by fold)
+##### Every row: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_features_geometries_control_chain.jsonl.xz` (MCC, paired by fold)
 
 Mean ΔMCC = `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_features_geometries_control_chain.jsonl.xz` over the folds (exact two-sided Wilcoxon p and Holm-adjusted p; ✓: at most α).
 
@@ -540,7 +540,7 @@ Mean ΔMCC = `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/
 | B/mlp γ/Ω=0 | 13 | -0.056 | 13 | 0.1465 | 2.44e-04 | 1.0000 | -0.47 |
 | B/mlp γ/Ω=0.1 | 13 | -0.021 | 12 | 0.7910 | 4.88e-04 | 1.0000 | -0.10 |
 
-##### A − B: device − ideal (MCC, paired by fold)
+##### A − B: `docs/results/rydberg_readout_times_control_k5.jsonl.xz` − `docs/results/rydberg_features_geometries_control_chain.jsonl.xz` (MCC, paired by fold)
 
 Mean Δ(A − B) = (A − B in `docs/results/rydberg_readout_times_control_k5.jsonl.xz`) − (A − B in `docs/results/rydberg_features_geometries_control_chain.jsonl.xz`) over the folds (Holm-adjusted p; ✓: at most α).
 
@@ -645,11 +645,11 @@ Head `mlp`:
 
 #### F6: `K5+pairs` against `K5`
 
-Device − ideal, paired by fold: `docs/results/rydberg_readout_times_control_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_control_k5.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
+Paired by fold: `docs/results/rydberg_readout_times_control_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_control_k5.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
 
 Rows of one file only, not compared: none.
 
-##### Every row: device − ideal (MCC, paired by fold)
+##### Every row: `docs/results/rydberg_readout_times_control_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_control_k5.jsonl.xz` (MCC, paired by fold)
 
 Mean ΔMCC = `docs/results/rydberg_readout_times_control_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_control_k5.jsonl.xz` over the folds (exact two-sided Wilcoxon p and Holm-adjusted p; ✓: at most α).
 
@@ -676,7 +676,7 @@ Mean ΔMCC = `docs/results/rydberg_readout_times_control_k5_pairs.jsonl.xz` − 
 | B/mlp γ/Ω=0 | 13 | +0.019 | 13 | 0.7354 | 2.44e-04 | 1.0000 | +0.12 |
 | B/mlp γ/Ω=0.1 | 13 | -0.053 | 12 | 0.0771 | 4.88e-04 | 1.0000 | -0.59 |
 
-##### A − B: device − ideal (MCC, paired by fold)
+##### A − B: `docs/results/rydberg_readout_times_control_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_control_k5.jsonl.xz` (MCC, paired by fold)
 
 Mean Δ(A − B) = (A − B in `docs/results/rydberg_readout_times_control_k5_pairs.jsonl.xz`) − (A − B in `docs/results/rydberg_readout_times_control_k5.jsonl.xz`) over the folds (Holm-adjusted p; ✓: at most α).
 
@@ -864,11 +864,11 @@ Head `mlp`:
 
 #### F3: `K5` against `5π, K = 1`
 
-Device − ideal, paired by fold: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k1.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
+Paired by fold: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k1.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
 
 Rows of one file only, not compared: none.
 
-##### Every row: device − ideal (MCC, paired by fold)
+##### Every row: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k1.jsonl.xz` (MCC, paired by fold)
 
 Mean ΔMCC = `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k1.jsonl.xz` over the folds (exact two-sided Wilcoxon p and Holm-adjusted p; ✓: at most α).
 
@@ -895,7 +895,7 @@ Mean ΔMCC = `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/re
 | B/mlp γ/Ω=0 | 13 | +0.093 | 13 | 2.44e-04 | 2.44e-04 | 0.0088 **✓** | +1.00 |
 | B/mlp γ/Ω=0.1 | 13 | +0.083 | 13 | 0.0012 | 2.44e-04 | 0.0134 **✓** | +0.93 |
 
-##### A − B: device − ideal (MCC, paired by fold)
+##### A − B: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k1.jsonl.xz` (MCC, paired by fold)
 
 Mean Δ(A − B) = (A − B in `docs/results/rydberg_readout_times_churn_k5.jsonl.xz`) − (A − B in `docs/results/rydberg_readout_times_churn_k1.jsonl.xz`) over the folds (Holm-adjusted p; ✓: at most α).
 
@@ -919,11 +919,11 @@ Head `mlp`:
 
 #### F4: `K5` against the published lines (`π`)
 
-Device − ideal, paired by fold: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_features_benchmark.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
+Paired by fold: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_features_benchmark.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
 
 Rows of one file only, not compared: in `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` none, in `docs/results/rydberg_features_benchmark.jsonl.xz` 49 (A/linear chain V/Ω=0.1 γ/Ω=0, A/linear chain V/Ω=0.3 γ/Ω=0, A/linear chain V/Ω=30 γ/Ω=0, A/linear chain V/Ω=0.1 γ/Ω=0.1, A/linear chain V/Ω=0.3 γ/Ω=0.1, A/linear chain V/Ω=30 γ/Ω=0.1, A/linear chain V/Ω=0.1 γ/Ω=1, A/linear chain V/Ω=0.3 γ/Ω=1, A/linear chain V/Ω=1 γ/Ω=1, A/linear chain V/Ω=3 γ/Ω=1, A/linear chain V/Ω=10 γ/Ω=1, A/linear chain V/Ω=30 γ/Ω=1, A/linear chain V/Ω=100 γ/Ω=1, A/linear chain V/Ω=0.1 γ/Ω=10, A/linear chain V/Ω=0.3 γ/Ω=10, A/linear chain V/Ω=1 γ/Ω=10, A/linear chain V/Ω=3 γ/Ω=10, A/linear chain V/Ω=10 γ/Ω=10, A/linear chain V/Ω=30 γ/Ω=10, A/linear chain V/Ω=100 γ/Ω=10, A/mlp chain V/Ω=0.1 γ/Ω=0, A/mlp chain V/Ω=0.3 γ/Ω=0, A/mlp chain V/Ω=30 γ/Ω=0, A/mlp chain V/Ω=0.1 γ/Ω=0.1, A/mlp chain V/Ω=0.3 γ/Ω=0.1, A/mlp chain V/Ω=30 γ/Ω=0.1, A/mlp chain V/Ω=0.1 γ/Ω=1, A/mlp chain V/Ω=0.3 γ/Ω=1, A/mlp chain V/Ω=1 γ/Ω=1, A/mlp chain V/Ω=3 γ/Ω=1, A/mlp chain V/Ω=10 γ/Ω=1, A/mlp chain V/Ω=30 γ/Ω=1, A/mlp chain V/Ω=100 γ/Ω=1, A/mlp chain V/Ω=0.1 γ/Ω=10, A/mlp chain V/Ω=0.3 γ/Ω=10, A/mlp chain V/Ω=1 γ/Ω=10, A/mlp chain V/Ω=3 γ/Ω=10, A/mlp chain V/Ω=10 γ/Ω=10, A/mlp chain V/Ω=30 γ/Ω=10, A/mlp chain V/Ω=100 γ/Ω=10, B/linear γ/Ω=1, B/linear γ/Ω=10, B/mlp γ/Ω=1, B/mlp γ/Ω=10, C/linear, C/mlp, D/linear, D/mlp, D-hybrid/hybrid).
 
-##### Every row: device − ideal (MCC, paired by fold)
+##### Every row: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_features_benchmark.jsonl.xz` (MCC, paired by fold)
 
 Mean ΔMCC = `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_features_benchmark.jsonl.xz` over the folds (exact two-sided Wilcoxon p and Holm-adjusted p; ✓: at most α).
 
@@ -950,7 +950,7 @@ Mean ΔMCC = `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/re
 | B/mlp γ/Ω=0 | 13 | +0.042 | 13 | 0.0171 | 2.44e-04 | 0.4102 | +0.74 |
 | B/mlp γ/Ω=0.1 | 13 | +0.073 | 13 | 0.0012 | 2.44e-04 | 0.0366 **✓** | +0.93 |
 
-##### A − B: device − ideal (MCC, paired by fold)
+##### A − B: `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` − `docs/results/rydberg_features_benchmark.jsonl.xz` (MCC, paired by fold)
 
 Mean Δ(A − B) = (A − B in `docs/results/rydberg_readout_times_churn_k5.jsonl.xz`) − (A − B in `docs/results/rydberg_features_benchmark.jsonl.xz`) over the folds (Holm-adjusted p; ✓: at most α).
 
@@ -1055,11 +1055,11 @@ Head `mlp`:
 
 #### F6: `K5+pairs` against `K5`
 
-Device − ideal, paired by fold: `docs/results/rydberg_readout_times_churn_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
+Paired by fold: `docs/results/rydberg_readout_times_churn_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` (`--against`).  Folds per comparison: [13].  Holm family: 36 comparisons at α = 0.05, first threshold α/m = 0.0014; its own, apart from the family of each file's summary.
 
 Rows of one file only, not compared: none.
 
-##### Every row: device − ideal (MCC, paired by fold)
+##### Every row: `docs/results/rydberg_readout_times_churn_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` (MCC, paired by fold)
 
 Mean ΔMCC = `docs/results/rydberg_readout_times_churn_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` over the folds (exact two-sided Wilcoxon p and Holm-adjusted p; ✓: at most α).
 
@@ -1086,7 +1086,7 @@ Mean ΔMCC = `docs/results/rydberg_readout_times_churn_k5_pairs.jsonl.xz` − `d
 | B/mlp γ/Ω=0 | 13 | +0.021 | 13 | 0.2163 | 2.44e-04 | 1.0000 | +0.41 |
 | B/mlp γ/Ω=0.1 | 13 | +0.033 | 13 | 0.0942 | 2.44e-04 | 1.0000 | +0.54 |
 
-##### A − B: device − ideal (MCC, paired by fold)
+##### A − B: `docs/results/rydberg_readout_times_churn_k5_pairs.jsonl.xz` − `docs/results/rydberg_readout_times_churn_k5.jsonl.xz` (MCC, paired by fold)
 
 Mean Δ(A − B) = (A − B in `docs/results/rydberg_readout_times_churn_k5_pairs.jsonl.xz`) − (A − B in `docs/results/rydberg_readout_times_churn_k5.jsonl.xz`) over the folds (Holm-adjusted p; ✓: at most α).
 

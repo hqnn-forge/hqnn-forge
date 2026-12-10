@@ -1859,7 +1859,7 @@ def test_a_shift_of_one_row_pairs_to_the_shift_at_the_exact_floor(
     assert capsys.readouterr().out == text + "\n"
     assert text.startswith("## toy\n")
     assert (
-        "Device − ideal, paired by fold: `device.jsonl` − `ideal.jsonl` (`--against`).  "
+        "Paired by fold: `device.jsonl` − `ideal.jsonl` (`--against`).  "
         "Folds per comparison: [13].  Holm family: 7 comparisons at α = 0.05, first threshold "
         "α/m = 0.0071; its own, apart from the family of each file's summary."
     ) in text
@@ -1876,6 +1876,54 @@ def test_a_shift_of_one_row_pairs_to_the_shift_at_the_exact_floor(
         "| A/linear chain V/Ω=1 γ/Ω=0 | B/linear γ/Ω=0 | 13 | +0.020 | 13 | 2.44e-04 | "
         "2.44e-04 | 0.0017 **✓** | +1.00 |"
     ) in text
+
+
+def test_the_against_headings_name_the_two_files(capsys: pytest.CaptureFixture[str]) -> None:
+    """
+    #829: two ideal runs of the same folds, as #821's note pairs five readouts against one,
+    are no device − ideal.  The section's first line and every table heading name the
+    difference by the two files, the positional file first, and no line calls either run the
+    device or the ideal one; ``--against`` takes ``OTHER``.  The numbers are those of
+    :func:`test_a_shift_of_one_row_pairs_to_the_shift_at_the_exact_floor`, whose device run
+    is this ``k5.jsonl`` under a device model: one row +0.02 in all 13 folds, Holm
+    ``7 · 2/2^13 = 0.0017``.
+    """
+    ideal, _ = _ideal_and_device()
+    k5 = [
+        {**r, "mcc": r["mcc"] + 0.02} if r["arm"] == "A" and r["v_over_omega"] == 1.0 else r
+        for r in ideal
+    ]
+    files = {"k5.jsonl": k5, "k1.jsonl": ideal}
+    text: str = summary.main(
+        ["k5.jsonl", "--against", "k1.jsonl", "--long"], read=lambda p: files[str(p)]
+    )
+    assert capsys.readouterr().out == text + "\n"
+    lines = text.split("\n")
+    assert lines[:3] == [
+        "## toy",
+        "",
+        (
+            "Paired by fold: `k5.jsonl` − `k1.jsonl` (`--against`).  Folds per comparison: "
+            "[13].  Holm family: 7 comparisons at α = 0.05, first threshold α/m = 0.0071; its "
+            "own, apart from the family of each file's summary."
+        ),
+    ]
+    assert [line for line in lines if line.startswith("#")] == [
+        "## toy",
+        "### Every row: `k5.jsonl` − `k1.jsonl` (MCC, paired by fold)",
+        "### A − B: `k5.jsonl` − `k1.jsonl` (MCC, paired by fold)",
+        "### Every A − B comparison",
+    ]
+    assert "device" not in text.lower() and "ideal" not in text.lower()
+    assert (
+        "| A/linear chain V/Ω=1 γ/Ω=0 | 13 | +0.020 | 13 | 2.44e-04 | 2.44e-04 | "
+        "0.0017 **✓** | +1.00 |"
+    ) in text
+    assert "| 1 | +0.020 (0.0017 ✓) |" in text
+    with pytest.raises(SystemExit):
+        summary.main(["--help"])
+    usage = capsys.readouterr().out
+    assert "[--against OTHER]" in usage and "IDEAL" not in usage
 
 
 def _six_folds(arm: str, mccs: list[float], **where: Any) -> list[dict[str, Any]]:
