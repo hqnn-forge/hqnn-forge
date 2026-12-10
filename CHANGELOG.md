@@ -1135,6 +1135,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `2^25`, whose rounding is `7.45e-9`. The message names the last count tried, the next one,
   their solver steps, counted where the start's message counts them, and their roundings.
   Every count returned now has its rounding at most `tol` (#818, #833)
+- `examples/summarise_rydberg_benchmark.py` prints, for a group without arm C (neither
+  `C/linear` nor `C/mlp`, as a run of `--arms A B`), one line under *Every arm against the
+  classical baselines* saying that no arm is compared with a baseline. It used to print a
+  header-only grid per head and baseline and an empty table *The other arms*, which read as if
+  the comparisons had been run. With one baseline only its grids and its column are printed,
+  and `--long` leaves out an empty arm − baseline table. The Holm family is unchanged, and a
+  group with both baselines prints what it printed before, less a grid or table that had no
+  rows (#830, #844)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

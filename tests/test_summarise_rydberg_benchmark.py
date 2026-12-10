@@ -242,6 +242,140 @@ def test_summarise_prints_the_tracking_correlation() -> None:
     assert "| 1 | 0 | 1.000 | 1.000 | 2.000 | 0.500 |" in text
 
 
+# ---------------------------------------------------------------------------
+# A group without a classical baseline (#830)
+# ---------------------------------------------------------------------------
+
+#: Six folds of arm B, and arm A at two grid points as B plus a difference per fold: at
+#: ``V/Ω = 1`` the differences of :func:`test_a_hand_built_difference_and_its_exact_p_are_reproduced`
+#: (ranks of ``|d|`` 5, 1, 3, 4, 2, 6, the one negative of rank 1: ``p = 2 · 2/2^6 = 1/16``),
+#: at ``V/Ω = 10`` six positive ones (``p = 2/2^6 = 1/32``).
+NO_C_B = [0.10, 0.12, 0.08, 0.11, 0.09, 0.10]
+NO_C_D1 = [0.05, -0.01, 0.03, 0.04, 0.02, 0.06]
+NO_C_D10 = [0.11, 0.12, 0.13, 0.14, 0.15, 0.16]
+
+
+def _without_c() -> list[dict[str, Any]]:
+    """Arms A and B only, as a run with ``--arms A B``: no baseline row."""
+    return (
+        _six_folds("A", [b + d for b, d in zip(NO_C_B, NO_C_D1, strict=True)], v=1.0, gamma=0.0)
+        + _six_folds(
+            "A", [b + d for b, d in zip(NO_C_B, NO_C_D10, strict=True)], v=10.0, gamma=0.0
+        )
+        + _six_folds("B", NO_C_B, v=1.0, gamma=0.0)
+    )
+
+
+def _empty_tables(text: str) -> list[int]:
+    """The line numbers of every Markdown table separator (``|---|…``) with no row under it."""
+    lines = text.splitlines()
+    return [
+        n
+        for n, line in enumerate(lines)
+        if line.startswith("|---") and not (n + 1 < len(lines) and lines[n + 1].startswith("|"))
+    ]
+
+
+def _baseline_section(text: str) -> str:
+    """The body of *Every arm against the classical baselines*, up to the next ``###`` heading."""
+    heading = "### Every arm against the classical baselines (MCC, paired by fold)\n\n"
+    assert text.count(heading) == 1
+    return text.split(heading, 1)[1].split("\n### ", 1)[0]
+
+
+def test_a_file_without_arm_c_says_so_in_one_line_and_prints_no_empty_table() -> None:
+    """
+    #830: a group of arms A and B only has no baseline row, so the section of the baselines
+    is the one line that says so, and no table is printed without rows, with ``--long`` too.
+    Its Holm family is A − B only, as before: ``m = 2``, raw ``p`` ``1/16`` and ``1/32``
+    (:data:`NO_C_D1`, :data:`NO_C_D10`), so Holm gives ``2 · 1/32 = 1/16`` to the smaller
+    and ``max(1/16, 1 · 1/16) = 1/16`` to the larger; both are checked against the sign-flip
+    enumeration :func:`_signed_rank_p` and :func:`_holm` as well.
+    """
+    records = _without_c()
+    family = summary.comparisons(summary._rows(records))
+    assert [(c["kind"], c["a"][3]) for c in family] == [("A − B", 1.0), ("A − B", 10.0)]
+    assert [c["p"] for c in family] == pytest.approx([1 / 16, 1 / 32])
+    assert [c["p_holm"] for c in family] == pytest.approx([1 / 16, 1 / 16])
+    brute = np.array([_signed_rank_p(np.array(d)) for d in (NO_C_D1, NO_C_D10)], dtype=np.float64)
+    assert brute.tolist() == pytest.approx([1 / 16, 1 / 32])
+    assert [c["p_holm"] for c in family] == pytest.approx(_holm(brute).tolist())
+
+    for long in (False, True):
+        text = summary.summarise(records, permutations=99, long=long)
+        assert "Holm family: 2 comparisons at α = 0.05, first threshold α/m = 0.0250." in text
+        assert "| 1 | +0.032 (0.0625) |" in text and "| 10 | +0.135 (0.0625) |" in text
+        assert _baseline_section(text) == (
+            "(no arm C lines, so no arm is compared with a classical baseline)\n"
+        )
+        assert "against C/" not in text and "The other arms" not in text
+        assert _empty_tables(text) == []
+    # --long: the A − B rows, and no table of arm − baseline comparisons.
+    assert text.count("| comparison | against |") == 1
+    assert "| A/linear V/Ω=1 γ/Ω=0 | B/linear γ/Ω=0 | 6 | +0.032 | 6 | 0.0625 |" in text
+
+
+def test_one_baseline_prints_only_its_grids_and_column() -> None:
+    """
+    #830: with C/linear but no C/mlp, the section prints the grids against C/linear only and
+    the other arms against it only, no grid or column of the missing baseline.  C scores 0 in
+    every fold, so A at both grid points and B beat it in all six (``p = 1/32`` each), and the
+    family is ``m = 5``: raw ``1/16, 1/32, 1/32, 1/32, 1/32``, Holm ``5 · 1/32`` for the four
+    smallest and ``max(5/32, 1 · 1/16) = 5/32`` for the last.
+    """
+    records = _without_c() + _six_folds("C", [0.0] * 6)
+    family = summary.comparisons(summary._rows(records))
+    assert [(c["kind"], c["a"][0], c["b"][0]) for c in family] == [
+        ("A − B", "A", "B"),
+        ("arm − baseline", "A", "C"),
+        ("A − B", "A", "B"),
+        ("arm − baseline", "A", "C"),
+        ("arm − baseline", "B", "C"),
+    ]
+    assert [c["p"] for c in family] == pytest.approx([1 / 16] + [1 / 32] * 4)
+    assert [c["p_holm"] for c in family] == pytest.approx([5 / 32] * 5)
+    text = summary.summarise(records, permutations=99, long=True)
+    assert "Holm family: 5 comparisons" in text
+    assert _baseline_section(text) == (
+        "Mean ΔMCC = arm − baseline (Holm-adjusted p; ✓: at most α).\n\n"
+        "Arm A, head `linear`, against C/linear:\n\n"
+        "| V/Ω | γ/Ω = 0 |\n|---|---|\n| 1 | +0.132 (0.1562) |\n| 10 | +0.235 (0.1562) |\n\n"
+        "The other arms:\n\n"
+        "| arm | against C/linear |\n|---|---|\n| B/linear γ/Ω=0 | +0.100 (0.1562) |\n"
+    )
+    assert "C/mlp" not in text
+    assert _empty_tables(text) == []
+
+
+def test_a_head_missing_from_one_geometry_prints_no_empty_baseline_grid() -> None:
+    """
+    #830: with both baselines, a head that arm A has in one geometry only (here ``mlp`` in the
+    chain, not on the 2 × 2 grid) has no cell against a baseline in the other, so that grid is
+    left out and every other one printed: of the 2 heads × 2 baselines × 2 geometries, the 6
+    with cells, each with its 2 ``V/Ω`` rows, 12 rows for the 12 arm A − baseline comparisons.
+    """
+    records = _two_geometries() + [
+        {**r, "head": "mlp"} for r in _records() if r["arm"] in ("A", "B")
+    ]
+    family = summary.comparisons(summary._rows(records))
+    a_against_c = [c for c in family if c["kind"] == "arm − baseline" and c["a"][0] == "A"]
+    assert len(a_against_c) == 12
+    section = _baseline_section(summary.summarise(records, permutations=99))
+    assert [line for line in section.splitlines() if line.startswith("Arm A")] == [
+        f"Arm A, head `{head}`, geometry `{shape}`, against {base}:"
+        for head, base, shape in [
+            ("linear", "C/linear", "chain"),
+            ("linear", "C/linear", "grid-2x2"),
+            ("linear", "C/mlp", "chain"),
+            ("linear", "C/mlp", "grid-2x2"),
+            ("mlp", "C/linear", "chain"),
+            ("mlp", "C/mlp", "chain"),
+        ]
+    ]
+    assert sum(line.startswith(("| 1 |", "| 10 |")) for line in section.splitlines()) == 12
+    assert _empty_tables(section) == []
+
+
 def _two_geometries() -> list[dict[str, Any]]:
     """
     :func:`_records` (chain lines without the field, as before #733) and arm A on a 2 × 2

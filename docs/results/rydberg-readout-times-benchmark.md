@@ -277,9 +277,9 @@ Measured on the laptop of *Setup*, one run at a time, at commit `2f49289`.
   was most likely suspended in between, and that span is clock time, not compute time.
 - **The tables** are the output of `examples/summarise_rydberg_benchmark.py` for the six
   families of *Comparisons and their Holm families*, unchanged except that each heading is
-  moved down two levels and two parts are left out. One is the section *Every arm against the
-  classical baselines* of each file's own summary: without arm C in a file it compares
-  nothing and prints only empty grids (#830). The other is the section of `K5 --against π` on
+  moved down two levels and one part is left out. Without arm C in a file, the section *Every
+  arm against the classical baselines* of its own summary is one line that says so (#830). The
+  part left out is the section of `K5 --against π` on
   Iranian Churn that says #502's file also holds a positive control, "not compared". In the
   `--against` tables the summariser calls the positional file "device" and the other
   "ideal" (#829); here both are ideal runs, and every difference is the first file named
@@ -342,6 +342,10 @@ Head `mlp`:
 | 3 | -0.121 (0.0725) | -0.116 (0.0977) |
 | 10 | -0.069 (0.4712) | -0.072 (0.0464 ✓) |
 | 100 | -0.035 (0.5947) | -0.039 (0.4712) |
+
+##### Every arm against the classical baselines (MCC, paired by fold)
+
+(no arm C lines, so no arm is compared with a classical baseline)
 
 ##### Separation measures (real rows of the training part, mean over folds)
 
@@ -419,6 +423,10 @@ Head `mlp`:
 | 3 | -0.413 (0.0095 ✓) | -0.339 (0.0039 ✓) |
 | 10 | -0.070 (1.0000) | +0.044 (1.0000) |
 | 100 | -0.356 (0.0073 ✓) | -0.249 (0.0073 ✓) |
+
+##### Every arm against the classical baselines (MCC, paired by fold)
+
+(no arm C lines, so no arm is compared with a classical baseline)
 
 ##### Separation measures (real rows of the training part, mean over folds)
 
@@ -607,6 +615,10 @@ Head `mlp`:
 | 10 | -0.055 (1.0000) | +0.012 (1.0000) |
 | 100 | -0.045 (1.0000) | +0.073 (0.4775) |
 
+##### Every arm against the classical baselines (MCC, paired by fold)
+
+(no arm C lines, so no arm is compared with a classical baseline)
+
 ##### Separation measures (real rows of the training part, mean over folds)
 
 | V/Ω | γ/Ω | distance_ratio A | distance_ratio B | fisher_ratio A | fisher_ratio B | effective_rank A | effective_rank B | kernel_alignment A | kernel_alignment B |
@@ -741,6 +753,10 @@ Head `mlp`:
 | 10 | -0.006 (1.0000) | -0.016 (1.0000) |
 | 100 | -0.018 (1.0000) | +0.001 (1.0000) |
 
+##### Every arm against the classical baselines (MCC, paired by fold)
+
+(no arm C lines, so no arm is compared with a classical baseline)
+
 ##### Separation measures (real rows of the training part, mean over folds)
 
 | V/Ω | γ/Ω | distance_ratio A | distance_ratio B | fisher_ratio A | fisher_ratio B | effective_rank A | effective_rank B | kernel_alignment A | kernel_alignment B |
@@ -817,6 +833,10 @@ Head `mlp`:
 | 3 | -0.183 (0.0039 ✓) | -0.048 (0.0420 ✓) |
 | 10 | -0.139 (0.0044 ✓) | -0.049 (0.0957) |
 | 100 | -0.314 (0.0039 ✓) | -0.072 (0.0085 ✓) |
+
+##### Every arm against the classical baselines (MCC, paired by fold)
+
+(no arm C lines, so no arm is compared with a classical baseline)
 
 ##### Separation measures (real rows of the training part, mean over folds)
 
@@ -1004,6 +1024,10 @@ Head `mlp`:
 | 3 | -0.030 (0.5969) | -0.004 (1.0000) |
 | 10 | -0.008 (1.0000) | -0.015 (1.0000) |
 | 100 | -0.030 (1.0000) | -0.019 (1.0000) |
+
+##### Every arm against the classical baselines (MCC, paired by fold)
+
+(no arm C lines, so no arm is compared with a classical baseline)
 
 ##### Separation measures (real rows of the training part, mean over folds)
 

@@ -37,6 +37,11 @@ it each label (*Groups* below), it prints, as Markdown:
   floor and the rank-biserial effect.  **All comparisons of one group (one
   dataset, one label) form one Holm family**; an undefined test (every pair
   tied) counts as ``p = 1`` in it, as ``docs/methodology.md`` prescribes.
+  A group without arm C (no ``C/linear`` and no ``C/mlp`` row, as a run of
+  the runner's ``--arms A B``) has no comparison with a baseline, and its
+  family is A − B only: the section of the baselines is then one line that
+  says so.  With one baseline, only its grids and its column of the other
+  arms are printed, and no grid or table of them without rows (#830).
   The device − ideal comparisons of ``--against`` (*Two runs on the same
   folds* below) are a family of their own, never pooled with this one.  They
   are not printed with this summary: ``--against`` prints them in its place.
@@ -1248,15 +1253,7 @@ def grid_table(
     ``geometry`` (a :func:`geometry_label`) restricts it to arm A of that
     geometry; ``None`` takes every A row, as for a file of one geometry.
     """
-    cells = {
-        (c["a"][3], c["a"][4]): c
-        for c in family
-        if c["kind"] == kind
-        and c["a"][0] == "A"
-        and c["a"][1] == head
-        and (geometry is None or c["a"][2] == geometry)
-        and c["b"][:2] == against[:2]
-    }
+    cells = _grid_cells(family, kind, head, against, geometry)
     vs = sorted({v for v, _ in cells})
     gammas = sorted({g for _, g in cells})
     lines = [
@@ -1269,13 +1266,41 @@ def grid_table(
     return "\n".join(lines)
 
 
+def _grid_cells(
+    family: Sequence[Mapping[str, Any]],
+    kind: str,
+    head: str,
+    against: Key,
+    geometry: str | None = None,
+) -> dict[tuple[Any, Any], Mapping[str, Any]]:
+    """``{(V/Ω, γ/Ω): comparison}`` of the cells of :func:`grid_table`, empty if it has none."""
+    return {
+        (c["a"][3], c["a"][4]): c
+        for c in family
+        if c["kind"] == kind
+        and c["a"][0] == "A"
+        and c["a"][1] == head
+        and (geometry is None or c["a"][2] == geometry)
+        and c["b"][:2] == against[:2]
+    }
+
+
 def other_arms_table(family: Sequence[Mapping[str, Any]]) -> str:
-    """Every arm row except A against each baseline: ΔMCC (Holm p)."""
+    """
+    Every arm row except A against each baseline it is compared with: ΔMCC (Holm p).
+
+    One column per baseline of :data:`BASELINES` that some row here is compared with, in
+    that order; the empty string when no row other than A is compared with a baseline (a
+    group without arm C, or with arms A and C only), so that no table is printed without rows.
+    """
     rows: dict[Key, dict[Key, Mapping[str, Any]]] = {}
     for c in family:
         if c["kind"] == "arm − baseline" and c["a"][0] != "A":
             rows.setdefault(c["a"], {})[c["b"]] = c
-    bases: list[Key] = [(*b, None, None, None) for b in BASELINES]
+    if not rows:
+        return ""
+    found = {b for compared in rows.values() for b in compared}
+    bases: list[Key] = [key for b in BASELINES if (key := (*b, None, None, None)) in found]
     lines = [
         "| arm | " + " | ".join(f"against {_label(b)}" for b in bases) + " |",
         "|---|" + "---|" * len(bases),
@@ -1383,7 +1408,15 @@ def summarise(
     geometry the output is that of a file from before ``--geometry``.  Under
     each scores table, :func:`degeneracy_line` counts the group's folds with
     a degenerate PCA fit; apart from that line the output is that of a file
-    from before #747.
+    from before #747.  A group without a baseline row (arm C) prints, under
+    the heading of the baselines, one line in place of their grids and of
+    the table of the other arms; with one baseline, its grids and its column
+    only.  No grid or table of the baselines is printed without rows, with
+    ``long`` neither (#830); a group with both prints what it printed before,
+    less a grid or table that had no rows: the grids of a head of arm A
+    missing from one geometry, the table of the other arms when no arm but A
+    is compared, and with ``long`` the arm − baseline table of a group of arm
+    C only.
 
     Raises
     ------
@@ -1451,38 +1484,50 @@ def summarise(
                     grid_table(family, "A − B", head, ("B", head, None, None, None), shape),
                     "",
                 ]
+        # The baselines of this group (#830): none without arm C, and then one line instead.
+        bases = [b for b in BASELINES if (*b, None, None, None) in rows]
         sections += [
             "### Every arm against the classical baselines (MCC, paired by fold)",
             "",
-            "Mean ΔMCC = arm − baseline (Holm-adjusted p; ✓: at most α).",
+            (
+                "Mean ΔMCC = arm − baseline (Holm-adjusted p; ✓: at most α)."
+                if bases
+                else "(no arm C lines, so no arm is compared with a classical baseline)"
+            ),
             "",
         ]
         for head in heads:
-            for base in BASELINES:
+            for base in bases:
                 for shape, named in per_geometry:
+                    against: Key = (*base, None, None, None)
+                    if not _grid_cells(family, "arm − baseline", head, against, shape):
+                        continue
                     sections += [
                         f"Arm A, head `{head}`{named}, against {base[0]}/{base[1]}:",
                         "",
-                        grid_table(
-                            family, "arm − baseline", head, (*base, None, None, None), shape
-                        ),
+                        grid_table(family, "arm − baseline", head, against, shape),
                         "",
                     ]
-        sections += [
-            "The other arms:",
-            "",
-            other_arms_table(family),
-            "",
-        ]
+        others = other_arms_table(family)
+        if others:
+            sections += [
+                "The other arms:",
+                "",
+                others,
+                "",
+            ]
         if long:
             sections += [
                 "### Every comparison",
                 "",
                 comparison_table(family, "A − B", geometry=several),
                 "",
-                comparison_table(family, "arm − baseline", geometry=several),
-                "",
             ]
+            if any(c["kind"] == "arm − baseline" for c in family):
+                sections += [
+                    comparison_table(family, "arm − baseline", geometry=several),
+                    "",
+                ]
         sections += [
             "### Separation measures (real rows of the training part, mean over folds)",
             "",
