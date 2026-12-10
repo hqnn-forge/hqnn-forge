@@ -661,12 +661,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.01 µm, the trapezoidal drive, the local detuning with the sample's pattern), and the
   features read back from their shots (`post_sequence` 0 is `|r⟩`, shots with an empty site
   dropped as erasures). Only a `GlobalDrivePulseEncoding` with `t_ramp > 0` is exported; the
-  map's noise, jitter, detection error and `C6` do not enter a program. Every export warns
-  that Aquila's local-detuning rules (start and end at 0, values at most 0) are broken. The
-  features agree with the SDK's local simulator `braket_ahs` within five standard errors for
-  1 to 4 atoms (#822, #825)
+  map's noise, jitter, detection error and `C6` do not enter a program. The local detuning is
+  written as Aquila accepts it, and the export warns about each of its rules a program still
+  breaks (see *Changed*, #823). The features agree with the SDK's local simulator `braket_ahs`
+  within five standard errors for 1 to 4 atoms (#822, #825)
 
 ### Changed
+- `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
+  detuning `Δ_local`, a local one of `−Δ_local` on the pattern `1 − h_k` (with `levels`, level
+  `m` exported as level `L − 1 − m`), ramped from and to 0 on 0.051 µs edges before and after
+  the drive, where Ω is 0 and every population stays as it is. Each edge is Aquila's 0.05 µs
+  `timeDeltaMin` and one 1 ns `timeResolution`, so it keeps that bound and the slew bound after
+  the SDK's `discretize` rounds every time to 1 ns. Each program is 0.102 µs longer.
+  It warns only about a rule a program still breaks (`Δ_local > 125` rad/µs, a readout time
+  under 0.05 µs, more than 4 µs with the edges), and the map's reference programs break none
+  (#823, #841)
 - `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
   `GlobalDrivePulseEncoding` drive with its duration: `n_steps` is the count of the square
   pulse, `dt = T/n_steps`, and a segment of `τ` µs takes `ceil(n_steps / 2^p)` steps, `2^p`
