@@ -941,15 +941,31 @@ class TestDeviceLimits:
         assert first.device_violations(AQUILA_LIMITS) == []
         assert [v.split(":")[0] for v in last.device_violations(AQUILA_LIMITS)] == ["duration_max"]
 
-    def test_a_shorter_program_breaks_no_limit_its_encoding_keeps(self) -> None:
-        """Ω, ``Δ_local`` and the edges are the encoding's; only the plateau is shorter."""
+    def test_a_shorter_program_breaks_no_limit_its_encoding_keeps_but_the_step(self) -> None:
+        """
+        Ω, ``Δ_local`` and the edges are the encoding's; only the plateau is shorter.
+
+        The edges of 0.04 µs at Ω = 15 rad/µs break the slew (375 rad/µs²) and the step
+        bound (0.05 µs) in every program.  The plateaus ``t_k − 2 t_ramp`` are 0.06, 0.22
+        and 0.46 µs, and add nothing; at ``t_k = 0.1`` µs it is 0.02 µs, which breaks the
+        step bound too (#836), where the encoding's plateau does not.
+        """
         encoding = ramp(2, t_ramp=0.04, n_ramp_segments=2, omega=15.0, t=0.5)
-        feature_map = build(chain(2), encoding, readout_times=(0.1, 0.3, encoding.duration))
+        feature_map = build(chain(2), encoding, readout_times=(0.14, 0.3, encoding.duration))
         expected = encoding.device_violations(AQUILA_LIMITS)
-        assert [v.split(":")[0] for v in expected] == ["omega_slew_max"]
+        assert expected == [
+            "omega_slew_max: Ω / t_ramp = 375 rad/µs² exceeds 250 rad/µs²",
+            "min_time_step: t_ramp = 0.04 µs is below 0.05 µs",
+        ]
         for program in feature_map.programs():
             assert isinstance(program, GlobalDrivePulseEncoding)
             assert program.device_violations(AQUILA_LIMITS) == expected
+        first = build(chain(2), encoding, readout_times=(0.1, encoding.duration)).programs()[0]
+        assert isinstance(first, GlobalDrivePulseEncoding)
+        assert first.device_violations(AQUILA_LIMITS) == [
+            *expected,
+            "min_time_step: T − t_ramp = 0.02 µs is below 0.05 µs",
+        ]
 
 
 class TestValidation:

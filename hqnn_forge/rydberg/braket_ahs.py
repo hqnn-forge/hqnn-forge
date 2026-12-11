@@ -254,12 +254,14 @@ The bounds are compared with a relative allowance of ``10⁻¹²`` for
 and the drive are checked against Aquila by the existing checks, on
 request, as before: ``feature_map.register.device_violations(AQUILA_LIMITS)``
 and ``program.device_violations()`` for each of
-:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`.  The local
-``timeDeltaMin`` and the ``timeResolution`` are not fields of
-:class:`~hqnn_forge.rydberg.DeviceLimits`; the drive's own ``timeDeltaMin``
-is #836, and its own points ``ε + τ`` and ``ε + T_k``, off the grid of
-``r`` in general, are rounded by ``discretize`` as they were before the
-edges were added.
+:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`.  The drive's own
+``rydbergGlobal.timeDeltaMin`` is ``min_time_step`` of
+:class:`~hqnn_forge.rydberg.DeviceLimits`, which that check holds the edges
+``τ`` and the plateau ``T_k − τ`` to (#836), on the times before
+``discretize``; the local ``timeDeltaMin`` and the ``timeResolution`` are
+not fields of it, and the drive's own points ``ε + τ`` and ``ε + T_k``, off
+the grid of ``r`` in general, are rounded by ``discretize`` as they were
+before the edges were added.
 
 Reading the results back
 ------------------------
