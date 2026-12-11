@@ -327,12 +327,22 @@ the readout time of the first:
   with the allowance of ``10⁻¹²``; infinite where two points with different
   values round to one time.
 
-Two points that round to one time count as a step of 0.  ``discretize``
-itself merges them, keeping the later point's value at that time, and a
-device would run the shorter series it leaves; but that series is no longer
-the map's pulse (an edge or plateau of under ``r`` has gone, one that
-``device_violations`` names before any rounding), so the export names the
-step rather than follow the merge.
+Two points that round to one time are merged by ``discretize`` into one,
+with the later point's value (``TimeSeries.put`` on an equal ``Decimal``).
+Where the two values are equal, the ends of a plateau of under ``r``, the
+check follows the merge: Ω(t) of the merged series is that of the points
+rounded one by one, a plateau of 0 adding no area, so the device runs the
+map's trapezoid moved by the rounding as in any other program, each point
+by at most ``r/2``, and only its steps and slopes are checked.  Read at
+0.1003 µs with ``τ = 0.05`` µs, Ω is on ``0, 51, 101, 151, 202`` ns, both
+edges 50 ns at 251.3 rad/µs², and the export does not warn.  Where they
+differ, the ends of an edge ``τ`` of under ``r``, the merge drops the
+edge's first point and Ω ramps from the point before it: a pulse other
+than the map's, which can keep both rules all the same (``τ = 0.0003`` µs
+read at 0.2003 µs: Ω on ``0, 51, 251, 302`` ns, at most 246.4 rad/µs², a
+pulse area of 1.58 rad for the map's 2.51).  The check names that one as a
+step of 0 and an infinite slope rather than follow the merge;
+``device_violations`` names such an edge before any rounding.
 
 These are the bounds ``device_violations`` holds the map's times to, on the
 times the device runs.  Only the times are rounded: ``discretize`` also
@@ -480,15 +490,16 @@ def _drive_on_the_grid(times: Sequence[float], values: Sequence[float]) -> tuple
     ``n_j`` from :func:`_on_the_grid` and ``r = 0.001`` µs; the values are not
     rounded.  A step is ``n_(j+1) − n_j``, and a slope
     ``|Ω_(j+1) − Ω_j| / ((n_(j+1) − n_j) r)``, infinite where two points with
-    different values round to one time; two points that round to one time
-    are a step of 0, which ``discretize`` would merge instead.  Module
-    docstring, *The drive on the device's grid*.
+    different values round to one time (a step of 0).  Two points with equal
+    values that round to one time are one point, as ``discretize`` merges
+    them, and no step.  Module docstring, *The drive on the device's grid*.
     """
     resolution = _time_resolution()
     ticks = [_on_the_grid(t, resolution) for t in times]
     steps = [
         (n1 - n0, abs(w1 - w0))
         for n0, n1, w0, w1 in zip(ticks[:-1], ticks[1:], values[:-1], values[1:], strict=True)
+        if n1 != n0 or w1 != w0
     ]
     slopes = [
         change / (step * _TIME_RESOLUTION) if step else (math.inf if change else 0.0)
