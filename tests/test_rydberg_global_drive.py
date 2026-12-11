@@ -647,7 +647,9 @@ class TestSolverStepsPerSegment:
     @pytest.mark.parametrize(
         ("t", "t_ramp", "segments", "n_steps", "expected"),
         [
-            # The benchmark's Aquila preset: τ = 0.0503/32 µs, T/τ = 159.0, p = 7.
+            # The benchmark's Aquila preset: τ = 0.05/32 µs, T/τ = 160, p = 7, 328 steps (#838).
+            (math.pi / OMEGA, 0.05, 32, 200, (2,) * 32 + (200,) + (2,) * 32),
+            # The preset before #838: τ = 0.0503/32 µs, T/τ = 159.0, p = 7.
             (math.pi / OMEGA, 0.0503, 32, 200, (2,) * 32 + (200,) + (2,) * 32),
             # τ = 0.05 µs: T/τ = 5, p = 2; the plateau of 0.15 µs is longer than T/2.
             (0.25, 0.1, 2, 10, (3, 3, 10, 3, 3)),

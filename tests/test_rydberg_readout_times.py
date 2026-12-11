@@ -76,7 +76,10 @@ def rabi(omega: float, delta: float, t: float) -> float:
 
 
 def ramp(n_features: int, **kwargs: Any) -> GlobalDrivePulseEncoding:
-    """Aquila's edge at the reference Ω, 4 segments per edge, continuous pattern by default."""
+    """
+    The preset's edge before #838 at the reference Ω, 4 segments per edge, continuous pattern
+    by default.
+    """
     settings: dict[str, Any] = {
         "omega": OMEGA,
         "levels": None,
