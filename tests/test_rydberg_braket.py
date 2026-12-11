@@ -874,15 +874,15 @@ class TestTheDriveOnAquilasGrid:
             assert drive_rules_broken_on_aquilas_grid(program) == {}
             assert round(t_k * 1000) == ns[-2] - ns[1]  # the drive lasts t_k on the grid
 
-    def test_two_points_on_one_ns_are_named(self) -> None:
+    def test_a_plateau_on_one_ns_is_merged_as_discretize_does(self) -> None:
         """
         A plateau of 0.3 ns, read at 0.1003 µs: both its ends round to 101 ns.
 
         The SDK's ``discretize`` merges them into one point, leaving a triangle
-        of two 50 ns edges that keeps both rules, so the rounded series alone
-        breaks nothing; the export names the merged plateau as a step of 0 ns,
-        since the series is no longer the map's pulse (module docstring, *The
-        drive on the device's grid*).
+        of two 50 ns edges at 251.3 rad/µs² that keeps both rules: the map's
+        trapezoid rounded, its area moved by ``Ω · 0.3`` ns, within the ``Ω r/2``
+        any rounding moves it by.  The export follows the merge and does not
+        warn (module docstring, *The drive on the device's grid*).
         """
         fm = feature_map(
             AtomRegister.chain(2, NEAR),
@@ -892,16 +892,41 @@ class TestTheDriveOnAquilasGrid:
         (written,) = fm.programs()
         assert isinstance(written, GlobalDrivePulseEncoding)
         assert written.device_violations() != []  # the 0.3 ns plateau, before any rounding
+        ((program,),) = export(fm, [[0.0, 0.0]])  # no warning
+        ns, omega = omega_on_aquilas_grid(program)
+        assert ns == [0, 51, 101, 151, 202]
+        assert omega == pytest.approx([0.0, 0.0, OMEGA, 0.0, 0.0], rel=1e-15, abs=0)
+        assert drive_rules_broken_on_aquilas_grid(program) == {}
+        area = OMEGA * (ns[3] - ns[1]) * 1e-3 / 2
+        assert OMEGA * written.t - area == pytest.approx(OMEGA * 0.0003, rel=1e-9)
+
+    def test_an_edge_on_one_ns_is_named(self) -> None:
+        """
+        An edge of 0.3 ns, read at 0.2003 µs: each edge's two ends round to one ns.
+
+        The SDK's ``discretize`` keeps the later point of each, so Ω ramps up
+        over the 51 ns detuning edge and down over the 200 ns plateau: both
+        rules kept, at most ``4π/0.051 = 246.4`` rad/µs², but a pulse area of
+        1.58 rad for the map's ``Ω T = 2.51``.  The export names it as a step of
+        0 ns and an infinite slope rather than follow the merge.
+        """
+        fm = feature_map(
+            AtomRegister.chain(2, NEAR),
+            encoding=encoding(2, t_ramp=0.0003, t=1.0),
+            readout_times=(0.2003,),
+        )
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
             ((program,),) = to_braket_ahs(fm, [[0.0, 0.0]])
-        ns, _ = omega_on_aquilas_grid(program)
-        assert ns == [0, 51, 101, 151, 202]
+        ns, omega = omega_on_aquilas_grid(program)
+        assert ns == [0, 51, 251, 302]
+        assert omega == pytest.approx([0.0, OMEGA, 0.0, 0.0], rel=1e-15, abs=0)
         assert drive_rules_broken_on_aquilas_grid(program) == {}
+        assert OMEGA * (ns[2] - ns[0]) * 1e-3 / 2 == pytest.approx(1.5771, abs=1e-4)
         message = drive_warning(record)
         assert message is not None
         assert "two points of Ω are 0 ns apart in 1 of 1 programs" in message
-        assert "slew" not in message
+        assert "Ω changes by inf rad/µs² in 1 of 1 programs" in message
 
 
 class TestRefusalsAndWarnings:
