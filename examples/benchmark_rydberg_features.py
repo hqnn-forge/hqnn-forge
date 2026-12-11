@@ -565,8 +565,13 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   at 32, against 1.48e-4 and 3.70e-5 at ``0.0503`` µs on the same inputs,
   so 32 is still the first power of two within ``tol``.  An edge segment of
   ``0.05/32`` µs is in the same band, ``T/τ = 160``, so every segment takes
-  the step count it took before; the solver steps' errors and
-  ``step_count``'s counts above were not measured again.
+  the step count it took before.  On 14 other random inputs in ``(−π, π)``
+  and two at the bounds, with ``σ = 0.2`` µm (``K = 2``), the features at
+  200 steps were off the Richardson value of 3200 and 6400 by at most
+  4.1e-7, 1.9e-6 and 5.6e-5 at ``γ/Ω`` 0.1, 1 and 10 over the whole grid,
+  at either edge, and ``step_count`` returned the same count at both edges
+  at every grid point and in both arms, so the solver-step figures above
+  hold for the 0.05 µs edge.
 
 **Cost.**  Jitter evolves arm A ``K`` times (not arm B).  The ramp evolves
 each register through ``2n + 1`` segments, 65 instead of one for the preset,
