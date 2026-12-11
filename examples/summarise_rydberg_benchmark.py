@@ -1427,9 +1427,10 @@ def summarise(
     C only.  Likewise a group without a B row prints, under the heading
     *A against B*, one line in place of its grids, and no A − B grid or table
     without rows (#843): with arm B, a group prints what it printed before,
-    less the A − B grid of a head of arm A missing from one geometry, and
-    with ``long`` *Every comparison* is left out when it has no table (a
-    group without any comparison).
+    less an A − B grid or table that had no rows: the grid of a head of arm
+    A missing from one geometry, with ``long`` the A − B table of a group
+    with no A − B comparison (no arm A), and *Every comparison* when no
+    table is left under it (a group without any comparison).
 
     Raises
     ------
