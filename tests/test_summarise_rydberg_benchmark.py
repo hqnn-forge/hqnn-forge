@@ -1785,7 +1785,7 @@ def test_the_runner_and_the_summariser_read_one_set_of_observables_alike() -> No
 
 #: The tail of every refusal of :func:`summary._check_same_folds`.
 FOLDS_ADVICE = (
-    "Device − ideal is paired by fold index, so both runs must rest on the same data and the "
+    "`--against` is paired by fold index, so both runs must rest on the same data and the "
     "same folds; run the second with the data, seeds and --folds of the first."
 )
 
@@ -2138,6 +2138,40 @@ def test_runs_on_other_folds_are_refused_naming_the_group_and_the_first_fold(
     mixed = device + _modelled(device, readout_error=[0.02, 0.05])
     assert "2 device models" in _paired_refusal(mixed, ideal, capsys)
     assert "2 device models" in _paired_refusal(ideal, mixed, capsys)
+
+
+def test_the_fold_refusals_name_neither_run_device_nor_ideal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    #845: two ideal runs, as #821 pairs five readouts against one, refused on other folds
+    (:func:`summary._check_same_folds`) or without a label in common
+    (:func:`summary._check_same_labels`).  Each message names the two files, as the
+    ``--against`` headings do (#829), and ends with the tail every such refusal shares, written
+    out here: it calls neither run the device or the ideal one.
+    """
+    ideal, _ = _ideal_and_device()
+
+    def refusal(k5: list[dict[str, Any]], k1: list[dict[str, Any]]) -> str:
+        files = {"k5.jsonl": k5, "k1.jsonl": k1}
+        with pytest.raises(ValueError) as caught:
+            summary.main(["k5.jsonl", "--against", "k1.jsonl"], read=lambda p: files[str(p)])
+        assert capsys.readouterr() == ("", "")
+        return str(caught.value)
+
+    tail = (
+        "`--against` is paired by fold index, so both runs must rest on the same data and the "
+        "same folds; run the second with the data, seeds and --folds of the first."
+    )
+    fifteen = refusal(_with_split(ideal, 15, lambda k: list(range(k, 78, 15))), ideal)
+    assert fifteen == "dataset 'toy' has n_splits 15 in `k5.jsonl` but 13 in `k1.jsonl`.  " + tail
+    chain = refusal([{**r, "label_bonds": CHAIN} for r in ideal], ideal)
+    assert chain == (
+        f"dataset 'toy' has label_bonds {CHAIN} in `k5.jsonl` but not recorded in `k1.jsonl`.  "
+        + tail
+    )
+    for message in (fifteen, chain):
+        assert "device" not in message.lower() and "ideal" not in message.lower()
 
 
 def test_the_committed_control_against_a_shifted_copy_pairs_every_row() -> None:

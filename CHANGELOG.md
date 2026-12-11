@@ -893,6 +893,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second run of the same data, seeds and folds. The guards, the pairing, the Holm family and
   every number are unchanged, and `docs/results/rydberg-readout-times-benchmark.md` shows the
   new headings (#829, #846)
+- `examples/summarise_rydberg_benchmark.py results --against OTHER` ends each refusal of two
+  runs on other data, folds or labels with "`--against` is paired by fold index, …", where it
+  said "Device − ideal is paired by fold index, …" whatever the two files were. What each
+  refusal checks and names before that is unchanged (#845)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same

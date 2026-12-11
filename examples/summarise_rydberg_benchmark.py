@@ -1561,7 +1561,7 @@ def summarise(
 
 #: The tail of every refusal of :func:`_check_same_labels` and :func:`_check_same_folds`.
 _FOLDS_ADVICE = (
-    "Device − ideal is paired by fold index, so both runs must rest on the same data and the "
+    "`--against` is paired by fold index, so both runs must rest on the same data and the "
     "same folds; run the second with the data, seeds and --folds of the first."
 )
 
