@@ -327,6 +327,13 @@ the readout time of the first:
   with the allowance of ``10⁻¹²``; infinite where two points with different
   values round to one time.
 
+Two points that round to one time count as a step of 0.  ``discretize``
+itself merges them, keeping the later point's value at that time, and a
+device would run the shorter series it leaves; but that series is no longer
+the map's pulse (an edge or plateau of under ``r`` has gone, one that
+``device_violations`` names before any rounding), so the export names the
+step rather than follow the merge.
+
 These are the bounds ``device_violations`` holds the map's times to, on the
 times the device runs.  Only the times are rounded: ``discretize`` also
 rounds Ω's values to the device's ``rabiFrequencyResolution``, which this
@@ -473,8 +480,9 @@ def _drive_on_the_grid(times: Sequence[float], values: Sequence[float]) -> tuple
     ``n_j`` from :func:`_on_the_grid` and ``r = 0.001`` µs; the values are not
     rounded.  A step is ``n_(j+1) − n_j``, and a slope
     ``|Ω_(j+1) − Ω_j| / ((n_(j+1) − n_j) r)``, infinite where two points with
-    different values round to one time.  Module docstring, *The drive on the
-    device's grid*.
+    different values round to one time; two points that round to one time
+    are a step of 0, which ``discretize`` would merge instead.  Module
+    docstring, *The drive on the device's grid*.
     """
     resolution = _time_resolution()
     ticks = [_on_the_grid(t, resolution) for t in times]
