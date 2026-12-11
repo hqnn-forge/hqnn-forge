@@ -1211,6 +1211,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names those programs. The drive's times are still written as the map has them, since points
   moved onto the grid would change the pulse it simulates; with `t_ramp` and the readout times
   in whole ns, the Aquila preset's among them, nothing changes (#842, #852)
+- `examples/summarise_rydberg_benchmark.py` prints, for a group without arm B (as a run of
+  `--arms A C`), one line under *A against B* saying that no A − B difference is compared, and
+  `--against` one line under its A − B heading when no B row is in both runs. Both used to
+  print a header-only grid per head of arm A, and with `--long` an empty A − B table, which
+  read as if the comparisons had been run. No A − B grid without cells is printed, and with
+  `--long` no *Every comparison* heading without a table. The Holm families are unchanged, and
+  every committed result prints what it printed before (#843, #855)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
