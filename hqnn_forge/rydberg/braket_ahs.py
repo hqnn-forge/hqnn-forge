@@ -348,9 +348,9 @@ A merge is a different pulse only where the two values differ:
   rad/µs², which Aquila accepts, and a pulse area of 1.58 rad for the
   map's 2.51.  Read at 0.0403 µs it gives ``0, 51, 91, 142`` ns, a step of
   40 ns, which Aquila refuses.  A third ``UserWarning`` names these
-  programs, their number and the first one's readout time: Aquila would run
-  a different pulse, which no rule of the device catches.
-  ``device_violations`` names such an edge before any rounding.
+  programs, their number and the first one's readout time: where Aquila
+  accepts one, it runs a different pulse, which no rule of the device
+  catches.  ``device_violations`` names such an edge before any rounding.
 
 These are the bounds ``device_violations`` holds the map's times to, on the
 times the device runs.  Only the times are rounded: ``discretize`` also
