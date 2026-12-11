@@ -987,6 +987,66 @@ class TestTheDriveOnAquilasGrid:
         assert "in 1 of 1 programs, the first read at 0.0403 µs" in message
         assert len(record) == 3  # the local detuning's, the drive's rules, the pulse
 
+    def test_an_edge_of_one_ns_can_be_merged(self) -> None:
+        """
+        An edge of exactly 1 ns, read at 0.1075 µs: its falling edge's ends round to one ns.
+
+        They lie at 157.5 and 158.5 ns, and ``round`` half to even takes both
+        to 158, so a merge of two different values needs an edge of at most
+        1 ns, not under it.  The SDK's ``discretize`` keeps the later point,
+        Ω = 0, and the pulse warning names the program; the 1 ns rising edge
+        breaks both rules as well.
+        """
+        fm = feature_map(
+            AtomRegister.chain(2, NEAR),
+            encoding=encoding(2, t_ramp=0.001, t=1.0),
+            readout_times=(0.1075,),
+        )
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            ((program,),) = to_braket_ahs(fm, [[0.0, 0.0]])
+        written = program.hamiltonian.terms[0].amplitude.time_series.times()
+        assert len(written) == 6
+        ns, omega = omega_on_aquilas_grid(program)
+        assert ns == [0, 51, 52, 158, 210]
+        assert omega == pytest.approx([0.0, 0.0, OMEGA, 0.0, 0.0], rel=1e-15, abs=0)
+        assert drive_rules_broken_on_aquilas_grid(program).keys() == {"time step", "slew"}
+        assert drive_warning(record) is not None
+        message = pulse_warning(record)
+        assert message is not None
+        assert "the ends of an edge t_ramp of at most 1 ns" in message
+        assert len(record) == 2  # the drive's rules, the pulse
+
+    def test_a_merge_keeps_the_later_value(self) -> None:
+        """
+        A triangle of two 0.4 ns edges, read at 0.0008 µs: which value a merge keeps.
+
+        Its points at 51, 51.4 and 51.8 ns round to 51, 51 and 52.  The SDK's
+        ``discretize`` keeps the later of the two on 51 ns, Ω, so Ω falls from
+        Ω to 0 in 1 ns: ``4π/0.001 = 12566.4`` rad/µs².  Keeping the earlier,
+        0, would leave Ω at 0 throughout and no slope at all, so the rule
+        warning's slew item holds only for the later value.
+        """
+        fm = feature_map(
+            AtomRegister.chain(2, NEAR),
+            encoding=encoding(2, t_ramp=0.0004, t=1.0),
+            readout_times=(0.0008,),
+        )
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            ((program,),) = to_braket_ahs(fm, [[0.0, 0.0]])
+        ns, omega = omega_on_aquilas_grid(program)
+        assert ns == [0, 51, 52, 103]
+        assert omega == pytest.approx([0.0, OMEGA, 0.0, 0.0], rel=1e-15, abs=0)
+        broken = drive_rules_broken_on_aquilas_grid(program)
+        assert broken == {"time step": 1, "slew": pytest.approx(12566.37, abs=0.01)}
+        rules = drive_warning(record)
+        assert rules is not None
+        assert "two points of Ω are 1 ns apart in 1 of 1 programs" in rules
+        assert "slew: Ω changes by 12566.4 rad/µs² in 1 of 1 programs" in rules
+        assert pulse_warning(record) is not None
+        assert len(record) == 3  # the local detuning's, the drive's rules, the pulse
+
 
 class TestRefusalsAndWarnings:
     def test_a_square_pulse_is_refused(self) -> None:
