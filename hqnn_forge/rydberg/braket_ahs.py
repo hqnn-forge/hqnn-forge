@@ -280,8 +280,9 @@ becomes a multiple of ``r`` between ``g − r`` and ``g + r``:
   reference Ω ``T + τ = 0.3`` µs;
 * **ends off the grid**: it can lose up to ``r``.  The two ends of an edge of
   ``τ = 0.05`` µs are the same fraction of ``r`` off the grid; when that
-  fraction is ``½``, the ``float64`` sums ``ε + T_k`` and ``ε + t_k`` lie a
-  few units of their last place either side of the half, and round apart.
+  fraction is ``½``, the ``float64`` sums ``ε + T_k`` and ``ε + t_k`` can lie
+  either side of the half, by less than a unit in their last place at
+  0.1505 µs, and round apart.
   Read at ``0.15 + 0.0005 k`` µs, ``k < 400``, the falling edge becomes 49 ns
   at 28 of the times, 0.1505 µs the first: under ``timeDeltaMin``, though
   every one of those programs passes ``device_violations``.
@@ -342,10 +343,10 @@ A merge is a different pulse only where the two values differ:
 * **Different values**, the ends of an edge ``τ`` of at most ``r`` (only an
   edge joins two points of different values, and only points at most ``r``
   apart can round to one time: two ``r`` apart, both half way between two
-  ns, can, as their ``float64`` values lie a few units of their last place
-  either side of the half; the falling edge of ``τ = 0.001`` µs read at
-  0.1075 µs has its ends at ``157.5 + 8·10⁻¹⁶`` and ``158.5 − 3.5·10⁻¹⁵``
-  ns, both rounded to 158): the merge drops the edge's first point, and
+  ns, can, as their ``float64`` values can lie either side of the half; the
+  falling edge of ``τ = 0.001`` µs read at 0.1075 µs has its ends at
+  ``157.5 + 8·10⁻¹⁶`` and ``158.5 − 3.5·10⁻¹⁵`` ns, 0.03 and 0.13 of a
+  unit in their last place off it, both rounded to 158): the merge drops the edge's first point, and
   Ω ramps from the point before it, a pulse other than the map's whether or
   not it keeps the rules.  ``τ = 0.0003`` µs read at 0.2003 µs gives Ω on
   ``0, 51, 251, 302`` ns: steps of at least 51 ns and at most 246.4
