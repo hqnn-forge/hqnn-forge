@@ -1193,7 +1193,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.3 µs, and it refuses the readout times `0.1 < t_k < 0.15` µs. Without the preset, a
   global-drive line with an edge steeper than 250 rad/µs² (`t_ramp = 0` among them) records
   another `device_violations`, part of its config, so its cache key and shot stream change
-  too (#838)
+  too (#838, #850)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
