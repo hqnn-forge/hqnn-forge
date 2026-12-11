@@ -276,11 +276,16 @@ def _empty_tables(text: str) -> list[int]:
     ]
 
 
-def _baseline_section(text: str) -> str:
-    """The body of *Every arm against the classical baselines*, up to the next ``###`` heading."""
-    heading = "### Every arm against the classical baselines (MCC, paired by fold)\n\n"
+def _section(text: str, heading: str) -> str:
+    """The body under the one line ``heading`` of ``text``, up to the next ``###`` heading."""
+    heading += "\n\n"
     assert text.count(heading) == 1
     return text.split(heading, 1)[1].split("\n### ", 1)[0]
+
+
+def _baseline_section(text: str) -> str:
+    """The body of *Every arm against the classical baselines*, up to the next ``###`` heading."""
+    return _section(text, "### Every arm against the classical baselines (MCC, paired by fold)")
 
 
 def test_a_file_without_arm_c_says_so_in_one_line_and_prints_no_empty_table() -> None:
@@ -374,6 +379,152 @@ def test_a_head_missing_from_one_geometry_prints_no_empty_baseline_grid() -> Non
     ]
     assert sum(line.startswith(("| 1 |", "| 10 |")) for line in section.splitlines()) == 12
     assert _empty_tables(section) == []
+
+
+# ---------------------------------------------------------------------------
+# A group without arm B (#843)
+# ---------------------------------------------------------------------------
+
+#: The section *A against B* of a group without arm B, its one line in place of the grids.
+NO_B_LINE = "(no arm B lines, so no A − B difference is compared)\n"
+
+
+def _without_b() -> list[dict[str, Any]]:
+    """:func:`_records` without its B lines, as a run with ``--arms A C``: no A − B cell."""
+    return [r for r in _records() if r["arm"] != "B"]
+
+
+def test_a_file_without_arm_b_says_so_in_one_line_and_prints_no_empty_table() -> None:
+    """
+    #843: a group of arms A and C only has no B row, so the section *A against B* is the one
+    line that says so, and no table is printed without rows, with ``--long`` too.
+
+    Its Holm family is what it was before: arm A against each baseline only, ``m = 4``.
+    Per fold ``k``, C scores ``base_k + 0.05`` (both heads alike) and A ``base_k + 0.3 +
+    0.01 k`` at ``V/Ω = 1``, ``base_k + (−1)^k · 0.01 (k + 1)`` at ``V/Ω = 10``.  So
+
+    * A at ``V/Ω = 1`` − C is ``0.25 + 0.01 k > 0`` in all 13 folds: mean ``0.31``,
+      ``p = 2/2^13``;
+    * A at ``V/Ω = 10`` − C is ``(−1)^k · 0.01 (k + 1) − 0.05``: 0 at ``k = 4`` (dropped),
+      and of the other 12 the positive ones are ``0.02, 0.04, 0.06, 0.08`` (``k = 6, 8, 10,
+      12``) beside the negative ``0.04, 0.07, 0.02, 0.09, 0.11, 0.13, 0.15, 0.17``; the
+      ``|d|`` ``0.02`` and ``0.04`` are tied in pairs (ranks 1.5, 3.5), so ``W+ = 1.5 + 3.5
+      + 5 + 7 = 17`` of 78, mean ``−0.58/13``, and the sign enumeration
+      (:func:`_signed_rank_p`) finds ``p = 181/2048``.
+
+    Holm over ``(2/2^13, 2/2^13, 181/2048, 181/2048)``: ``4 · 2/2^13 = 2^−10`` for the two
+    smallest and ``2 · 181/2048 = 181/1024`` for the others.
+    """
+    records = _without_b()
+    family = summary.comparisons(summary._rows(records))
+    assert [(c["kind"], c["a"][3], c["b"][:2]) for c in family] == [
+        ("arm − baseline", 1.0, ("C", "linear")),
+        ("arm − baseline", 1.0, ("C", "mlp")),
+        ("arm − baseline", 10.0, ("C", "linear")),
+        ("arm − baseline", 10.0, ("C", "mlp")),
+    ]
+    by_fold = {(r["arm"], r["v_over_omega"], r["head"], r["fold"]): r["mcc"] for r in records}
+    diffs = [
+        np.array(
+            [
+                by_fold[("A", v, "linear", k)] - by_fold[("C", None, head, k)]
+                for k in range(N_FOLDS)
+            ]
+        )
+        for v in (1.0, 10.0)
+        for head in ("linear", "mlp")
+    ]
+    brute = np.array([_signed_rank_p(d) for d in diffs])
+    assert brute.tolist() == pytest.approx([2 / 2**N_FOLDS] * 2 + [181 / 2048] * 2)
+    assert [c["p"] for c in family] == pytest.approx(brute.tolist())
+    assert [c["n_pairs"] for c in family] == [13, 13, 12, 12]
+    assert [c["mean_diff"] for c in family] == pytest.approx([0.31] * 2 + [-0.58 / 13] * 2)
+    assert [c["p_holm"] for c in family] == pytest.approx([2**-10] * 2 + [181 / 1024] * 2)
+    assert [c["p_holm"] for c in family] == pytest.approx(_holm(brute).tolist())
+
+    for long in (False, True):
+        text = summary.summarise(records, permutations=99, long=long)
+        assert "Holm family: 4 comparisons at α = 0.05, first threshold α/m = 0.0125." in text
+        assert _section(text, "### A against B (MCC, paired by fold)") == NO_B_LINE
+        assert "Head `" not in text and "B/linear" not in text
+        assert _empty_tables(text) == []
+        # The baselines print as before.
+        assert (
+            _baseline_section(text).count("| 1 | +0.310 (9.77e-04 ✓) |\n| 10 | -0.045 (0.1768) |")
+            == 2
+        )
+    # --long: the arm − baseline rows, and no table of A − B comparisons.
+    assert _section(text, "### Every comparison") == (
+        "| comparison | against | n | mean ΔMCC | W pairs | p (exact) | p floor | p Holm | r_rb |\n"
+        "|---|---|---|---|---|---|---|---|---|\n"
+        "| A/linear V/Ω=1 γ/Ω=0 | C/linear | 13 | +0.310 | 13 | 2.44e-04 | 2.44e-04 | "
+        "9.77e-04 **✓** | +1.00 |\n"
+        "| A/linear V/Ω=1 γ/Ω=0 | C/mlp | 13 | +0.310 | 13 | 2.44e-04 | 2.44e-04 | "
+        "9.77e-04 **✓** | +1.00 |\n"
+        "| A/linear V/Ω=10 γ/Ω=0 | C/linear | 13 | -0.045 | 12 | 0.0884 | 4.88e-04 | "
+        "0.1768 | -0.56 |\n"
+        "| A/linear V/Ω=10 γ/Ω=0 | C/mlp | 13 | -0.045 | 12 | 0.0884 | 4.88e-04 | "
+        "0.1768 | -0.56 |\n"
+    )
+
+
+def test_a_file_of_arm_a_only_prints_no_comparison_heading_with_long() -> None:
+    """
+    #843: arm A alone has no comparison at all (``m = 0``), so with ``--long`` there is no
+    table under *Every comparison*, and the heading is left out with its tables, as the
+    caption *The other arms* is without its table (#830).
+    """
+    records = [r for r in _records() if r["arm"] == "A"]
+    assert summary.comparisons(summary._rows(records)) == []
+    text = summary.summarise(records, permutations=99, long=True)
+    assert "Holm family: 0 comparisons at α = 0.05, first threshold α/m = –." in text
+    assert _section(text, "### A against B (MCC, paired by fold)") == NO_B_LINE
+    assert "### Every comparison" not in text
+    assert _empty_tables(text) == []
+
+
+def test_a_head_missing_from_one_geometry_prints_no_empty_a_minus_b_grid() -> None:
+    """
+    #843: with arm B, a head that arm A has in one geometry only (``mlp`` in the chain, not
+    on the 2 × 2 grid) has no A − B cell in the other, so that grid is left out and the
+    other three printed, each with its two ``V/Ω`` rows: 6 rows for the 6 A − B
+    comparisons.  The same holds for the A − B grids of ``--against``.  With arm B in the
+    file (in both runs), the grids keep their caption, and no line of a group without arm
+    B is printed beside them.
+    """
+    records = _two_geometries() + [
+        {**r, "head": "mlp"} for r in _records() if r["arm"] in ("A", "B")
+    ]
+    family = summary.comparisons(summary._rows(records))
+    assert [c["kind"] for c in family].count("A − B") == 6
+    expected = [
+        "Head `linear`, geometry `chain`:",
+        "Head `linear`, geometry `grid-2x2`:",
+        "Head `mlp`, geometry `chain`:",
+    ]
+    paired = summary.summarise_paired(records, records, names=("x", "y"))
+    for text, heading, caption in (
+        (
+            summary.summarise(records, permutations=99),
+            "### A against B (MCC, paired by fold)",
+            "Mean ΔMCC = A − B over the folds (Holm-adjusted p; ✓: at most α).",
+        ),
+        (
+            paired,
+            "### A − B: `x` − `y` (MCC, paired by fold)",
+            (
+                "Mean Δ(A − B) = (A − B in `x`) − (A − B in `y`) over the folds "
+                "(Holm-adjusted p; ✓: at most α)."
+            ),
+        ),
+    ):
+        section = _section(text, heading)
+        assert [
+            line for line in section.splitlines() if line and not line.startswith(("Head", "|"))
+        ] == [caption]
+        assert [line for line in section.splitlines() if line.startswith("Head")] == expected
+        assert sum(line.startswith(("| 1 |", "| 10 |")) for line in section.splitlines()) == 6
+        assert _empty_tables(section) == []
 
 
 def _two_geometries() -> list[dict[str, Any]]:
@@ -1924,6 +2075,61 @@ def test_the_against_headings_name_the_two_files(capsys: pytest.CaptureFixture[s
         summary.main(["--help"])
     usage = capsys.readouterr().out
     assert "[--against OTHER]" in usage and "IDEAL" not in usage
+
+
+@pytest.mark.parametrize("b_in", ["neither", "device"])
+def test_runs_without_arm_b_in_both_say_so_in_one_line_and_print_no_empty_table(
+    b_in: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """
+    #843: arm A in both runs but B not (in neither run, as two runs of ``--arms A C``, or in
+    the device run only, a row of one file only) gives no A − B cell, so the A − B section is
+    the one line that says so, as without arm A in both, and no table is printed without
+    rows, with ``--long`` too.
+
+    Its Holm family is what it was before: the 4 rows in both, A at ``V/Ω = 1`` +0.02 in all
+    13 folds (``p = 2/2^13``, Holm ``4 · 2/2^13 = 2^−10``), A at ``V/Ω = 10`` and C with both
+    heads 0 in every fold (undefined, a ``p = 1`` slot), as in
+    :func:`test_a_shift_of_one_row_pairs_to_the_shift_at_the_exact_floor` without its B row
+    and A − B cells.
+    """
+    ideal, device = _ideal_and_device()
+    ideal = [r for r in ideal if r["arm"] != "B"]
+    if b_in == "neither":
+        device = [r for r in device if r["arm"] != "B"]
+    floor = 2 / 2**N_FOLDS
+    family = summary.paired_comparisons(summary._rows(device), summary._rows(ideal))
+    assert [(c["kind"], c["a"][0], c["a"][3]) for c in family] == [
+        ("row", "A", 1.0),
+        ("row", "A", 10.0),
+        ("row", "C", None),
+        ("row", "C", None),
+    ]
+    assert family[0]["p"] == pytest.approx(floor)
+    assert all(math.isnan(c["p"]) for c in family[1:])
+    assert [c["p_holm"] for c in family] == pytest.approx([4 * floor, 1.0, 1.0, 1.0])
+    only = (
+        "in `device.jsonl` 1 (B/linear γ/Ω=0), in `ideal.jsonl` none"
+        if b_in == "device"
+        else "none"
+    )
+    for extra in ([], ["--long"]):
+        text = _paired_main(device, ideal, *extra)
+        assert capsys.readouterr().out == text + "\n"
+        assert (
+            "Holm family: 4 comparisons at α = 0.05, first threshold α/m = 0.0125; its own"
+        ) in text
+        assert f"Rows of one file only, not compared: {only}." in text
+        assert "| A/linear chain V/Ω=1 γ/Ω=0 | 13 | +0.020 | 13 | 2.44e-04 | 2.44e-04 | " in text
+        assert _section(
+            text, "### A − B: `device.jsonl` − `ideal.jsonl` (MCC, paired by fold)"
+        ) == (
+            "Mean Δ(A − B) = (A − B in `device.jsonl`) − (A − B in `ideal.jsonl`) over the "
+            "folds (Holm-adjusted p; ✓: at most α).\n\n"
+            "(no arm B rows in both runs, so no A − B difference is compared)\n"
+        )
+        assert "Head `" not in text and "### Every A − B comparison" not in text
+        assert _empty_tables(text) == []
 
 
 def _six_folds(arm: str, mccs: list[float], **where: Any) -> list[dict[str, Any]]:

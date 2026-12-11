@@ -42,6 +42,11 @@ it each label (*Groups* below), it prints, as Markdown:
   family is A − B only: the section of the baselines is then one line that
   says so.  With one baseline, only its grids and its column of the other
   arms are printed, and no grid or table of them without rows (#830).
+  Likewise a group without arm B (no B row, as a run of the runner's
+  ``--arms A C``) has no A − B comparison, and its family no A − B slot: the
+  section *A against B* is then one line that says so.  No A − B grid or
+  table without rows is printed, nor, with ``--long``, *Every comparison*
+  without a table (#843).
   The ``results − OTHER`` comparisons of ``--against`` (*Two runs on the
   same folds* below) are a family of their own, never pooled with this one.  They
   are not printed with this summary: ``--against`` prints them in its place.
@@ -1419,7 +1424,13 @@ def summarise(
     less a grid or table that had no rows: the grids of a head of arm A
     missing from one geometry, the table of the other arms when no arm but A
     is compared, and with ``long`` the arm − baseline table of a group of arm
-    C only.
+    C only.  Likewise a group without a B row prints, under the heading
+    *A against B*, one line in place of its grids, and no A − B grid or table
+    without rows (#843): with arm B, a group prints what it printed before,
+    less an A − B grid or table that had no rows: the grid of a head of arm
+    A missing from one geometry, with ``long`` the A − B table of a group
+    with no A − B comparison (no arm A), and *Every comparison* when no
+    table is left under it (a group without any comparison).
 
     Raises
     ------
@@ -1476,15 +1487,23 @@ def summarise(
             "",
             "### A against B (MCC, paired by fold)",
             "",
-            "Mean ΔMCC = A − B over the folds (Holm-adjusted p; ✓: at most α).",
+            # Without arm B no A − B difference is compared (#843), and one line says so.
+            (
+                "Mean ΔMCC = A − B over the folds (Holm-adjusted p; ✓: at most α)."
+                if any(k[0] == "B" for k in rows)
+                else "(no arm B lines, so no A − B difference is compared)"
+            ),
             "",
         ]
         for head in heads:
             for shape, named in per_geometry:
+                b_row: Key = ("B", head, None, None, None)
+                if not _grid_cells(family, "A − B", head, b_row, shape):
+                    continue
                 sections += [
                     f"Head `{head}`{named}:",
                     "",
-                    grid_table(family, "A − B", head, ("B", head, None, None, None), shape),
+                    grid_table(family, "A − B", head, b_row, shape),
                     "",
                 ]
         # The baselines of this group (#830): none without arm C, and then one line instead.
@@ -1520,17 +1539,16 @@ def summarise(
                 "",
             ]
         if long:
-            sections += [
-                "### Every comparison",
-                "",
-                comparison_table(family, "A − B", geometry=several),
-                "",
+            # The table of each kind the family has (#830, #843); with neither, no heading.
+            tables = [
+                comparison_table(family, kind, geometry=several)
+                for kind in ("A − B", "arm − baseline")
+                if any(c["kind"] == kind for c in family)
             ]
-            if any(c["kind"] == "arm − baseline" for c in family):
-                sections += [
-                    comparison_table(family, "arm − baseline", geometry=several),
-                    "",
-                ]
+            if tables:
+                sections += ["### Every comparison", ""]
+                for table in tables:
+                    sections += [table, ""]
         sections += [
             "### Separation measures (real rows of the training part, mean over folds)",
             "",
@@ -1765,7 +1783,10 @@ def summarise_paired(
     (:func:`paired_comparisons`): the table of every row, the rows of one file only
     (listed, not compared), and the A − B differences of differences as ``V/Ω`` × ``γ/Ω``
     grids per head (and per geometry, with several).  A group of one file only says so and
-    is not compared.
+    is not compared.  With arm A in both runs but no B row in both, one line under the
+    heading of the A − B grids says so in their place, as without arm A in both; no A − B
+    grid without cells is printed, and with ``long`` no table of every A − B comparison
+    without rows (#843).
 
     Raises
     ------
@@ -1852,15 +1873,20 @@ def summarise_paired(
         ]
         if not heads:
             sections += ["(no arm A rows in both runs)", ""]
+        elif not any(k[0] == "B" for k in compared):
+            sections += ["(no arm B rows in both runs, so no A − B difference is compared)", ""]
         for head in heads:
             for shape, named in per_geometry:
+                b_row: Key = ("B", head, None, None, None)
+                if not _grid_cells(family, "A − B", head, b_row, shape):
+                    continue
                 sections += [
                     f"Head `{head}`{named}:",
                     "",
-                    grid_table(family, "A − B", head, ("B", head, None, None, None), shape),
+                    grid_table(family, "A − B", head, b_row, shape),
                     "",
                 ]
-        if long:
+        if long and any(c["kind"] == "A − B" for c in family):
             sections += [
                 "### Every A − B comparison",
                 "",
