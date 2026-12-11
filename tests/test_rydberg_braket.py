@@ -874,6 +874,35 @@ class TestTheDriveOnAquilasGrid:
             assert drive_rules_broken_on_aquilas_grid(program) == {}
             assert round(t_k * 1000) == ns[-2] - ns[1]  # the drive lasts t_k on the grid
 
+    def test_two_points_on_one_ns_are_named(self) -> None:
+        """
+        A plateau of 0.3 ns, read at 0.1003 µs: both its ends round to 101 ns.
+
+        The SDK's ``discretize`` merges them into one point, leaving a triangle
+        of two 50 ns edges that keeps both rules, so the rounded series alone
+        breaks nothing; the export names the merged plateau as a step of 0 ns,
+        since the series is no longer the map's pulse (module docstring, *The
+        drive on the device's grid*).
+        """
+        fm = feature_map(
+            AtomRegister.chain(2, NEAR),
+            encoding=encoding(2, t_ramp=0.05, t=1.0),
+            readout_times=(0.1003,),
+        )
+        (written,) = fm.programs()
+        assert isinstance(written, GlobalDrivePulseEncoding)
+        assert written.device_violations() != []  # the 0.3 ns plateau, before any rounding
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            ((program,),) = to_braket_ahs(fm, [[0.0, 0.0]])
+        ns, _ = omega_on_aquilas_grid(program)
+        assert ns == [0, 51, 101, 151, 202]
+        assert drive_rules_broken_on_aquilas_grid(program) == {}
+        message = drive_warning(record)
+        assert message is not None
+        assert "two points of Ω are 0 ns apart in 1 of 1 programs" in message
+        assert "slew" not in message
+
 
 class TestRefusalsAndWarnings:
     def test_a_square_pulse_is_refused(self) -> None:
