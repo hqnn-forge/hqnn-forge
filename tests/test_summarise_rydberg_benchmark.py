@@ -488,7 +488,9 @@ def test_a_head_missing_from_one_geometry_prints_no_empty_a_minus_b_grid() -> No
     #843: with arm B, a head that arm A has in one geometry only (``mlp`` in the chain, not
     on the 2 × 2 grid) has no A − B cell in the other, so that grid is left out and the
     other three printed, each with its two ``V/Ω`` rows: 6 rows for the 6 A − B
-    comparisons.  The same holds for the A − B grids of ``--against``.
+    comparisons.  The same holds for the A − B grids of ``--against``.  With arm B in the
+    file (in both runs), the grids keep their caption, and no line of a group without arm
+    B is printed beside them.
     """
     records = _two_geometries() + [
         {**r, "head": "mlp"} for r in _records() if r["arm"] in ("A", "B")
@@ -501,11 +503,25 @@ def test_a_head_missing_from_one_geometry_prints_no_empty_a_minus_b_grid() -> No
         "Head `mlp`, geometry `chain`:",
     ]
     paired = summary.summarise_paired(records, records, names=("x", "y"))
-    for text, heading in (
-        (summary.summarise(records, permutations=99), "### A against B (MCC, paired by fold)"),
-        (paired, "### A − B: `x` − `y` (MCC, paired by fold)"),
+    for text, heading, caption in (
+        (
+            summary.summarise(records, permutations=99),
+            "### A against B (MCC, paired by fold)",
+            "Mean ΔMCC = A − B over the folds (Holm-adjusted p; ✓: at most α).",
+        ),
+        (
+            paired,
+            "### A − B: `x` − `y` (MCC, paired by fold)",
+            (
+                "Mean Δ(A − B) = (A − B in `x`) − (A − B in `y`) over the folds "
+                "(Holm-adjusted p; ✓: at most α)."
+            ),
+        ),
     ):
         section = _section(text, heading)
+        assert [
+            line for line in section.splitlines() if line and not line.startswith(("Head", "|"))
+        ] == [caption]
         assert [line for line in section.splitlines() if line.startswith("Head")] == expected
         assert sum(line.startswith(("| 1 |", "| 10 |")) for line in section.splitlines()) == 6
         assert _empty_tables(section) == []
