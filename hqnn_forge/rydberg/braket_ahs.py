@@ -333,15 +333,18 @@ the first:
 
 A merge is a different pulse only where the two values differ:
 
-* **Equal values**, the ends of a plateau of under ``r``: Ω(t) of the merged
+* **Equal values**, the ends of a plateau of at most ``r``: Ω(t) of the merged
   series is that of the points rounded one by one, a plateau of 0 adding no
   area, so the device runs the map's trapezoid moved by the rounding as in
   any other program, each point by at most ``r/2``.  Read at 0.1003 µs with
   ``τ = 0.05`` µs, Ω is on ``0, 51, 101, 151, 202`` ns, both edges 50 ns at
   251.3 rad/µs², and the export does not warn.
-* **Different values**, the ends of an edge ``τ`` of under ``r`` (only an
-  edge joins two points of different values, and only points under ``r``
-  apart can round to one time): the merge drops the edge's first point, and
+* **Different values**, the ends of an edge ``τ`` of at most ``r`` (only an
+  edge joins two points of different values, and only points at most ``r``
+  apart can round to one time: two ``r`` apart, both half way between two
+  ns, round half to even to the same one, as the falling edge of
+  ``τ = 0.001`` µs read at 0.1075 µs does, 157.5 and 158.5 ns both to
+  158): the merge drops the edge's first point, and
   Ω ramps from the point before it, a pulse other than the map's whether or
   not it keeps the rules.  ``τ = 0.0003`` µs read at 0.2003 µs gives Ω on
   ``0, 51, 251, 302`` ns: steps of at least 51 ns and at most 246.4
@@ -630,7 +633,7 @@ def _drive_merges(on_the_grid: Sequence[tuple[float, int, float, bool]]) -> str 
 
     ``on_the_grid`` as for :func:`_drive_violations`; a program is named when
     two points of Ω with different values round to one time and the merge
-    keeps only the later one, which takes a point of an edge ``τ`` of under
+    keeps only the later one, which takes a point of an edge ``τ`` of at most
     ``r`` (module docstring, *The drive on the device's grid*).  The message
     gives their number and the first one's readout time.
     """
@@ -640,8 +643,8 @@ def _drive_merges(on_the_grid: Sequence[tuple[float, int, float, bool]]) -> str 
     return (
         f"in {len(merged)} of {len(on_the_grid)} programs, the first read at {merged[0]:g} µs, "
         "two points of Ω with different values round to one ns, the ends of an edge t_ramp "
-        "under 1 ns, and discretize keeps only the later one, so that Ω ramps from the point "
-        "before it"
+        "of at most 1 ns, and discretize keeps only the later one, so that Ω ramps from the "
+        "point before it"
     )
 
 
@@ -732,9 +735,9 @@ def to_braket_ahs(
         ``AQUILA_LIMITS.omega_slew_max`` (an edge of 0.05 µs whose ends lie
         half way between two ns can become 49 ns).  In a third, if
         ``discretize`` merges two points of Ω with different values, the
-        ends of an edge ``t_ramp`` under 1 ns, into a pulse other than the
-        map's, which Aquila would run where it keeps the rules; a merge of
-        two equal values, the ends of a plateau under 1 ns, leaves the
+        ends of an edge ``t_ramp`` of at most 1 ns, into a pulse other than
+        the map's, which Aquila would run where it keeps the rules; a merge of
+        two equal values, the ends of a plateau of at most 1 ns, leaves the
         map's pulse and is not named.  Module docstring, *The drive on the
         device's grid*.  The programs are exported as they are; the local
         simulator runs them.

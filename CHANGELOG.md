@@ -1202,11 +1202,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two ns could become 49 ns without a warning: read at `0.15 + 0.0005 k` µs, 28 of 400
   programs, each of which passes `device_violations`. The rules are checked on the series the
   device receives, where two points that round to one ns are one, with the later value. Where
-  their values differ, the ends of an edge `t_ramp` under 1 ns, that series is a pulse other
-  than the map's, which Aquila would run where it keeps the rules: a third `UserWarning` names
-  those programs. The drive's times are still written as the map has them, since points moved
-  onto the grid would change the pulse it simulates; with `t_ramp` and the readout times in
-  whole ns, the Aquila preset's among them, nothing changes (#842, #852)
+  their values differ, the ends of an edge `t_ramp` of at most 1 ns, that series is a pulse
+  other than the map's, which Aquila would run where it keeps the rules: a third `UserWarning`
+  names those programs. The drive's times are still written as the map has them, since points
+  moved onto the grid would change the pulse it simulates; with `t_ramp` and the readout times
+  in whole ns, the Aquila preset's among them, nothing changes (#842, #852)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
