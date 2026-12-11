@@ -282,10 +282,11 @@ hold, and the distance to the next-nearest pair:
   the detunings. The plateau is shorter, though, and a device also bounds the time between two
   points of the drive (0.05 µs on Aquila, see "Constant pulse" under
   [Hardware realism](#hardware-realism)), so a program whose plateau `t_k − 2 t_ramp` lies
-  between 0 and that bound breaks a limit its full pulse keeps. The shortest program is the two edges without a plateau, `t_k = 2 t_ramp`,
-  the condition `t_ramp ≤ T` for `T = t_k − t_ramp`. A resonant atom ends the program of
-  `t_k` at `⟨n⟩ = sin²(Ω (t_k − t_ramp)/2)`, where the state of the long pulse at `t_k`, on
-  its plateau, has `sin²(Ω (t_k − t_ramp/2)/2)`.
+  between 0 and that bound breaks a limit its full pulse keeps. The shortest program is the
+  two edges without a plateau, `t_k = 2 t_ramp`, the condition `t_ramp ≤ T` for
+  `T = t_k − t_ramp`. A resonant atom ends the program of `t_k` at
+  `⟨n⟩ = sin²(Ω (t_k − t_ramp)/2)`, where the state of the long pulse at `t_k`, on its
+  plateau, has `sin²(Ω (t_k − t_ramp/2)/2)`.
 - **Time-dependent schedules beyond the ramp are out of scope.**
 
 ## Readout
