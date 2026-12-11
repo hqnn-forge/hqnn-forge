@@ -34,7 +34,9 @@ What each expected value comes from
   step and slope of Ω checked against ``timeDeltaMin`` (50 ns) and
   ``rabiFrequencySlewRateMax`` (400 rad/µs²) typed in from the device
   properties, on both sides of each bound; the export's warning must name
-  the programs that rounding breaks, and only those.
+  the programs that rounding breaks, and only those, and a second warning
+  the programs whose two points of Ω with different values ``discretize``
+  merges into another pulse.
 * **Reading back** (``TestReadBack``): shots written by hand, with the
   features counted by hand.
 * **The cross-check** (``TestCrossCheck``): the features of the local
@@ -190,18 +192,23 @@ def feature_map(register: AtomRegister, **kwargs: Any) -> RydbergFeatureMap:
 
 
 def export(fm: RydbergFeatureMap, X: Any) -> list[list[Any]]:
-    """``to_braket_ahs`` with its warning an error: the programs must break no rule it checks."""
+    """
+    ``to_braket_ahs`` with its warnings an error: the programs must break no rule it checks.
+
+    Nor may ``discretize`` turn their drive into a pulse other than the map's
+    (the warning that starts "the exported programs differ").
+    """
     with warnings.catch_warnings():
         warnings.filterwarnings(
-            "error", message="the exported programs break", category=UserWarning
+            "error", message="the exported programs (break|differ)", category=UserWarning
         )
         return to_braket_ahs(fm, X)
 
 
 def export_quietly(fm: RydbergFeatureMap, X: Any) -> list[list[Any]]:
-    """``to_braket_ahs`` with its warning silenced, for a map whose programs break a rule."""
+    """``to_braket_ahs`` with its warnings silenced, for a map whose programs break a rule."""
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="the exported programs break")
+        warnings.filterwarnings("ignore", message="the exported programs (break|differ)")
         return to_braket_ahs(fm, X)
 
 
@@ -712,13 +719,22 @@ def drive_warning(record: Any) -> str | None:
     return found[0] if found else None
 
 
+def pulse_warning(record: Any) -> str | None:
+    """The text of the export's warning about a drive ``discretize`` makes another pulse, or ``None``."""
+    found = [str(w.message) for w in record if "differ from the map's pulse" in str(w.message)]
+    assert len(found) <= 1
+    return found[0] if found else None
+
+
 class TestTheDriveOnAquilasGrid:
     """
     The drive's own points after the SDK's ``discretize`` (#842).
 
-    A device rounds every time of the drive to 1 ns, each on its own, and
-    ``to_braket_ahs`` warns when Ω then breaks Aquila's ``timeDeltaMin`` or its
-    slew bound.  Each case rounds the exported programs with the SDK's own
+    A device rounds every time of the drive to 1 ns, each on its own, merging
+    points that round to one ns, and ``to_braket_ahs`` warns when Ω then
+    breaks Aquila's ``timeDeltaMin`` or its slew bound, and, separately, when
+    a merge of two different values makes it a pulse other than the map's.
+    Each case rounds the exported programs with the SDK's own
     ``discretize`` and checks every step and slope of Ω against the device's
     numbers, typed in (``drive_rules_broken_on_aquilas_grid``), on both sides
     of each bound, and the warning against what that rounding finds.
@@ -900,15 +916,15 @@ class TestTheDriveOnAquilasGrid:
         area = OMEGA * (ns[3] - ns[1]) * 1e-3 / 2
         assert OMEGA * written.t - area == pytest.approx(OMEGA * 0.0003, rel=1e-9)
 
-    def test_an_edge_on_one_ns_is_named(self) -> None:
+    def test_an_edge_on_one_ns_is_another_pulse(self) -> None:
         """
         An edge of 0.3 ns, read at 0.2003 µs: each edge's two ends round to one ns.
 
         The SDK's ``discretize`` keeps the later point of each, so Ω ramps up
         over the 51 ns detuning edge and down over the 200 ns plateau: both
-        rules kept, at most ``4π/0.051 = 246.4`` rad/µs², but a pulse area of
-        1.58 rad for the map's ``Ω T = 2.51``.  The export names it as a step of
-        0 ns and an infinite slope rather than follow the merge.
+        rules kept, at most ``4π/0.051 = 246.4`` rad/µs², so Aquila would run
+        it, but a pulse area of 1.58 rad for the map's ``Ω T = 2.51``.  The
+        export names it as another pulse, and not as a broken rule.
         """
         fm = feature_map(
             AtomRegister.chain(2, NEAR),
@@ -918,15 +934,58 @@ class TestTheDriveOnAquilasGrid:
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
             ((program,),) = to_braket_ahs(fm, [[0.0, 0.0]])
+        written = program.hamiltonian.terms[0].amplitude.time_series.times()
+        assert len(written) == 6
         ns, omega = omega_on_aquilas_grid(program)
         assert ns == [0, 51, 251, 302]
         assert omega == pytest.approx([0.0, OMEGA, 0.0, 0.0], rel=1e-15, abs=0)
         assert drive_rules_broken_on_aquilas_grid(program) == {}
         assert OMEGA * (ns[2] - ns[0]) * 1e-3 / 2 == pytest.approx(1.5771, abs=1e-4)
-        message = drive_warning(record)
+        assert OMEGA * 0.2 == pytest.approx(2.5133, abs=1e-4)
+        assert drive_warning(record) is None  # Aquila accepts it: no rule is broken
+        message = pulse_warning(record)
         assert message is not None
-        assert "two points of Ω are 0 ns apart in 1 of 1 programs" in message
-        assert "Ω changes by inf rad/µs² in 1 of 1 programs" in message
+        assert len(record) == 1
+        assert message.startswith("the exported programs differ from the map's pulse")
+        assert "where Aquila accepts them it would run another pulse" in message
+        assert (
+            "in 1 of 1 programs, the first read at 0.2003 µs, two points of Ω with different "
+            "values round to one ns" in message
+        )
+
+    def test_an_edge_on_one_ns_that_breaks_a_rule(self) -> None:
+        """
+        The same 0.3 ns edge read at 0.0403 µs: the merged series breaks ``timeDeltaMin``.
+
+        ``discretize`` gives Ω on ``0, 51, 91, 142`` ns, a step of 40 ns at
+        ``4π/0.040 = 314.2`` rad/µs², within 400: the rule warning names the
+        device's 40 ns and no slope, as the SDK's series has them, and the
+        pulse warning names the merge.  The readout time, under 0.05 µs, also
+        breaks the local detuning's ``timeDeltaMin``.
+        """
+        fm = feature_map(
+            AtomRegister.chain(2, NEAR),
+            encoding=encoding(2, t_ramp=0.0003, t=1.0),
+            readout_times=(0.0403,),
+        )
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            ((program,),) = to_braket_ahs(fm, [[0.0, 0.0]])
+        ns, _ = omega_on_aquilas_grid(program)
+        assert ns == [0, 51, 91, 142]
+        assert drive_rules_broken_on_aquilas_grid(program) == {"time step": 40}
+        rules = drive_warning(record)
+        assert rules is not None
+        assert "so Aquila would refuse them" in rules
+        assert (
+            "time step: two points of Ω are 40 ns apart in 1 of 1 programs, the first read at "
+            "0.0403 µs" in rules
+        )
+        assert "slew" not in rules
+        message = pulse_warning(record)
+        assert message is not None
+        assert "in 1 of 1 programs, the first read at 0.0403 µs" in message
+        assert len(record) == 3  # the local detuning's, the drive's rules, the pulse
 
 
 class TestRefusalsAndWarnings:

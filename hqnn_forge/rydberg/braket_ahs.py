@@ -314,35 +314,43 @@ break this way.
   are the export's own, on which Ω is 0 and their length changes no feature
   (*Aquila's local detuning*); ``τ`` and ``T_k`` are the map's.
 
-:func:`to_braket_ahs` therefore writes the drive's times as they are, rounds
-Ω's points as above, and names in a second ``UserWarning`` each rule of
-``rydbergGlobal`` they break, with the number of programs that break it and
-the readout time of the first:
+:func:`to_braket_ahs` therefore writes the drive's times as they are and
+rounds Ω's points as above into the series ``discretize`` gives.  Two points
+that round to one time are one point of it, with the later point's value:
+``discretize`` puts each rounded time into a new ``TimeSeries``, whose
+``put`` on an equal ``Decimal`` overwrites the earlier value.  On that
+series, the one the device receives, a second ``UserWarning`` names each
+rule of ``rydbergGlobal`` the programs break, so that Aquila would refuse
+them, with the number of programs that break it and the readout time of
+the first:
 
 * *time step*: two points of Ω less than ``min_time_step`` apart, 50 ns on
   Aquila (``AQUILA_LIMITS.min_time_step``, ``timeDeltaMin``), compared
   exactly: both are decimal multiples of ``r``;
 * *slew*: a slope ``|ΔΩ|/Δt`` above ``omega_slew_max``, 400 rad/µs² on
   Aquila (``AQUILA_LIMITS.omega_slew_max``, ``rabiFrequencySlewRateMax``),
-  with the allowance of ``10⁻¹²``; infinite where two points with different
-  values round to one time.
+  with the allowance of ``10⁻¹²``.
 
-Two points that round to one time are merged by ``discretize`` into one,
-with the later point's value (``TimeSeries.put`` on an equal ``Decimal``).
-Where the two values are equal, the ends of a plateau of under ``r``, the
-check follows the merge: Ω(t) of the merged series is that of the points
-rounded one by one, a plateau of 0 adding no area, so the device runs the
-map's trapezoid moved by the rounding as in any other program, each point
-by at most ``r/2``, and only its steps and slopes are checked.  Read at
-0.1003 µs with ``τ = 0.05`` µs, Ω is on ``0, 51, 101, 151, 202`` ns, both
-edges 50 ns at 251.3 rad/µs², and the export does not warn.  Where they
-differ, the ends of an edge ``τ`` of under ``r``, the merge drops the
-edge's first point and Ω ramps from the point before it: a pulse other
-than the map's, which can keep both rules all the same (``τ = 0.0003`` µs
-read at 0.2003 µs: Ω on ``0, 51, 251, 302`` ns, at most 246.4 rad/µs², a
-pulse area of 1.58 rad for the map's 2.51).  The check names that one as a
-step of 0 and an infinite slope rather than follow the merge;
-``device_violations`` names such an edge before any rounding.
+A merge is a different pulse only where the two values differ:
+
+* **Equal values**, the ends of a plateau of under ``r``: Ω(t) of the merged
+  series is that of the points rounded one by one, a plateau of 0 adding no
+  area, so the device runs the map's trapezoid moved by the rounding as in
+  any other program, each point by at most ``r/2``.  Read at 0.1003 µs with
+  ``τ = 0.05`` µs, Ω is on ``0, 51, 101, 151, 202`` ns, both edges 50 ns at
+  251.3 rad/µs², and the export does not warn.
+* **Different values**, the ends of an edge ``τ`` of under ``r`` (only an
+  edge joins two points of different values, and only points under ``r``
+  apart can round to one time): the merge drops the edge's first point, and
+  Ω ramps from the point before it, a pulse other than the map's whether or
+  not it keeps the rules.  ``τ = 0.0003`` µs read at 0.2003 µs gives Ω on
+  ``0, 51, 251, 302`` ns: steps of at least 51 ns and at most 246.4
+  rad/µs², which Aquila accepts, and a pulse area of 1.58 rad for the
+  map's 2.51.  Read at 0.0403 µs it gives ``0, 51, 91, 142`` ns, a step of
+  40 ns, which Aquila refuses.  A third ``UserWarning`` names these
+  programs, their number and the first one's readout time: Aquila would run
+  a different pulse, which no rule of the device catches.
+  ``device_violations`` names such an edge before any rounding.
 
 These are the bounds ``device_violations`` holds the map's times to, on the
 times the device runs.  Only the times are rounded: ``discretize`` also
@@ -406,7 +414,7 @@ has no exact counterpart there; atoms far apart approach it.
 
 from __future__ import annotations
 
-import math
+import itertools
 import warnings
 from collections.abc import Sequence
 from decimal import Decimal
@@ -481,31 +489,32 @@ def _on_the_grid(time_us: float, resolution: Decimal) -> int:
     return round(Decimal(time_us * _MICRO) / resolution)
 
 
-def _drive_on_the_grid(times: Sequence[float], values: Sequence[float]) -> tuple[int, float]:
+def _drive_on_the_grid(times: Sequence[float], values: Sequence[float]) -> tuple[int, float, bool]:
     """
-    Ω's shortest step, in steps of ``timeResolution``, and steepest slope, in rad/µs², once rounded.
+    Ω as the SDK's ``discretize`` gives it: shortest step, steepest slope, and a merge of two values.
 
     ``times`` in µs and ``values`` (Ω) in rad/µs, the points of the drive as
     :func:`to_braket_ahs` writes them.  Each time ``t_j`` becomes ``n_j r``,
     ``n_j`` from :func:`_on_the_grid` and ``r = 0.001`` µs; the values are not
-    rounded.  A step is ``n_(j+1) − n_j``, and a slope
-    ``|Ω_(j+1) − Ω_j| / ((n_(j+1) − n_j) r)``, infinite where two points with
-    different values round to one time (a step of 0).  Two points with equal
-    values that round to one time are one point, as ``discretize`` merges
-    them, and no step.  Module docstring, *The drive on the device's grid*.
+    rounded.  Points with one ``n`` are one point, with the later point's
+    value, as ``TimeSeries.put`` keeps it in ``discretize``.  On that series,
+    the shortest step ``n_(j+1) − n_j`` in steps of ``r`` (at least 1), the
+    steepest slope ``|Ω_(j+1) − Ω_j| / ((n_(j+1) − n_j) r)`` in rad/µs², and
+    whether a merge dropped a point whose value differs from the one kept,
+    which makes the series a pulse other than the map's.  Module docstring,
+    *The drive on the device's grid*.
     """
     resolution = _time_resolution()
-    ticks = [_on_the_grid(t, resolution) for t in times]
-    steps = [
-        (n1 - n0, abs(w1 - w0))
-        for n0, n1, w0, w1 in zip(ticks[:-1], ticks[1:], values[:-1], values[1:], strict=True)
-        if n1 != n0 or w1 != w0
-    ]
-    slopes = [
-        change / (step * _TIME_RESOLUTION) if step else (math.inf if change else 0.0)
-        for step, change in steps
-    ]
-    return min(step for step, _ in steps), max(slopes)
+    merged: dict[int, float] = {}
+    dropped = False
+    for time, value in zip(times, values, strict=True):
+        n = _on_the_grid(time, resolution)
+        dropped = dropped or (n in merged and merged[n] != value)
+        merged[n] = value
+    points = sorted(merged.items())
+    steps = [(n1 - n0, abs(w1 - w0)) for (n0, w0), (n1, w1) in itertools.pairwise(points)]
+    slopes = [change / (step * _TIME_RESOLUTION) for step, change in steps]
+    return min(step for step, _ in steps), max(slopes), dropped
 
 
 def _edge(delta_local: float) -> float:
@@ -574,14 +583,15 @@ def _local_detuning_violations(
     return violations
 
 
-def _drive_violations(on_the_grid: Sequence[tuple[float, int, float]]) -> list[str]:
+def _drive_violations(on_the_grid: Sequence[tuple[float, int, float, bool]]) -> list[str]:
     """
     The rules of Aquila's global drive that Ω breaks on the device's grid, one message each.
 
     ``on_the_grid`` holds, for each program in the order of the readout
     times, its readout time ``t_k`` in µs and what :func:`_drive_on_the_grid`
-    returns for its Ω: the shortest step ``n`` in steps of ``r``, and the
-    steepest slope ``s`` in rad/µs².  A step is short when ``n r`` is below
+    returns for its Ω: the shortest step ``n`` in steps of ``r``, the
+    steepest slope ``s`` in rad/µs², and whether a merge dropped a point of
+    another value (not a rule; :func:`_drive_merges`).  A step is short when ``n r`` is below
     ``min_time_step``, compared exactly: both are decimal multiples of ``r``,
     ``n`` against ``min_time_step / r`` (50 on Aquila).  A slope is steep when
     ``s`` exceeds ``omega_slew_max`` with the relative allowance of the other
@@ -591,9 +601,11 @@ def _drive_violations(on_the_grid: Sequence[tuple[float, int, float]]) -> list[s
     break the rule, their number and the first one's readout time.
     """
     shortest_allowed = Decimal(repr(AQUILA_LIMITS.min_time_step)) / Decimal(repr(_TIME_RESOLUTION))
-    short = [(t_k, n) for t_k, n, _ in on_the_grid if n < shortest_allowed]
+    short = [(t_k, n) for t_k, n, _, _ in on_the_grid if n < shortest_allowed]
     steep = [
-        (t_k, s) for t_k, _, s in on_the_grid if s > AQUILA_LIMITS.omega_slew_max * (1 + _ROUNDING)
+        (t_k, s)
+        for t_k, _, s, _ in on_the_grid
+        if s > AQUILA_LIMITS.omega_slew_max * (1 + _ROUNDING)
     ]
     ns = _TIME_RESOLUTION * 1000  # one r in ns
     found = []
@@ -610,6 +622,27 @@ def _drive_violations(on_the_grid: Sequence[tuple[float, int, float]]) -> list[s
             f"rydbergGlobal.rabiFrequencySlewRateMax {AQUILA_LIMITS.omega_slew_max:.6g} rad/µs²"
         )
     return found
+
+
+def _drive_merges(on_the_grid: Sequence[tuple[float, int, float, bool]]) -> str | None:
+    """
+    The programs whose Ω ``discretize`` turns into a pulse other than the map's, or ``None``.
+
+    ``on_the_grid`` as for :func:`_drive_violations`; a program is named when
+    two points of Ω with different values round to one time and the merge
+    keeps only the later one, which takes a point of an edge ``τ`` of under
+    ``r`` (module docstring, *The drive on the device's grid*).  The message
+    gives their number and the first one's readout time.
+    """
+    merged = [t_k for t_k, _, _, dropped in on_the_grid if dropped]
+    if not merged:
+        return None
+    return (
+        f"in {len(merged)} of {len(on_the_grid)} programs, the first read at {merged[0]:g} µs, "
+        "two points of Ω with different values round to one ns, the ends of an edge t_ramp "
+        "under 1 ns, and discretize keeps only the later one, so that Ω ramps from the point "
+        "before it"
+    )
 
 
 def _exportable(feature_map: Any) -> GlobalDrivePulseEncoding:
@@ -697,9 +730,14 @@ def to_braket_ahs(
         rounded its times to 1 ns, as a device runs it: two points less than
         ``AQUILA_LIMITS.min_time_step`` apart, or a slope above
         ``AQUILA_LIMITS.omega_slew_max`` (an edge of 0.05 µs whose ends lie
-        half way between two ns can become 49 ns; module docstring, *The
-        drive on the device's grid*).  The programs are exported as they
-        are; the local simulator runs them.
+        half way between two ns can become 49 ns).  In a third, if
+        ``discretize`` merges two points of Ω with different values, the
+        ends of an edge ``t_ramp`` under 1 ns, into a pulse other than the
+        map's, which Aquila would run where it keeps the rules; a merge of
+        two equal values, the ends of a plateau under 1 ns, leaves the
+        map's pulse and is not named.  Module docstring, *The drive on the
+        device's grid*.  The programs are exported as they are; the local
+        simulator runs them.
 
     Examples
     --------
@@ -761,8 +799,9 @@ def to_braket_ahs(
     waveforms = []
     violations: list[str] = []
     # Ω of each program as discretize rounds it (module docstring, *The drive on the
-    # device's grid*): its readout time, shortest step and steepest slope.
-    on_the_grid: list[tuple[float, int, float]] = []
+    # device's grid*): its readout time, shortest step, steepest slope, and whether a
+    # merge of two points with different values makes it another pulse.
+    on_the_grid: list[tuple[float, int, float, bool]] = []
     for program in feature_map.programs():
         assert isinstance(program, GlobalDrivePulseEncoding)
         tau, plateau_end, t_k = program.t_ramp, program.t, program.duration
@@ -797,6 +836,16 @@ def to_braket_ahs(
             f"discretize has rounded their times to its {_TIME_RESOLUTION * 1000:g} ns "
             "timeResolution, as a device runs them, so Aquila would refuse them; the local "
             "simulator runs them as written. Broken: " + "; ".join(drive_violations) + ".",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+    merges = _drive_merges(on_the_grid)
+    if merges is not None:
+        warnings.warn(
+            "the exported programs differ from the map's pulse once the SDK's discretize has "
+            f"rounded their times to its {_TIME_RESOLUTION * 1000:g} ns timeResolution, as a "
+            "device runs them, so where Aquila accepts them it would run another pulse; the "
+            "local simulator runs them as written. Merged: " + merges + ".",
             UserWarning,
             stacklevel=external_stacklevel(),
         )
