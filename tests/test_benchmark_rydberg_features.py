@@ -8732,6 +8732,21 @@ class TestReadoutProgramsUnderThePreset:
         # The same times outside the preset build: the refusal is the preset's.
         _replace(QUICK, **TestReadoutTimes.DRIVE, readout_times=times[:3])
 
+    def test_a_plateau_of_the_bound_on_paper_is_not_refused(self) -> None:
+        """
+        At ``Ω = 10`` rad/µs the preset's edge is 0.05 µs, so ``t_k = 0.15`` µs has a plateau
+        of 0.05 µs on paper, ``0.04999999999999999`` in ``float64``: within the step
+        check's allowance for rounding, the run is built (#849).  ``t_k = 0.1499`` µs, a
+        plateau of 0.0499 µs, is refused.
+        """
+        settings = TestDevicePreset._preset(omega=10.0, readout_times=(0.1, 0.15, 0.2))
+        assert settings.t_ramp == 0.05
+        with pytest.raises(ValueError) as caught:
+            TestDevicePreset._preset(omega=10.0, readout_times=(0.1, 0.1499, 0.2))
+        assert str(caught.value).endswith(
+            "readout_times[1] = 0.1499 µs: min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs."
+        )
+
     def test_the_programs_are_checked_only_where_a_map_runs(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

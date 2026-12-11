@@ -1171,7 +1171,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DeviceLimits.min_time_step` (in µs; 0, no bound, by default), `AQUILA_LIMITS` with the
   0.05 µs `rydbergGlobal.timeDeltaMin` of Aquila's Braket device properties, and its check in
   `GlobalDrivePulseEncoding.device_violations`, which names an edge `t_ramp`, or a plateau
-  `T − t_ramp` other than 0, shorter than it. An edge at the slew bound, `Ω/250`, is shorter
+  `T − t_ramp` other than 0, shorter than it, with a relative allowance of 10⁻¹² for `float64`
+  rounding (a program's plateau of 0.05 µs on paper, `t_k = 0.15` µs at `t_ramp = 0.05` µs,
+  is `0.04999999999999999` and passes). An edge at the slew bound, `Ω/250`, is shorter
   at every `Ω < 12.5` rad/µs, and passed. The Aquila preset of
   `examples/benchmark_rydberg_features.py` sets `t_ramp` to the longer of the two bounds:
   0.05 µs for every `Ω ≤ 12.5` rad/µs, where it was `Ω/250` rounded up (0.0032 µs at

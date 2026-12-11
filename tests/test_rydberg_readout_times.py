@@ -967,6 +967,32 @@ class TestDeviceLimits:
             "min_time_step: T − t_ramp = 0.02 µs is below 0.05 µs",
         ]
 
+    def test_a_plateau_of_the_bound_on_paper_passes_through_float_rounding(self) -> None:
+        """
+        ``t_k = 0.15`` µs at ``t_ramp = 0.05`` µs: a plateau of 0.05 µs on paper (#849).
+
+        The program's ``T = 0.15 − 0.05`` rounds to ``0.09999999999999999`` and its plateau
+        to ``0.04999999999999999``, two ulps below the bound, while the device runs its
+        points 0, 50, 100 and 150 ns apart.  It passes, within the allowance of ``10⁻¹²``;
+        ``t_k = 0.1499`` µs, a plateau of 0.0499 µs, does not.
+        """
+        encoding = ramp(2, omega=10.0, t_ramp=0.05, n_ramp_segments=2, t=0.15)
+
+        def programs(times: tuple[float, ...]) -> list[GlobalDrivePulseEncoding]:
+            found = build(chain(2), encoding, readout_times=times).programs()
+            assert all(isinstance(program, GlobalDrivePulseEncoding) for program in found)
+            return [p for p in found if isinstance(p, GlobalDrivePulseEncoding)]
+
+        on_paper = programs((0.1, 0.15, 0.2))
+        assert on_paper[1].t - on_paper[1].t_ramp == 0.05 - 2 * math.ulp(0.04)
+        assert [program.device_violations(AQUILA_LIMITS) for program in on_paper] == [[], [], []]
+        short = programs((0.1, 0.1499, 0.2))
+        assert [program.device_violations(AQUILA_LIMITS) for program in short] == [
+            [],
+            ["min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs"],
+            [],
+        ]
+
 
 class TestValidation:
     @pytest.mark.parametrize(

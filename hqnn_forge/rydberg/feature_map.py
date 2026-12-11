@@ -900,6 +900,11 @@ AQUILA_LIMITS: DeviceLimits = DeviceLimits(
     min_time_step=0.05,
 )
 
+#: Relative allowance for ``float64`` rounding when a step of the drive is compared with
+#: ``min_time_step``, the ``_ROUNDING`` with which ``braket_ahs`` compares the local
+#: detuning's ``timeDeltaMin``: 5e-14 µs at 0.05 µs (#849).
+_TIME_STEP_ROUNDING = 1e-12
+
 
 class GlobalDrivePulseEncoding:
     """
@@ -1262,7 +1267,21 @@ class GlobalDrivePulseEncoding:
           Without ramps (``t_ramp = 0``) Ω jumps, an edge of ``0`` µs, which
           breaks any positive bound, and the plateau is all of ``T``.
 
-        A value equal to its limit passes.  Each message starts with the
+        A value equal to its limit passes.  ``min_time_step`` is compared
+        with a relative allowance of ``10⁻¹²`` for ``float64`` rounding, as
+        :func:`~hqnn_forge.rydberg.to_braket_ahs` compares the
+        local detuning's ``timeDeltaMin``: a step is short when it is below
+        ``min_time_step / (1 + 10⁻¹²)``.  A program's plateau is a difference
+        of differences, ``(t_k − t_ramp) − t_ramp``
+        (:meth:`RydbergFeatureMap.programs`), and can land an ulp or two
+        below its value on paper: ``t_k = 0.15`` µs at ``t_ramp = 0.05`` µs
+        gives ``0.04999999999999999``, a plateau the device, which rounds
+        each point to its 1 ns ``timeResolution``, runs as 50 ns.  The
+        allowance, ``5 · 10⁻¹⁴`` µs at 0.05 µs, is far below that
+        nanosecond, which the grid can still take off a step of 0.05 µs
+        where its points round apart; that rounding is not checked here
+        (#842).  A short step is printed to 13 significant digits, so that
+        it never reads as the bound.  Each message starts with the
         field name and a colon.  The check is never run by the map itself:
         a pulse outside the limits is simulated as given.
 
@@ -1293,10 +1312,11 @@ class GlobalDrivePulseEncoding:
         # The steps between the drive's points: the edges, then the plateau, which has no
         # points of its own when it is 0 (the triangle).
         steps = [("t_ramp", self._t_ramp)] + ([("T − t_ramp", plateau)] if plateau > 0 else [])
+        shortest = limits.min_time_step / (1 + _TIME_STEP_ROUNDING)
         found.extend(
-            f"min_time_step: {what} = {step:.6g} µs is below {limits.min_time_step:.6g} µs"
+            f"min_time_step: {what} = {step:.13g} µs is below {limits.min_time_step:.6g} µs"
             for what, step in steps
-            if step < limits.min_time_step
+            if step < shortest
         )
         return found
 

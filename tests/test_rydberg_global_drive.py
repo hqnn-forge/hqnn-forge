@@ -420,18 +420,27 @@ class TestDeviceLimits:
         [
             # Edges of 0.05 µs and a plateau of 0.25 − 0.05 = 0.2 µs: both at or above.
             (0.05, 0.25, []),
-            # The double below 0.05: the edge is shorter, by one ulp.
+            # The double below 0.05 is float rounding of 0.05, within the allowance of
+            # 1e-12 (#849), and so is 0.05 / (1 + 1e-12), where the allowance ends.
+            (math.nextafter(0.05, 0.0), 0.25, []),
+            (0.05 / (1 + 1e-12), 0.25, []),
+            # The double below that is short, and printed so that it does not read as 0.05.
             (
-                math.nextafter(0.05, 0.0),
+                math.nextafter(0.05 / (1 + 1e-12), 0.0),
                 0.25,
-                ["min_time_step: t_ramp = 0.05 µs is below 0.05 µs"],
+                ["min_time_step: t_ramp = 0.04999999999995 µs is below 0.05 µs"],
             ),
+            (0.0499999, 0.25, ["min_time_step: t_ramp = 0.0499999 µs is below 0.05 µs"]),
             # Ω/400 at Ω = 4π, rounded up to 1e-4 µs: the edge of #838's preset at 400.
             (0.0315, 0.25, ["min_time_step: t_ramp = 0.0315 µs is below 0.05 µs"]),
             # The plateau T − t_ramp: 0.1 − 0.05 = 0.05 exactly, at the bound, passes;
             # 0.0999 − 0.05 = 0.0499 does not.
             (0.05, 0.1, []),
             (0.05, 0.0999, ["min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs"]),
+            # The program of t_k = 0.15 at t_ramp = 0.05 (#849): T = 0.15 − 0.05 rounds to
+            # 0.09999999999999999, a plateau two ulps below 0.05, which passes; 0.1499 does not.
+            (0.05, 0.15 - 0.05, []),
+            (0.05, 0.1499 - 0.05, ["min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs"]),
             # A triangle, t_ramp = T: the plateau has no length and no points of its own.
             (0.05, 0.05, []),
             # Both short: the edges first, as in time order, then the plateau.
@@ -461,7 +470,8 @@ class TestDeviceLimits:
         """
         The drive's points are ``0, t_ramp, T, T + t_ramp``: each edge lasts
         ``t_ramp``, the plateau ``T − t_ramp``, and each must be at least
-        ``min_time_step``; a plateau of zero is no step (the triangle).
+        ``min_time_step``; a plateau of zero is no step (the triangle).  A step within
+        ``10⁻¹²`` of the bound, relative, is float rounding and passes.
         """
         segments = None if t_ramp == 0 else 2
         encoding = device_encoding(t_ramp=t_ramp, t=t, n_ramp_segments=segments)
