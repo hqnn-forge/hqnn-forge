@@ -459,8 +459,8 @@ def _exportable(feature_map: Any) -> GlobalDrivePulseEncoding:
         raise ValueError(
             "to_braket_ahs exports a GlobalDrivePulseEncoding with t_ramp > 0 only: with "
             "t_ramp = 0 its Rabi frequency jumps at both ends, where a device's starts and "
-            "ends at 0. Give the encoding a ramp, e.g. t_ramp >= omega / 250 for Aquila's "
-            "slew bound."
+            "ends at 0. Give the encoding a ramp, e.g. t_ramp >= 0.05 for Aquila's 0.05 µs "
+            "between two waveform points and its slew bound."
         )
     return encoding
 

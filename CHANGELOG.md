@@ -1183,6 +1183,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with an edge, or a plateau other than 0, under 0.05 µs (`t_ramp = 0` among them) records
   the new message in `device_violations`, which is part of its config, so its cache key and
   shot stream under `--shots` differ from before (#836, #849)
+- `AQUILA_LIMITS.omega_slew_max` is 400 rad/µs², the `rabiFrequencySlewRateMax` of Aquila's
+  Braket device properties since April 2024; it kept the datasheet's 250 until
+  `min_time_step` was checked (#836). Within 400 the 0.05 µs between two waveform points bind
+  at every `Ω ≤ 15.8` rad/µs, so the Aquila preset of `examples/benchmark_rydberg_features.py`
+  sets `t_ramp` to 0.05 µs there. Above 12.5 rad/µs it was `Ω/250` rounded up: 0.0503 µs at
+  the reference Ω and 0.0632 µs at `Ω = 15.8`. The preset's pulse at those Ω changes, and
+  with it its lines' cache keys and shot streams under `--shots`; at the reference Ω it lasts
+  0.3 µs, and it refuses the readout times `0.1 < t_k < 0.15` µs. Without the preset, a
+  global-drive line with an edge steeper than 250 rad/µs² (`t_ramp = 0` among them) records
+  another `device_violations`, part of its config, so its cache key and shot stream change
+  too (#838)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

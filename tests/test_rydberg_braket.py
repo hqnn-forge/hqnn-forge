@@ -119,7 +119,8 @@ from braket.tasks.analog_hamiltonian_simulation_quantum_task_result import (
 
 #: The reference Rabi frequency of the model page, 2π × 2 MHz, in rad/µs.
 OMEGA = 4 * math.pi
-#: Aquila's shortest edge at OMEGA, ``Ω/250`` rounded up, in µs.
+#: The benchmark preset's edge at OMEGA before #838, ``Ω/250`` rounded up, in µs; it keeps
+#: both of Aquila's bounds on an edge, 400 rad/µs² and 0.05 µs.
 T_RAMP = 0.0503
 N_RAMP_SEGMENTS = 32
 SHOTS = 10_000

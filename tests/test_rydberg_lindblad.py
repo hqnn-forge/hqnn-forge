@@ -3027,7 +3027,7 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
         self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
     ) -> None:
         """
-        #804's path (#808): Aquila's edge, ``t_ramp = 0.0503`` µs in 4
+        #804's path (#808): the preset's edge before #838, ``t_ramp = 0.0503`` µs in 4
         segments (``τ_e = 0.012575``, ``p = 4``), read at ``0.2``, the float
         below ``evolution_time = 0.3003`` and ``evolution_time``.  The
         plateau of program ``k`` is ``P_k = (t_k − t_ramp) − t_ramp``, of
