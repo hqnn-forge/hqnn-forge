@@ -342,9 +342,10 @@ A merge is a different pulse only where the two values differ:
 * **Different values**, the ends of an edge ``τ`` of at most ``r`` (only an
   edge joins two points of different values, and only points at most ``r``
   apart can round to one time: two ``r`` apart, both half way between two
-  ns, round half to even to the same one, as the falling edge of
-  ``τ = 0.001`` µs read at 0.1075 µs does, 157.5 and 158.5 ns both to
-  158): the merge drops the edge's first point, and
+  ns, can, as their ``float64`` values lie a few units of their last place
+  either side of the half; the falling edge of ``τ = 0.001`` µs read at
+  0.1075 µs has its ends at ``157.5 + 8·10⁻¹⁶`` and ``158.5 − 3.5·10⁻¹⁵``
+  ns, both rounded to 158): the merge drops the edge's first point, and
   Ω ramps from the point before it, a pulse other than the map's whether or
   not it keeps the rules.  ``τ = 0.0003`` µs read at 0.2003 µs gives Ω on
   ``0, 51, 251, 302`` ns: steps of at least 51 ns and at most 246.4

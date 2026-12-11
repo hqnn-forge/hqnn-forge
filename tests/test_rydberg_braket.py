@@ -991,8 +991,9 @@ class TestTheDriveOnAquilasGrid:
         """
         An edge of exactly 1 ns, read at 0.1075 µs: its falling edge's ends round to one ns.
 
-        They lie at 157.5 and 158.5 ns, and ``round`` half to even takes both
-        to 158, so a merge of two different values needs an edge of at most
+        They lie at 157.5 and 158.5 ns, as ``float64`` in s at
+        ``157.5 + 8·10⁻¹⁶`` and ``158.5 − 3.5·10⁻¹⁵`` ns, and both round to
+        158, so a merge of two different values needs an edge of at most
         1 ns, not under it.  The SDK's ``discretize`` keeps the later point,
         Ω = 0, and the pulse warning names the program; the 1 ns rising edge
         breaks both rules as well.
