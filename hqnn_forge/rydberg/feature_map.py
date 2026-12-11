@@ -1281,7 +1281,9 @@ class GlobalDrivePulseEncoding:
         each point to its 1 ns ``timeResolution``, runs as 50 ns.  The
         allowance, ``5 · 10⁻¹⁴`` µs at 0.05 µs, is far below that
         nanosecond, which the grid can still take off a step of 0.05 µs
-        where its points round apart; that rounding is not checked here
+        where its points round apart.  That rounding depends on the times
+        a program is written at, so it is checked not here but by
+        :func:`~hqnn_forge.rydberg.to_braket_ahs`, on the times it exports
         (#842).  A short step is printed to 13 significant digits, so that
         it never reads as the bound.  Each message starts with the
         field name and a colon.  The check is never run by the map itself:

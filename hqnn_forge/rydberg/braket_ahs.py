@@ -259,9 +259,79 @@ and ``program.device_violations()`` for each of
 :class:`~hqnn_forge.rydberg.DeviceLimits`, which that check holds the edges
 ``τ`` and the plateau ``T_k − τ`` to (#836), on the times before
 ``discretize``; the local ``timeDeltaMin`` and the ``timeResolution`` are
-not fields of it, and the drive's own points ``ε + τ`` and ``ε + T_k``, off
-the grid of ``r`` in general, are rounded by ``discretize`` as they were
-before the edges were added.
+not fields of it.  What ``discretize`` does to the drive's own points is
+checked here, as the next section derives.
+
+The drive on the device's grid
+------------------------------
+The drive's points ``ε + τ``, ``ε + T_k`` and ``ε + t_k`` are the map's
+times, set by ``t_ramp`` and the readout times, moved by ``ε``, a multiple
+of ``r``; they are off the grid of ``r`` unless those times are on it.
+``discretize`` rounds each of them on its own, as it rounds the local
+detuning's, to ``n r`` with ``n = round(Decimal(t · 10⁻⁶) / 10⁻⁹)``, ``t`` in
+µs and ``t · 10⁻⁶`` the ``float`` in s the SDK stores, half to even.  Each
+point moves by at most ``r/2``, so a step of ``g`` µs between two points
+becomes a multiple of ``r`` between ``g − r`` and ``g + r``:
+
+* **both ends on the grid**: it stays ``g``.  With ``τ`` and every readout
+  time in whole ns (without readout times, the duration ``T + τ``) every
+  point is on the grid, and the device runs the program as written: the
+  benchmark's Aquila preset has ``τ = 0.05`` µs (#836, #838), and at the
+  reference Ω ``T + τ = 0.3`` µs;
+* **ends off the grid**: it can lose up to ``r``.  The two ends of an edge of
+  ``τ = 0.05`` µs are the same fraction of ``r`` off the grid; when that
+  fraction is ``½``, the ``float64`` sums ``ε + T_k`` and ``ε + t_k`` lie a
+  few units of their last place either side of the half, and round apart.
+  Read at ``0.15 + 0.0005 k`` µs, ``k < 400``, the falling edge becomes 49 ns
+  at 28 of the times, 0.1505 µs the first: under ``timeDeltaMin``, though
+  every one of those programs passes ``device_violations``.
+
+So a step of at least ``min_time_step + r`` keeps ``min_time_step`` after
+the rounding, and one of at least ``min_time_step`` may not; a slope
+``ΔΩ/g`` becomes at most ``ΔΩ/(g − r)``.  Within
+:data:`~hqnn_forge.rydberg.AQUILA_LIMITS` that slope is at most
+``15.8/0.049 = 322`` rad/µs² on every edge ``device_violations`` passes,
+within the 400 of ``omega_slew_max``: on Aquila only ``timeDeltaMin`` can
+break this way.
+
+**Why the export checks rather than moves the points** (#842):
+
+* **Putting the drive's times on the grid** would no longer write the
+  program the map simulates whenever one of them is off it.  The pulse area
+  of the series is ``Ω (c + d − a − b)/2`` for the points ``a, b, c, d`` of
+  the rising and the falling edge, Ω linear between them, and with all four
+  on the grid it is a multiple of ``Ω r/2``.  So the area ``Ω T_k`` of a
+  ``T_k`` off the grid of ``r/2`` cannot be kept at all (rounding ``T_k`` to
+  the grid moves it by up to ``Ω r/2 = 0.0063`` rad at the reference Ω), one
+  half way between two multiples of ``r`` only with edges whose lengths
+  differ by an odd multiple of ``r``, and a ``τ`` off the grid cannot keep
+  its length.  Either way the exported Ω(t) is not the map's trapezoid, on
+  which every feature depends.
+* **A margin of one** ``r`` **on the encoding's edges and plateau**, as the
+  local detuning's edges have, would refuse programs the device runs as
+  written: the preset's 0.05 µs edge with readout times in whole ns,
+  0.05 µs at every ``Ω ≤ 15.8`` rad/µs (#838).  The local detuning's edges
+  are the export's own, on which Ω is 0 and their length changes no feature
+  (*Aquila's local detuning*); ``τ`` and ``T_k`` are the map's.
+
+:func:`to_braket_ahs` therefore writes the drive's times as they are, rounds
+Ω's points as above, and names in a second ``UserWarning`` each rule of
+``rydbergGlobal`` they break, with the number of programs that break it and
+the readout time of the first:
+
+* *time step*: two points of Ω less than ``min_time_step`` apart, 50 ns on
+  Aquila (``AQUILA_LIMITS.min_time_step``, ``timeDeltaMin``), compared
+  exactly: both are decimal multiples of ``r``;
+* *slew*: a slope ``|ΔΩ|/Δt`` above ``omega_slew_max``, 400 rad/µs² on
+  Aquila (``AQUILA_LIMITS.omega_slew_max``, ``rabiFrequencySlewRateMax``),
+  with the allowance of ``10⁻¹²``; infinite where two points with different
+  values round to one time.
+
+These are the bounds ``device_violations`` holds the map's times to, on the
+times the device runs.  Only the times are rounded: ``discretize`` also
+rounds Ω's values to the device's ``rabiFrequencyResolution``, which this
+check does not apply.  The local simulator runs the programs as written,
+without the rounding.
 
 Reading the results back
 ------------------------
@@ -319,6 +389,7 @@ has no exact counterpart there; atoms far apart approach it.
 
 from __future__ import annotations
 
+import math
 import warnings
 from collections.abc import Sequence
 from decimal import Decimal
@@ -373,6 +444,49 @@ def _discretized(coordinate_um: float, resolution: Decimal) -> Decimal:
     """
     metres = coordinate_um * _MICRO
     return round(Decimal(metres) / resolution) * resolution
+
+
+def _time_resolution() -> Decimal:
+    """Aquila's ``timeResolution`` in s as a ``Decimal``: ``0.001`` µs is ``1E-9`` s."""
+    return Decimal(repr(_TIME_RESOLUTION)) * Decimal("1E-6")
+
+
+def _on_the_grid(time_us: float, resolution: Decimal) -> int:
+    """
+    A time in µs as the SDK's ``discretize`` rounds it, as a number of ``timeResolution`` steps.
+
+    The time is stored as the ``float`` ``t · 10⁻⁶`` s (the ``TimeSeries.put``
+    of :func:`to_braket_ahs`), and ``TimeSeries.discretize`` makes it
+    ``round(Decimal(t) / r) · r``, with ``Decimal`` arithmetic and Python's
+    ``round`` (half to even); this is the integer ``round(Decimal(t) / r)``
+    (module docstring, *The drive on the device's grid*).
+    """
+    return round(Decimal(time_us * _MICRO) / resolution)
+
+
+def _drive_on_the_grid(times: Sequence[float], values: Sequence[float]) -> tuple[int, float]:
+    """
+    Ω's shortest step, in steps of ``timeResolution``, and steepest slope, in rad/µs², once rounded.
+
+    ``times`` in µs and ``values`` (Ω) in rad/µs, the points of the drive as
+    :func:`to_braket_ahs` writes them.  Each time ``t_j`` becomes ``n_j r``,
+    ``n_j`` from :func:`_on_the_grid` and ``r = 0.001`` µs; the values are not
+    rounded.  A step is ``n_(j+1) − n_j``, and a slope
+    ``|Ω_(j+1) − Ω_j| / ((n_(j+1) − n_j) r)``, infinite where two points with
+    different values round to one time.  Module docstring, *The drive on the
+    device's grid*.
+    """
+    resolution = _time_resolution()
+    ticks = [_on_the_grid(t, resolution) for t in times]
+    steps = [
+        (n1 - n0, abs(w1 - w0))
+        for n0, n1, w0, w1 in zip(ticks[:-1], ticks[1:], values[:-1], values[1:], strict=True)
+    ]
+    slopes = [
+        change / (step * _TIME_RESOLUTION) if step else (math.inf if change else 0.0)
+        for step, change in steps
+    ]
+    return min(step for step, _ in steps), max(slopes)
 
 
 def _edge(delta_local: float) -> float:
@@ -439,6 +553,44 @@ def _local_detuning_violations(
             f"than {duration_max:.6g} µs"
         )
     return violations
+
+
+def _drive_violations(on_the_grid: Sequence[tuple[float, int, float]]) -> list[str]:
+    """
+    The rules of Aquila's global drive that Ω breaks on the device's grid, one message each.
+
+    ``on_the_grid`` holds, for each program in the order of the readout
+    times, its readout time ``t_k`` in µs and what :func:`_drive_on_the_grid`
+    returns for its Ω: the shortest step ``n`` in steps of ``r``, and the
+    steepest slope ``s`` in rad/µs².  A step is short when ``n r`` is below
+    ``min_time_step``, compared exactly: both are decimal multiples of ``r``,
+    ``n`` against ``min_time_step / r`` (50 on Aquila).  A slope is steep when
+    ``s`` exceeds ``omega_slew_max`` with the relative allowance of the other
+    bounds, ``10⁻¹²``.  Both bounds are read from
+    :data:`~hqnn_forge.rydberg.AQUILA_LIMITS` (#836, #838).  Each message gives
+    the worst value over the programs that
+    break the rule, their number and the first one's readout time.
+    """
+    shortest_allowed = Decimal(repr(AQUILA_LIMITS.min_time_step)) / Decimal(repr(_TIME_RESOLUTION))
+    short = [(t_k, n) for t_k, n, _ in on_the_grid if n < shortest_allowed]
+    steep = [
+        (t_k, s) for t_k, _, s in on_the_grid if s > AQUILA_LIMITS.omega_slew_max * (1 + _ROUNDING)
+    ]
+    ns = _TIME_RESOLUTION * 1000  # one r in ns
+    found = []
+    if short:
+        found.append(
+            f"time step: two points of Ω are {min(n for _, n in short) * ns:g} ns apart in "
+            f"{len(short)} of {len(on_the_grid)} programs, the first read at {short[0][0]:g} "
+            f"µs, less than rydbergGlobal.timeDeltaMin {AQUILA_LIMITS.min_time_step * 1000:g} ns"
+        )
+    if steep:
+        found.append(
+            f"slew: Ω changes by {max(s for _, s in steep):.6g} rad/µs² in {len(steep)} of "
+            f"{len(on_the_grid)} programs, the first read at {steep[0][0]:g} µs, more than "
+            f"rydbergGlobal.rabiFrequencySlewRateMax {AQUILA_LIMITS.omega_slew_max:.6g} rad/µs²"
+        )
+    return found
 
 
 def _exportable(feature_map: Any) -> GlobalDrivePulseEncoding:
@@ -521,8 +673,14 @@ def to_braket_ahs(
         If a program breaks a rule of Aquila's local detuning, each named:
         the detuning range (``Δ_local > 125`` rad/µs), the slew, the time
         step (a readout time under 0.05 µs) or the duration (a program longer
-        than 4 µs with its two detuning edges).  The programs are exported
-        as they are; the local simulator runs them.
+        than 4 µs with its two detuning edges).  In a second one, if Ω breaks
+        a rule of Aquila's global drive once the SDK's ``discretize`` has
+        rounded its times to 1 ns, as a device runs it: two points less than
+        ``AQUILA_LIMITS.min_time_step`` apart, or a slope above
+        ``AQUILA_LIMITS.omega_slew_max`` (an edge of 0.05 µs whose ends lie
+        half way between two ns can become 49 ns; module docstring, *The
+        drive on the device's grid*).  The programs are exported as they
+        are; the local simulator runs them.
 
     Examples
     --------
@@ -583,6 +741,9 @@ def to_braket_ahs(
     edge = _edge(delta)
     waveforms = []
     violations: list[str] = []
+    # Ω of each program as discretize rounds it (module docstring, *The drive on the
+    # device's grid*): its readout time, shortest step and steepest slope.
+    on_the_grid: list[tuple[float, int, float]] = []
     for program in feature_map.programs():
         assert isinstance(program, GlobalDrivePulseEncoding)
         tau, plateau_end, t_k = program.t_ramp, program.t, program.duration
@@ -598,12 +759,25 @@ def to_braket_ahs(
         ):
             if rule not in violations:
                 violations.append(rule)
+        on_the_grid.append(
+            (t_k, *_drive_on_the_grid([t for t, _ in amplitude], [w for _, w in amplitude]))
+        )
         waveforms.append((end, amplitude, local))
     if violations:
         warnings.warn(
             "the exported programs break the rules of Aquila's local detuning (an "
             "experimental capability), which would refuse them; the local simulator runs "
             "them. Broken: " + "; ".join(violations) + ".",
+            UserWarning,
+            stacklevel=external_stacklevel(),
+        )
+    drive_violations = _drive_violations(on_the_grid)
+    if drive_violations:
+        warnings.warn(
+            "the exported programs break the rules of Aquila's global drive once the SDK's "
+            f"discretize has rounded their times to its {_TIME_RESOLUTION * 1000:g} ns "
+            "timeResolution, as a device runs them, so Aquila would refuse them; the local "
+            "simulator runs them as written. Broken: " + "; ".join(drive_violations) + ".",
             UserWarning,
             stacklevel=external_stacklevel(),
         )
