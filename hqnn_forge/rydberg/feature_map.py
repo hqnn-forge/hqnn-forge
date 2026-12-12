@@ -285,8 +285,8 @@ up.  Each segment's splitting error is of second order in its own ``dt_k``
   existed, bit for bit, and so do ``t_ramp = 0``, the plateau of every ramp
   with ``t_ramp < T/2`` and a triangle with one segment per edge
   (``τ = T``).  The short segments of an edge take fewer: at the Aquila
-  edge of the benchmark preset, ``τ = 0.0503/32`` µs and ``T = 0.25`` µs,
-  ``T/τ = 159``, so ``p = 7`` and ``ceil(200/128) = 2`` steps each, and
+  edge of the benchmark preset, ``τ = 0.05/32`` µs and ``T = 0.25`` µs,
+  ``T/τ = 160``, so ``p = 7`` and ``ceil(200/128) = 2`` steps each, and
   the pulse of 65 segments takes ``200 + 64 · 2 = 328`` steps instead of
   ``65 · 200 = 13 000``.
 * **Why powers of two.**  Let ``P`` be the largest ``p_k``.  Where
@@ -861,25 +861,26 @@ class DeviceLimits:
 
 #: The bounds of QuEra's Aquila listed under *Hardware realism* in
 #: ``docs/rydberg-model.md`` (Wurtz et al. 2023; AWS 2024): ``Ω ≤ 15.8``
-#: rad/µs, ``|Δ| ≤ 125`` rad/µs, at most 4 µs, and Ω changing by at most 250
-#: rad/µs².  The slew bound makes the shortest edge of a pulse of amplitude Ω
-#: last ``Ω/250`` µs: 0.0503 µs at the reference ``Ω = 4π`` rad/µs, about a fifth
-#: of ``T = 0.25`` µs (a 0.05 µs edge would be a slew of 251 rad/µs²).
-#: The 250 rad/µs² is the datasheet's, ``|dΩ/dt| ≤ 250`` rad/µs² (Wurtz et al.
-#: 2023, arXiv:2306.11727v1, §1.5), and the ``rabiFrequencySlewRateMax`` of
-#: ``2.5E14`` rad/s² that Aquila's Braket device properties gave before April
-#: 2024; since then they give ``4E14`` rad/s², 400 rad/µs², as printed by the
-#: Braket examples' ``01_Introduction_to_Aquila.ipynb`` (#824).  The same
-#: properties put the points of the global drive's waveform at least
-#: ``rydbergGlobal.timeDeltaMin = 5E-8`` s, 0.05 µs, apart (``min_time_step``,
-#: #836), as printed by the same notebook in every version from 0f4df24
-#: (2022-11-29) through ac2ea5a (2025-03-24; ``1E-8`` s in its first version,
+#: rad/µs, ``|Δ| ≤ 125`` rad/µs, at most 4 µs, and Ω changing by at most 400
+#: rad/µs².  The 400 rad/µs² is the ``rabiFrequencySlewRateMax`` of ``4E14``
+#: rad/s² that Aquila's Braket device properties give since April 2024, as
+#: printed by the Braket examples' ``01_Introduction_to_Aquila.ipynb`` from
+#: 83f1a32 (2024-04-17) through ac2ea5a (2025-03-24) (#838).  The datasheet
+#: gives 250, ``|dΩ/dt| ≤ 250`` rad/µs² (Wurtz et al. 2023, arXiv:2306.11727v1,
+#: §1.5), and so did the same properties before, ``2.5E14`` rad/s² up to
+#: ce27958 (2024-02-21); the field held 250 until ``min_time_step`` existed
+#: (#824).  The same properties put the points of the global drive's waveform
+#: at least ``rydbergGlobal.timeDeltaMin = 5E-8`` s, 0.05 µs, apart
+#: (``min_time_step``, #836), as printed by the same notebook in every version
+#: from 0f4df24 (2022-11-29) through ac2ea5a (``1E-8`` s in its first version,
 #: b88696e, 2022-11-01).  An edge is one linear segment between two points, so
-#: it lasts at least 0.05 µs whatever the slew bound allows: within ``250`` an
-#: edge lasts ``Ω/250 ≥ 0.05`` µs only for ``Ω ≥ 12.5`` rad/µs, the reference
-#: Ω among them, and within ``400`` an edge may last ``Ω/400 ≤ 15.8/400 =
-#: 0.0395`` µs at every Ω up to ``omega_max``.  The field keeps 250 until #838
-#: moves it to 400, which the step bound now makes sound.
+#: it lasts at least 0.05 µs whatever the slew bound allows.  Within 400 an
+#: edge of amplitude Ω may last ``Ω/400 ≤ 15.8/400 = 0.0395`` µs at every Ω up
+#: to ``omega_max``, so the 0.05 µs bind throughout: the shortest edge is 0.05
+#: µs, about a fifth of ``T = 0.25`` µs at the reference ``Ω = 4π`` rad/µs, a
+#: slope of 251 rad/µs², and an edge of at least 0.05 µs has a slope of at most
+#: ``15.8/0.05 = 316`` rad/µs².  Within 250 an edge lasted ``Ω/250``, 0.0503 µs
+#: at the reference Ω, and the step bound decided only for ``Ω ≤ 12.5`` rad/µs.
 #: The register's sites are at least 4 µm apart, in a site pattern at most 75 µm
 #: wide (``x``) and 76 µm high (``y``), with rows (atoms of equal ``y``) at least
 #: 4 µm apart, the datasheet of Wurtz et al. (2023, §1.5).  Positions are
@@ -892,7 +893,7 @@ AQUILA_LIMITS: DeviceLimits = DeviceLimits(
     omega_max=15.8,
     detuning_max=125.0,
     duration_max=4.0,
-    omega_slew_max=250.0,
+    omega_slew_max=400.0,
     min_spacing=4.0,
     region=(75.0, 76.0),
     min_row_spacing=4.0,
@@ -1025,8 +1026,9 @@ class GlobalDrivePulseEncoding:
     t_ramp:
         Duration of each edge in µs, a finite number with
         ``0 <= t_ramp <= t``.  Required, without a default; ``0`` is the
-        square pulse.  :data:`AQUILA_LIMITS` asks for at least ``Ω/250``
-        and at least 0.05 µs, the longer of the two.
+        square pulse.  :data:`AQUILA_LIMITS` asks for at least ``Ω/400``
+        and at least 0.05 µs, the longer of the two: 0.05 µs at every
+        ``Ω <= 15.8`` rad/µs.
     n_ramp_segments:
         Segments per edge, an integer ``>= 1``.  Required when
         ``t_ramp > 0`` and refused when it is 0, where there is no edge.

@@ -81,6 +81,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import re
 import sys
 import warnings
 from decimal import Decimal
@@ -93,6 +94,7 @@ import scipy.linalg
 import torch
 
 from hqnn_forge.rydberg import (
+    AQUILA_LIMITS,
     DEFAULT_C6,
     AtomRegister,
     GlobalDrivePulseEncoding,
@@ -119,7 +121,8 @@ from braket.tasks.analog_hamiltonian_simulation_quantum_task_result import (
 
 #: The reference Rabi frequency of the model page, 2π × 2 MHz, in rad/µs.
 OMEGA = 4 * math.pi
-#: Aquila's shortest edge at OMEGA, ``Ω/250`` rounded up, in µs.
+#: The benchmark preset's edge at OMEGA before #838, ``Ω/250`` rounded up, in µs; it keeps
+#: both of Aquila's bounds on an edge, 400 rad/µs² and 0.05 µs.
 T_RAMP = 0.0503
 N_RAMP_SEGMENTS = 32
 SHOTS = 10_000
@@ -665,6 +668,24 @@ class TestRefusalsAndWarnings:
         fm = feature_map(AtomRegister.chain(2, NEAR), encoding=unramped)
         with pytest.raises(ValueError, match="t_ramp > 0"):
             to_braket_ahs(fm, [[0.0, 0.0]])
+
+    def test_the_suggested_ramp_keeps_both_of_aquilas_edge_bounds(self) -> None:
+        """
+        The refusal of ``t_ramp = 0`` suggests ``t_ramp >= 0.05`` (#838): the
+        0.05 µs step, which at Aquila's largest Ω of 15.8 rad/µs is a slope of
+        316 rad/µs², within its 400 (``Ω/250`` before #838, which the step bound
+        refuses below Ω = 12.5).
+        """
+        unramped = GlobalDrivePulseEncoding(2, omega=OMEGA, levels=None, t_ramp=0.0)
+        fm = feature_map(AtomRegister.chain(2, NEAR), encoding=unramped)
+        with pytest.raises(ValueError, match="t_ramp > 0") as refusal:
+            to_braket_ahs(fm, [[0.0, 0.0]])
+        suggested = re.search(r"t_ramp >= ([0-9.]+) for Aquila's", str(refusal.value))
+        assert suggested is not None, str(refusal.value)
+        edge = float(suggested.group(1))
+        assert edge == AQUILA_LIMITS.min_time_step == 0.05
+        assert AQUILA_LIMITS.omega_max / edge == pytest.approx(316.0, rel=1e-12)
+        assert AQUILA_LIMITS.omega_max / edge <= AQUILA_LIMITS.omega_slew_max
 
     def test_not_a_feature_map(self) -> None:
         with pytest.raises(TypeError, match="RydbergFeatureMap"):

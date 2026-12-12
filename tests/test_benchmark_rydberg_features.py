@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import dataclasses
 import errno
 import hashlib
 import importlib.util
@@ -7400,12 +7401,14 @@ class TestGlobalDrive:
         """Without ``--device`` the run is simulated as given and the list says what breaks."""
         no_ramp = _replace(QUICK, encoding="global-drive", levels=4, t_ramp=0.0)
         assert _rep(no_ramp, "A").config["device_violations"] == [
-            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 250 rad/µs²",
+            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 400 rad/µs²",
             "min_time_step: t_ramp = 0 µs is below 0.05 µs",
         ]
-        short = _replace(QUICK, encoding="global-drive", levels=4, t_ramp=0.05, n_ramp_segments=1)
+        short = _replace(
+            QUICK, encoding="global-drive", levels=4, t_ramp=0.0499, n_ramp_segments=1
+        )
         assert _rep(short, "B").config["device_violations"] == [
-            "omega_slew_max: Ω / t_ramp = 251.327 rad/µs² exceeds 250 rad/µs²"
+            "min_time_step: t_ramp = 0.0499 µs is below 0.05 µs"
         ]
 
     def test_every_global_drive_line_records_its_register_violations(self) -> None:
@@ -7585,30 +7588,27 @@ class TestDevicePreset:
             "readout_error": (0.01, 0.08),
             "position_jitter": 0.2,
             "encoding": "global-drive",
-            "t_ramp": 0.0503,
+            "t_ramp": 0.05,
             "n_ramp_segments": bench.AQUILA_RAMP_SEGMENTS,
             "shots": 100,
         }
-        # The edge at the slew bound, rounded up to 1e-4 µs: Ω/250 = 0.050265 µs, longer than
-        # the 0.05 µs between two waveform points, so the slew bound is the one that binds.
-        assert OMEGA / 0.0503 <= 250.0 < OMEGA / 0.0502
-        assert AQUILA_LIMITS.omega_slew_max == 250.0
-        assert AQUILA_LIMITS.min_time_step < preset["t_ramp"]
+        # The 0.05 µs between two waveform points: the edge at the slew bound, Ω/400 =
+        # 0.031416 µs rounded up to 1e-4 µs, is shorter, so the step is the bound that binds.
+        assert bench.ramp_at_slew_bound(OMEGA, 400.0) == 0.0315
+        assert AQUILA_LIMITS.omega_slew_max == 400.0
+        assert AQUILA_LIMITS.min_time_step == preset["t_ramp"]
 
     @pytest.mark.parametrize(
         ("omega", "t_ramp", "binding"),
         [
-            # The reference Ω: Ω/250 = 0.050265 µs rounds up to 0.0503, above 0.05;
-            # 0.0502 µs would be a slope of 250.33 rad/µs².
-            (4.0 * math.pi, 0.0503, ["omega_slew_max"]),
-            # The top of Aquila's range: Ω/250 = 0.0632 µs; 0.0631 is 250.40 rad/µs².
-            (15.8, 0.0632, ["omega_slew_max"]),
-            # Ω/250 = 0.05 exactly at Ω = 12.5: both bounds give the edge, and 0.0499 µs
-            # breaks both (250.50 rad/µs²).
-            (12.5, 0.05, ["omega_slew_max", "min_time_step"]),
-            # Below 12.5 rad/µs the step binds: Ω/250 is 0.0499 (a slope of 250 rad/µs²
-            # exactly, within the bound), 0.04 and 0.0032 µs here.
-            (12.475, 0.05, ["min_time_step"]),
+            # The reference Ω: Ω/400 = 0.031416 µs rounds up to 0.0315, below 0.05 (#838;
+            # Ω/250 rounded up, 0.0503 µs, before).  0.0499 µs is a slope of 251.83 rad/µs²,
+            # within 400.
+            (4.0 * math.pi, 0.05, ["min_time_step"]),
+            # The top of Aquila's range: Ω/400 = 0.0395 µs.  0.0499 µs is 316.63 rad/µs²
+            # (0.0632 µs, Ω/250, before #838).
+            (15.8, 0.05, ["min_time_step"]),
+            (12.5, 0.05, ["min_time_step"]),
             (10.0, 0.05, ["min_time_step"]),
             (math.pi / 4, 0.05, ["min_time_step"]),
         ],
@@ -7617,10 +7617,11 @@ class TestDevicePreset:
         self, omega: float, t_ramp: float, binding: list[str]
     ) -> None:
         """
-        ``t_ramp = max(⌈10⁴ Ω/250⌉/10⁴, 0.05)`` µs (#836), the values typed in: the slope
-        ``Ω/t_ramp`` keeps 250 rad/µs², and each edge, one linear segment between two
-        waveform points, keeps Aquila's ``timeDeltaMin`` of 0.05 µs.  ``10⁻⁴`` µs less
-        breaks the bound that binds (both at Ω = 12.5).
+        ``t_ramp = max(⌈10⁴ Ω/400⌉/10⁴, 0.05)`` µs (#836, #838), the values typed in: the
+        slope ``Ω/t_ramp`` keeps 400 rad/µs², and each edge, one linear segment between two
+        waveform points, keeps Aquila's ``timeDeltaMin`` of 0.05 µs.  ``Ω/400 <= 15.8/400 =
+        0.0395`` µs, so the step binds at every Ω up to ``omega_max``, and ``10⁻⁴`` µs less
+        breaks it alone.
         """
         assert bench.device_preset("aquila", omega)["t_ramp"] == t_ramp
 
@@ -7632,6 +7633,15 @@ class TestDevicePreset:
 
         assert violated(t_ramp) == []
         assert violated(t_ramp - 1e-4) == binding
+
+    def test_above_aquilas_range_the_slew_bound_gives_the_longer_edge(self) -> None:
+        """
+        ``Ω/400 = 0.05`` µs at ``Ω = 20`` rad/µs: above it the edge at the slew bound is the
+        longer, ``⌈10⁴ · 25/400⌉/10⁴ = 0.0625`` µs at ``Ω = 25``, where the preset's pulse is
+        refused by ``omega_max`` anyway.  The rule takes it all the same.
+        """
+        assert bench.device_preset("aquila", 25.0)["t_ramp"] == 0.0625
+        assert bench.device_preset("aquila", 20.0)["t_ramp"] == 0.05
 
     @pytest.mark.parametrize(
         ("omega", "t_ramp"),
@@ -7652,7 +7662,11 @@ class TestDevicePreset:
     def test_the_edge_is_the_shortest_multiple_of_the_resolution_within_the_slew(
         self, omega: float, t_ramp: float
     ) -> None:
-        """``k / 10⁴`` µs with the smallest ``k`` for which ``Ω / t_ramp <= 250``."""
+        """
+        ``k / 10⁴`` µs with the smallest ``k`` for which ``Ω / t_ramp <= 250``, the
+        datasheet's bound, which the preset took before #838; the check is
+        ``device_violations``' under that bound.
+        """
         found = bench.ramp_at_slew_bound(omega, 250.0)
         assert found == t_ramp
         k = round(found * 1e4)
@@ -7661,7 +7675,8 @@ class TestDevicePreset:
         encoding = GlobalDrivePulseEncoding(
             1, omega=omega, levels=None, t_ramp=found, n_ramp_segments=1
         )
-        assert "omega_slew_max" not in " ".join(encoding.device_violations(AQUILA_LIMITS))
+        datasheet = dataclasses.replace(AQUILA_LIMITS, omega_slew_max=250.0)
+        assert "omega_slew_max" not in " ".join(encoding.device_violations(datasheet))
 
     def test_its_maps_report_no_violation(self) -> None:
         settings = _replace(
@@ -7677,13 +7692,14 @@ class TestDevicePreset:
             assert rep.config["device_violations"] == []
             fmap = bench.feature_map(settings, 1.0, 0.1, interactions=rep.arm == "A")
             assert fmap.encoding.device_violations(AQUILA_LIMITS) == []
-            assert fmap.encoding.duration == pytest.approx(0.3003, abs=1e-15)
+            assert fmap.encoding.duration == pytest.approx(0.3, abs=1e-15)
 
     @pytest.mark.parametrize(
         ("changes", "named"),
         [
             ({"omega": 16.0}, "omega_max: Ω = 16 rad/µs exceeds 15.8 rad/µs"),
-            ({"omega_t": 52.0}, "duration_max: T + t_ramp = 4.18833 µs exceeds 4 µs"),
+            # 52 / 4π + 0.05 = 4.18803 µs.
+            ({"omega_t": 52.0}, "duration_max: T + t_ramp = 4.18803 µs exceeds 4 µs"),
         ],
     )
     def test_a_pulse_that_violates_is_refused_with_the_bound_named(
@@ -7918,7 +7934,7 @@ class TestDevicePreset:
             ({"shots": 1000}, "device='aquila' sets shots=100; got shots=1000."),
             (
                 {"t_ramp": 0.06},
-                re.escape("device='aquila' sets t_ramp=0.0503; got t_ramp=0.06."),
+                re.escape("device='aquila' sets t_ramp=0.05; got t_ramp=0.06."),
             ),
             (
                 {"device": "rubidium"},
@@ -8256,7 +8272,7 @@ class TestDefaultRunIsUnchanged:
         X = torch.from_numpy(PIN_X)
         assert torch.equal(drive.detunings(X), square.detunings(X))
         slew = [
-            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 250 rad/µs²",
+            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 400 rad/µs²",
             "min_time_step: t_ramp = 0 µs is below 0.05 µs",
         ]
         assert drive.device_violations(AQUILA_LIMITS) == slew
@@ -8393,7 +8409,7 @@ class TestSummaryRealism:
             r.arm: bench.feature_realism({"feature_map": r.config})
             for r in bench.representations(settings)
         }
-        ramp = ("global-drive", 8, 0.0503, bench.AQUILA_RAMP_SEGMENTS)
+        ramp = ("global-drive", 8, 0.05, bench.AQUILA_RAMP_SEGMENTS)
         assert models == {
             "A": ((0.01, 0.08), 0.2, 2, ramp),
             "B": ((0.01, 0.08), 0.2, 2, ramp),
@@ -8409,8 +8425,12 @@ class TestSummaryRealism:
 
 #: Five readout times of ``--quick``'s square pulse, ``T = π/Ω = 0.25`` µs, a fifth of it apart.
 FIVE_TIMES = (0.05, 0.1, 0.15, 0.2, 0.25)
-#: The whole pulse of the Aquila preset at the reference Ω: ``T + t_ramp = 0.25 + 0.0503`` µs.
-PRESET_DURATION = 0.3003
+#: The whole pulse of the Aquila preset at the reference Ω: ``T + t_ramp = 0.25 + 0.05`` µs
+#: (#838; ``0.25 + 0.0503`` before).
+PRESET_DURATION = 0.3
+#: The whole pulse of :func:`_realistic` and ``TestReadoutTimes.DRIVE`` at the reference Ω,
+#: ``T + t_ramp = 0.25 + 0.0503`` µs, with the preset's edge before #838.
+RAMPED_DURATION = 0.3003
 
 
 class TestReadoutTimes:
@@ -8514,7 +8534,7 @@ class TestReadoutTimes:
         base = _replace(QUICK, gamma_over_omega=(gamma,))
         if encoding == "global-drive":
             base = _realistic(gamma_over_omega=(gamma,))
-        end = 0.25 if encoding == "square" else PRESET_DURATION
+        end = 0.25 if encoding == "square" else RAMPED_DURATION
         timed = _replace(base, readout_times=(end,))
         np.testing.assert_array_equal(
             _rep(timed, arm).compute(REALISM_X), _rep(base, arm).compute(REALISM_X)
@@ -8650,10 +8670,10 @@ class TestReadoutTimes:
         """Both ends of each bound are kept, as by ``RydbergFeatureMap``."""
         square = _replace(QUICK, readout_times=(0.0, 0.25))
         assert bench.feature_map(square, 1.0, 0.1, interactions=True).readout_times == (0.0, 0.25)
-        drive = _replace(QUICK, **self.DRIVE, readout_times=(0.1006, PRESET_DURATION))
+        drive = _replace(QUICK, **self.DRIVE, readout_times=(0.1006, RAMPED_DURATION))
         fmap = bench.feature_map(drive, 1.0, 0.1, interactions=True)
-        assert fmap.readout_times == (0.1006, PRESET_DURATION)
-        assert fmap.evolution_time == PRESET_DURATION
+        assert fmap.readout_times == (0.1006, RAMPED_DURATION)
+        assert fmap.evolution_time == RAMPED_DURATION
 
     def test_the_command_line_passes_the_times(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -8685,52 +8705,52 @@ class TestReadoutProgramsUnderThePreset:
     checked against ``AQUILA_LIMITS``, as the pulse is.
     """
 
-    TIMES = (0.1006, 0.16, 0.2, 0.25, PRESET_DURATION)
+    TIMES = (0.1, 0.16, 0.2, 0.25, PRESET_DURATION)
 
     def test_every_program_of_the_preset_keeps_the_limits(self) -> None:
         """
-        Program ``k`` lasts ``t_k`` (both edges of ``t_ramp = 0.0503`` µs and a plateau of
+        Program ``k`` lasts ``t_k`` (both edges of ``t_ramp = 0.05`` µs and a plateau of
         ``t_k − 2 t_ramp``), at ``Ω = 4π = 12.566 <= 15.8`` rad/µs, ``Δ_local = √3 Ω =
-        21.766 <= 125`` rad/µs and the slope ``Ω/t_ramp = 249.83 <= 250`` rad/µs²; the
-        plateaus, 0 (the triangle of ``t_k = 2 t_ramp``), 0.0594, 0.0994, 0.1494 and
-        0.1997 µs, have no points or are at least 0.05 µs long: no program breaks a limit,
-        and the run is built.  The last is the pulse itself.
+        21.766 <= 125`` rad/µs and the slope ``Ω/t_ramp = 251.33 <= 400`` rad/µs²; the
+        plateaus, 0 (the triangle of ``t_k = 2 t_ramp``), 0.06, 0.1, 0.15 and 0.2 µs, have
+        no points or are at least 0.05 µs long: no program breaks a limit, and the run is
+        built.  The last is the pulse itself.
         """
         settings = TestDevicePreset._preset(readout_times=self.TIMES)
         fmap = bench.feature_map(settings, 1.0, 0.1, interactions=True)
         programs = fmap.programs()
         assert [p.duration for p in programs] == pytest.approx(list(self.TIMES), abs=1e-15)
-        plateaus = [0.0, 0.0594, 0.0994, 0.1494, 0.1997]
+        plateaus = [0.0, 0.06, 0.1, 0.15, 0.2]
         for program, plateau in zip(programs, plateaus, strict=True):
             assert isinstance(program, GlobalDrivePulseEncoding)
-            assert (program.omega, program.t_ramp) == (OMEGA, 0.0503)
+            assert (program.omega, program.t_ramp) == (OMEGA, 0.05)
             assert program.delta_local == pytest.approx(math.sqrt(3) * OMEGA, abs=1e-12)
             assert program.t - program.t_ramp == pytest.approx(plateau, abs=1e-15)
             assert program.device_violations(AQUILA_LIMITS) == []
-        assert OMEGA / 0.0503 == pytest.approx(249.8284, abs=1e-4)
+        assert OMEGA / 0.05 == pytest.approx(251.3274, abs=1e-4)
         assert programs[-1] is fmap.encoding
 
     def test_a_program_that_breaks_a_limit_is_refused_naming_its_time(self) -> None:
         """
         A program differs from the pulse only by a shorter plateau, ``t_k − 2 t_ramp``, which
         breaks Aquila's 0.05 µs between waveform points where the pulse's does not (#836):
-        ``0.12 − 0.1006 = 0.0194`` and ``0.15 − 0.1006 = 0.0494`` µs.  The run is refused
-        before any data is loaded, naming the time of each such program, for every grid
-        point as the pulse is; the triangle of ``t_k = 2 t_ramp = 0.1006`` µs has no
-        plateau and passes.
+        ``0.12 − 0.1 = 0.02`` and ``0.149 − 0.1 = 0.049`` µs.  The run is refused before
+        any data is loaded, naming the time of each such program, for every grid point as
+        the pulse is; the triangle of ``t_k = 2 t_ramp = 0.1`` µs has no plateau and
+        passes.
         """
-        times = (0.1006, 0.12, 0.15, 0.2, PRESET_DURATION)
+        times = (0.1, 0.12, 0.149, 0.2, PRESET_DURATION)
         with pytest.raises(ValueError) as caught:
             TestDevicePreset._preset(readout_times=times, v_over_omega=(1.0, 3.0))
         assert str(caught.value) == (
             "device='aquila' refuses the programs of 2 readout times at every grid point (Ω, "
             "T, t_ramp and the readout times are settings of the run, the same at each): "
-            "readout_times[1] = 0.12 µs: min_time_step: T − t_ramp = 0.0194 µs is below "
-            "0.05 µs; readout_times[2] = 0.15 µs: min_time_step: T − t_ramp = 0.0494 µs is "
+            "readout_times[1] = 0.12 µs: min_time_step: T − t_ramp = 0.02 µs is below "
+            "0.05 µs; readout_times[2] = 0.149 µs: min_time_step: T − t_ramp = 0.049 µs is "
             "below 0.05 µs."
         )
         # The same times outside the preset build: the refusal is the preset's.
-        _replace(QUICK, **TestReadoutTimes.DRIVE, readout_times=times[:3])
+        _replace(QUICK, **{**TestReadoutTimes.DRIVE, "t_ramp": 0.05}, readout_times=times[:3])
 
     def test_a_plateau_of_the_bound_on_paper_is_not_refused(self) -> None:
         """
@@ -9026,7 +9046,7 @@ class TestPulseArea:
     ) -> None:
         """
         At ``Ω = 4π`` the obvious value ``Ω (t − t_ramp)`` gives ``(Ω t)/Ω < t`` for 10 of the
-        issue's 200 times on the square pulse (7 with the preset's ramp), so it would be
+        issue's 200 times on the square pulse (7 with a ramp of 0.0503 µs), so it would be
         refused again.  For every time ``t``: :func:`omega_t_to_read` passes ``Settings``'
         bound and the map's, and the double below it does not (it is the smallest); a time
         past ``π/Ω`` is refused with that value.  With the ramp, from ``2 t_ramp`` on.
@@ -9071,7 +9091,7 @@ class TestPulseArea:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """
-        #819: under ``--device aquila`` the area that reads 4.5 µs, ``Ω (4.5 − 0.0503)``,
+        #819: under ``--device aquila`` the area that reads 4.5 µs, ``Ω (4.5 − 0.05)``,
         lasts 4.5 µs, past ``duration_max = 4`` µs, so the refusal says so.  Its
         ``duration_max`` text is the one the device check gives when the suggested
         ``--omega-t`` is passed, and without ``--device`` the refusal has no such clause.
@@ -9081,10 +9101,10 @@ class TestPulseArea:
             _captured_settings(monkeypatch, tmp_path, *self.AQUILA_ARGV, "--readout-times", *times)
         message = str(caught.value)
         value = _suggested(message)
-        assert value == bench.omega_t_to_read(4.5, OMEGA, 0.0503)
-        assert value == pytest.approx(OMEGA * (4.5 - 0.0503), rel=1e-15)
+        assert value == bench.omega_t_to_read(4.5, OMEGA, 0.05)
+        assert value == pytest.approx(OMEGA * (4.5 - 0.05), rel=1e-15)
         assert message == (
-            f"readout_times[1] must be at most the duration of the pulse, {0.25 + 0.0503!r} "
+            f"readout_times[1] must be at most the duration of the pulse, {0.25 + 0.05!r} "
             "µs (T = omega_t / omega = 0.25, plus t_ramp with a ramp); got 4.5.  The readout "
             "times never change the pulse: a later time needs a longer one, --omega-t "
             f"(Settings.omega_t) of at least {value!r} to read until readout_times[1] = 4.5 "
@@ -9123,7 +9143,7 @@ class TestPulseArea:
             preset(readout_times=(0.25, last))
         message = str(caught.value)
         value = _suggested(message)
-        assert value / OMEGA + 0.0503 == last
+        assert value / OMEGA + 0.05 == last
         if last == 4.0:
             assert message.endswith("to read until readout_times[1] = 4.0 µs.")
             assert preset(omega_t=value, readout_times=(0.25, last)).omega_t == value
@@ -9412,7 +9432,7 @@ class TestCorrelations:
         run without the option, bit for bit, dephasing and readout times included, and with
         the detection error, jitter and a ramped drive: the pairs are appended.
         """
-        times = (0.125, 0.25) if not realistic else (0.15, PRESET_DURATION)
+        times = (0.125, 0.25) if not realistic else (0.15, RAMPED_DURATION)
         base = (
             _realistic(readout_times=times) if realistic else _replace(QUICK, readout_times=times)
         )
@@ -9668,7 +9688,7 @@ class TestCorrelationsUnderThePreset:
         ``(i, j)`` is ``b_i b_j`` of the same bitstring: the product of the atoms' columns,
         exactly, at every time.  Bits of different shots would not give this.
         """
-        settings = _realistic(shots=1, readout_times=(0.15, PRESET_DURATION), correlations=True)
+        settings = _realistic(shots=1, readout_times=(0.15, RAMPED_DURATION), correlations=True)
         features = _rep(settings, arm).compute(np.tile(REALISM_X, (8, 1)))
         assert features.shape == (32, 20)
         assert set(np.unique(features)) <= {0.0, 1.0}

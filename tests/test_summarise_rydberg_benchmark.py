@@ -1551,7 +1551,7 @@ def test_the_runner_and_the_summariser_read_one_model_alike() -> None:
         (0.01, 0.08),
         0.2,
         2,
-        ("global-drive", None, 0.0503, bench.AQUILA_RAMP_SEGMENTS),
+        ("global-drive", None, 0.05, bench.AQUILA_RAMP_SEGMENTS),
     )
 
 
