@@ -1168,6 +1168,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `--long` leaves out an empty arm − baseline table. The Holm family is unchanged, and a
   group with both baselines prints what it printed before, less a grid or table that had no
   rows (#830, #844)
+- `DeviceLimits.min_time_step` (in µs; 0, no bound, by default), `AQUILA_LIMITS` with the
+  0.05 µs `rydbergGlobal.timeDeltaMin` of Aquila's Braket device properties, and its check in
+  `GlobalDrivePulseEncoding.device_violations`, which names an edge `t_ramp`, or a plateau
+  `T − t_ramp` other than 0, shorter than it, with a relative allowance of 10⁻¹² for `float64`
+  rounding (a program's plateau of 0.05 µs on paper, `t_k = 0.15` µs at `t_ramp = 0.05` µs,
+  is `0.04999999999999999` and passes). An edge at the slew bound, `Ω/250`, is shorter
+  at every `Ω < 12.5` rad/µs, and passed. The Aquila preset of
+  `examples/benchmark_rydberg_features.py` sets `t_ramp` to the longer of the two bounds:
+  0.05 µs for every `Ω ≤ 12.5` rad/µs, where it was `Ω/250` rounded up (0.0032 µs at
+  `Ω = π/4`), so those runs get other cache keys, and 0.0503 µs at the reference Ω as before.
+  It now refuses a readout time whose program has a plateau between 0 and 0.05 µs
+  (`0.1006 < t_k < 0.1506` µs at the reference Ω). Without the preset, a global-drive line
+  with an edge, or a plateau other than 0, under 0.05 µs (`t_ramp = 0` among them) records
+  the new message in `device_violations`, which is part of its config, so its cache key and
+  shot stream under `--shots` differ from before (#836, #849)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

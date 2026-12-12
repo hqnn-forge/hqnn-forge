@@ -7400,7 +7400,8 @@ class TestGlobalDrive:
         """Without ``--device`` the run is simulated as given and the list says what breaks."""
         no_ramp = _replace(QUICK, encoding="global-drive", levels=4, t_ramp=0.0)
         assert _rep(no_ramp, "A").config["device_violations"] == [
-            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 250 rad/µs²"
+            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 250 rad/µs²",
+            "min_time_step: t_ramp = 0 µs is below 0.05 µs",
         ]
         short = _replace(QUICK, encoding="global-drive", levels=4, t_ramp=0.05, n_ramp_segments=1)
         assert _rep(short, "B").config["device_violations"] == [
@@ -7588,9 +7589,49 @@ class TestDevicePreset:
             "n_ramp_segments": bench.AQUILA_RAMP_SEGMENTS,
             "shots": 100,
         }
-        # The edge at the slew bound, rounded up to 1e-4 µs: Ω/250 = 0.050265 µs.
+        # The edge at the slew bound, rounded up to 1e-4 µs: Ω/250 = 0.050265 µs, longer than
+        # the 0.05 µs between two waveform points, so the slew bound is the one that binds.
         assert OMEGA / 0.0503 <= 250.0 < OMEGA / 0.0502
         assert AQUILA_LIMITS.omega_slew_max == 250.0
+        assert AQUILA_LIMITS.min_time_step < preset["t_ramp"]
+
+    @pytest.mark.parametrize(
+        ("omega", "t_ramp", "binding"),
+        [
+            # The reference Ω: Ω/250 = 0.050265 µs rounds up to 0.0503, above 0.05;
+            # 0.0502 µs would be a slope of 250.33 rad/µs².
+            (4.0 * math.pi, 0.0503, ["omega_slew_max"]),
+            # The top of Aquila's range: Ω/250 = 0.0632 µs; 0.0631 is 250.40 rad/µs².
+            (15.8, 0.0632, ["omega_slew_max"]),
+            # Ω/250 = 0.05 exactly at Ω = 12.5: both bounds give the edge, and 0.0499 µs
+            # breaks both (250.50 rad/µs²).
+            (12.5, 0.05, ["omega_slew_max", "min_time_step"]),
+            # Below 12.5 rad/µs the step binds: Ω/250 is 0.0499 (a slope of 250 rad/µs²
+            # exactly, within the bound), 0.04 and 0.0032 µs here.
+            (12.475, 0.05, ["min_time_step"]),
+            (10.0, 0.05, ["min_time_step"]),
+            (math.pi / 4, 0.05, ["min_time_step"]),
+        ],
+    )
+    def test_the_presets_edge_is_the_longer_of_the_two_bounds(
+        self, omega: float, t_ramp: float, binding: list[str]
+    ) -> None:
+        """
+        ``t_ramp = max(⌈10⁴ Ω/250⌉/10⁴, 0.05)`` µs (#836), the values typed in: the slope
+        ``Ω/t_ramp`` keeps 250 rad/µs², and each edge, one linear segment between two
+        waveform points, keeps Aquila's ``timeDeltaMin`` of 0.05 µs.  ``10⁻⁴`` µs less
+        breaks the bound that binds (both at Ω = 12.5).
+        """
+        assert bench.device_preset("aquila", omega)["t_ramp"] == t_ramp
+
+        def violated(edge: float) -> list[str]:
+            encoding = GlobalDrivePulseEncoding(
+                1, omega=omega, levels=None, t_ramp=edge, n_ramp_segments=1, t=1.0
+            )
+            return [v.split(":")[0] for v in encoding.device_violations(AQUILA_LIMITS)]
+
+        assert violated(t_ramp) == []
+        assert violated(t_ramp - 1e-4) == binding
 
     @pytest.mark.parametrize(
         ("omega", "t_ramp"),
@@ -8204,15 +8245,20 @@ class TestDefaultRunIsUnchanged:
         """
         Why a square pulse records no list: it is the global drive with continuous levels and
         ``t_ramp = 0`` (the same detunings, and the same features bit for bit,
-        :class:`TestGlobalDrive`), whose slope ``Ω/t_ramp`` is infinite, so at every Ω within
-        the other bounds its list is this one entry and never the empty one.  The equivalent
-        run, ``--encoding global-drive --levels continuous --t-ramp 0``, records it.
+        :class:`TestGlobalDrive`), whose slope ``Ω/t_ramp`` is infinite over an edge of
+        0 µs, below the 0.05 µs between two waveform points (#836), so at every Ω within the
+        other bounds its list is these two entries and never the empty one.  The plateau,
+        ``T = π/Ω >= π/15.8 = 0.199`` µs, keeps the step bound.  The equivalent run,
+        ``--encoding global-drive --levels continuous --t-ramp 0``, records the list.
         """
         square = PulseEncoding(4, omega=omega, t=math.pi / omega)
         drive = GlobalDrivePulseEncoding(4, omega=omega, levels=None, t_ramp=0.0, t=square.t)
         X = torch.from_numpy(PIN_X)
         assert torch.equal(drive.detunings(X), square.detunings(X))
-        slew = ["omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 250 rad/µs²"]
+        slew = [
+            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 250 rad/µs²",
+            "min_time_step: t_ramp = 0 µs is below 0.05 µs",
+        ]
         assert drive.device_violations(AQUILA_LIMITS) == slew
         # dataclasses.replace runs Settings' validation, as the command line does.
         equivalent = _replace(
@@ -8639,55 +8685,67 @@ class TestReadoutProgramsUnderThePreset:
     checked against ``AQUILA_LIMITS``, as the pulse is.
     """
 
-    TIMES = (0.1006, 0.15, 0.2, 0.25, PRESET_DURATION)
+    TIMES = (0.1006, 0.16, 0.2, 0.25, PRESET_DURATION)
 
     def test_every_program_of_the_preset_keeps_the_limits(self) -> None:
         """
         Program ``k`` lasts ``t_k`` (both edges of ``t_ramp = 0.0503`` µs and a plateau of
         ``t_k − 2 t_ramp``), at ``Ω = 4π = 12.566 <= 15.8`` rad/µs, ``Δ_local = √3 Ω =
-        21.766 <= 125`` rad/µs and the slope ``Ω/t_ramp = 249.83 <= 250`` rad/µs²: no
-        program breaks a limit, and the run is built.  The last is the pulse itself.
+        21.766 <= 125`` rad/µs and the slope ``Ω/t_ramp = 249.83 <= 250`` rad/µs²; the
+        plateaus, 0 (the triangle of ``t_k = 2 t_ramp``), 0.0594, 0.0994, 0.1494 and
+        0.1997 µs, have no points or are at least 0.05 µs long: no program breaks a limit,
+        and the run is built.  The last is the pulse itself.
         """
         settings = TestDevicePreset._preset(readout_times=self.TIMES)
         fmap = bench.feature_map(settings, 1.0, 0.1, interactions=True)
         programs = fmap.programs()
         assert [p.duration for p in programs] == pytest.approx(list(self.TIMES), abs=1e-15)
-        for program in programs:
+        plateaus = [0.0, 0.0594, 0.0994, 0.1494, 0.1997]
+        for program, plateau in zip(programs, plateaus, strict=True):
             assert isinstance(program, GlobalDrivePulseEncoding)
             assert (program.omega, program.t_ramp) == (OMEGA, 0.0503)
             assert program.delta_local == pytest.approx(math.sqrt(3) * OMEGA, abs=1e-12)
+            assert program.t - program.t_ramp == pytest.approx(plateau, abs=1e-15)
             assert program.device_violations(AQUILA_LIMITS) == []
         assert OMEGA / 0.0503 == pytest.approx(249.8284, abs=1e-4)
         assert programs[-1] is fmap.encoding
 
-    def test_a_program_that_breaks_a_limit_is_refused_naming_its_time(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_program_that_breaks_a_limit_is_refused_naming_its_time(self) -> None:
         """
-        No program can break a limit its pulse keeps (#807), so a bound is planted: a
-        program shorter than 0.16 µs breaks it.  The run is refused before any data is
-        loaded, naming the time of each such program, for every grid point as the pulse is.
+        A program differs from the pulse only by a shorter plateau, ``t_k − 2 t_ramp``, which
+        breaks Aquila's 0.05 µs between waveform points where the pulse's does not (#836):
+        ``0.12 − 0.1006 = 0.0194`` and ``0.15 − 0.1006 = 0.0494`` µs.  The run is refused
+        before any data is loaded, naming the time of each such program, for every grid
+        point as the pulse is; the triangle of ``t_k = 2 t_ramp = 0.1006`` µs has no
+        plateau and passes.
         """
-        checked = GlobalDrivePulseEncoding.device_violations
-
-        def planted(self: GlobalDrivePulseEncoding, limits: Any) -> list[str]:
-            found = checked(self, limits)
-            if self.duration < 0.16:
-                found.append(f"duration_min: T + t_ramp = {self.duration:g} µs is below 0.16 µs")
-            return found
-
-        monkeypatch.setattr(GlobalDrivePulseEncoding, "device_violations", planted)
+        times = (0.1006, 0.12, 0.15, 0.2, PRESET_DURATION)
         with pytest.raises(ValueError) as caught:
-            TestDevicePreset._preset(readout_times=self.TIMES, v_over_omega=(1.0, 3.0))
+            TestDevicePreset._preset(readout_times=times, v_over_omega=(1.0, 3.0))
         assert str(caught.value) == (
             "device='aquila' refuses the programs of 2 readout times at every grid point (Ω, "
             "T, t_ramp and the readout times are settings of the run, the same at each): "
-            "readout_times[0] = 0.1006 µs: duration_min: T + t_ramp = 0.1006 µs is below "
-            "0.16 µs; readout_times[1] = 0.15 µs: duration_min: T + t_ramp = 0.15 µs is "
-            "below 0.16 µs."
+            "readout_times[1] = 0.12 µs: min_time_step: T − t_ramp = 0.0194 µs is below "
+            "0.05 µs; readout_times[2] = 0.15 µs: min_time_step: T − t_ramp = 0.0494 µs is "
+            "below 0.05 µs."
         )
         # The same times outside the preset build: the refusal is the preset's.
-        _replace(QUICK, **TestReadoutTimes.DRIVE, readout_times=self.TIMES[:2])
+        _replace(QUICK, **TestReadoutTimes.DRIVE, readout_times=times[:3])
+
+    def test_a_plateau_of_the_bound_on_paper_is_not_refused(self) -> None:
+        """
+        At ``Ω = 10`` rad/µs the preset's edge is 0.05 µs, so ``t_k = 0.15`` µs has a plateau
+        of 0.05 µs on paper, ``0.04999999999999999`` in ``float64``: within the step
+        check's allowance for rounding, the run is built (#849).  ``t_k = 0.1499`` µs, a
+        plateau of 0.0499 µs, is refused.
+        """
+        settings = TestDevicePreset._preset(omega=10.0, readout_times=(0.1, 0.15, 0.2))
+        assert settings.t_ramp == 0.05
+        with pytest.raises(ValueError) as caught:
+            TestDevicePreset._preset(omega=10.0, readout_times=(0.1, 0.1499, 0.2))
+        assert str(caught.value).endswith(
+            "readout_times[1] = 0.1499 µs: min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs."
+        )
 
     def test_the_programs_are_checked_only_where_a_map_runs(
         self, monkeypatch: pytest.MonkeyPatch

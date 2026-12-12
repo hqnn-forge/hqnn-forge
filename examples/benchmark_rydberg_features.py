@@ -444,7 +444,9 @@ the folds, controls it.  It is recorded in ``seeds["jitter_seed"]`` and in
 
 **Device limits.**  Every map of a global drive is checked with
 ``device_violations(AQUILA_LIMITS)`` (``Ω``, ``max |Δ_i| = Δ_local``,
-``T + t_ramp`` and the slope ``Ω/t_ramp``), and its ``feature_map`` records
+``T + t_ramp``, the slope ``Ω/t_ramp``, and the edges ``t_ramp`` and a
+plateau ``T − t_ramp`` other than 0 against the 0.05 µs between two
+waveform points, #836), and its ``feature_map`` records
 the list as ``device_violations``, empty when compatible.  Without
 ``--device`` a run outside the limits is simulated as given.  A square pulse
 records no list (decided in #781), so its config, and with it a default
@@ -452,9 +454,10 @@ run's cache keys and shot streams, is the one from before: the list would be
 the same at every Ω within the device's other bounds, and never empty.  The
 square pulse is the global drive
 with ``levels`` continuous and ``t_ramp = 0`` (their features agree bit for
-bit), and that drive's slope ``Ω/t_ramp`` is infinite, so its list always
-holds ``omega_slew_max``; its other entries follow from the line's ``omega``
-and ``omega_t`` (``Δ_max = √3 Ω``, ``T = ΩT/Ω``).  A run that wants the
+bit), and that drive's slope ``Ω/t_ramp`` is infinite over edges of 0 µs, so
+its list always holds ``omega_slew_max`` and ``min_time_step``; its other
+entries follow from the line's ``omega`` and ``omega_t`` (``Δ_max = √3 Ω``,
+``T = ΩT/Ω``).  A run that wants the
 list recorded for the ideal pulse runs ``--encoding global-drive --levels
 continuous --t-ramp 0``, which has the same features under cache entries of
 its own.
@@ -490,10 +493,12 @@ the same grid point without ``--device``.
 
 **The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
 every value the model page documents for the device: the detection error
-``(0.01, 0.08)``; ``σ = 0.2`` µm; ``global-drive`` with ``t_ramp`` at the
-slew bound, ``Ω/250`` µs rounded up to ``10⁻⁴`` µs (:func:`ramp_at_slew_bound`;
-``0.0503`` µs at the reference Ω, a slope of 249.83 rad/µs²) and
-:data:`AQUILA_RAMP_SEGMENTS` segments per edge; and ``--shots 100``.  An
+``(0.01, 0.08)``; ``σ = 0.2`` µm; ``global-drive`` with ``t_ramp`` the longer
+of the edge at the slew bound, ``Ω/250`` µs rounded up to ``10⁻⁴`` µs
+(:func:`ramp_at_slew_bound`; ``0.0503`` µs at the reference Ω, a slope of
+249.83 rad/µs²), and Aquila's 0.05 µs between two waveform points, which
+binds for ``Ω <= 12.5`` rad/µs (#836), and :data:`AQUILA_RAMP_SEGMENTS`
+segments per edge; and ``--shots 100``.  An
 option it sets is refused beside it.  It still requires ``--levels``, as
 above, and ``--jitter-samples``: ``K`` is the number of Monte Carlo
 realisations, a numerical choice like ``levels`` is a resolution nobody
@@ -708,8 +713,12 @@ per sample of its own.
   device's limits as the pulse is, and a run with a program that breaks one
   is refused before any dataset is loaded, naming its time; the programs
   are settings of the run, the same at every grid point.  A program
-  differs from the pulse only in a shorter plateau, so none breaks a bound
-  the pulse keeps (#807).  A line's ``device_violations`` stay the pulse's.
+  differs from the pulse only in a shorter plateau, ``t_k − 2 t_ramp``, so
+  the one bound it can break where the pulse keeps it is the 0.05 µs
+  between two waveform points (#836): at the reference Ω a time ``t_k``
+  with ``0.1006 < t_k < 0.1506`` µs is refused, while ``t_k = 0.1006`` µs,
+  the two edges without a plateau, is not (#807).  A line's
+  ``device_violations`` stay the pulse's.
 * *Steps and cost.*  With dephasing each piece between two times takes
   ``ceil(n_steps / 2^p)`` steps, ``p`` measured against ``T``, so no step is
   longer than ``T / n_steps`` at any time, as with one readout (#804).  The
@@ -1325,10 +1334,16 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
     * ``readout_error``: ``(0.01, 0.08)``, ground read as excited and
       excited read as ground;
     * ``position_jitter``: ``0.2`` µm;
-    * ``encoding``: ``"global-drive"`` with ``t_ramp`` at the slew bound,
-      :func:`ramp_at_slew_bound` of Ω and ``250`` rad/µs² (``0.0503`` µs at
-      the reference Ω), and :data:`AQUILA_RAMP_SEGMENTS` (32) segments per
-      edge;
+    * ``encoding``: ``"global-drive"`` with ``t_ramp`` the longer of the
+      edge at the slew bound, :func:`ramp_at_slew_bound` of Ω and ``250``
+      rad/µs², and ``min_time_step``, the 0.05 µs between two waveform
+      points (#836): an edge is one linear segment between two points, so
+      it lasts at least that whatever the slope.  ``0.0503`` µs at the
+      reference Ω and ``0.0632`` µs at ``Ω = 15.8`` rad/µs, where the slew
+      bound binds, and ``0.05`` µs for every ``Ω <= 12.5`` rad/µs, where
+      ``Ω/250 <= 0.05`` µs and the step binds (``0.0032`` µs at
+      ``Ω = π/4`` before #836).  :data:`AQUILA_RAMP_SEGMENTS` (32) segments
+      per edge;
     * ``shots``: ``100``.
 
     It does not set ``levels`` or ``jitter_samples``: the resolution of the
@@ -1350,7 +1365,7 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
         "readout_error": AQUILA_READOUT_ERROR,
         "position_jitter": AQUILA_POSITION_JITTER,
         "encoding": "global-drive",
-        "t_ramp": ramp_at_slew_bound(omega, limits.omega_slew_max),
+        "t_ramp": max(ramp_at_slew_bound(omega, limits.omega_slew_max), limits.min_time_step),
         "n_ramp_segments": AQUILA_RAMP_SEGMENTS,
         "shots": AQUILA_SHOTS,
     }
@@ -1891,8 +1906,9 @@ class Settings:
         alone, settings of the run, so they are the same at every grid point,
         as the pulse is: they are read off the map of the first one.  A
         program differs from the pulse only in a shorter plateau, so after the
-        pulse's own check none breaks a bound of :data:`DEVICES` (#807); the
-        check holds the run to the programs it reads all the same.
+        pulse's own check the one bound of :data:`DEVICES` it can break is
+        ``min_time_step``, by a plateau ``t_k − 2 t_ramp`` between 0 and
+        0.05 µs (#836).
         """
         if self.readout_times is None:
             return
@@ -5411,8 +5427,9 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "preset of a device's documented values: aquila sets --readout-error 0.01 0.08, "
-            "--position-jitter 0.2, --encoding global-drive with --t-ramp at the slew bound "
-            f"(Omega/250, rounded up to 1e-4 µs) and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
+            "--position-jitter 0.2, --encoding global-drive with --t-ramp the longer of the "
+            "slew bound (Omega/250, rounded up to 1e-4 µs) and the 0.05 µs between two "
+            f"waveform points, and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
             f"and --shots {AQUILA_SHOTS}, which may not be given with it; --levels and "
             "--jitter-samples are still required, and a pulse or a grid point's register "
             "(spacing, region, rows) outside the device's limits is refused"

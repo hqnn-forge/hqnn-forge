@@ -433,8 +433,10 @@ programs; the working memory holds the ``n_t`` states of one chunk.
 * **Device limits.**  Each program is a pulse of its own, checked by its own
   :meth:`GlobalDrivePulseEncoding.device_violations` (on request, as the
   encoding is).  Program ``k`` differs from the encoding only by a plateau
-  shorter by ``evolution_time − t_k``: the same Ω, ``Δ_local`` and slope, and a
-  duration ``t_k <= T + t_ramp``, so it breaks no limit the encoding keeps.
+  shorter by ``evolution_time − t_k``: the same Ω, ``Δ_local``, slope and
+  edges, and a duration ``t_k <= T + t_ramp``, so it breaks no limit the
+  encoding keeps but ``min_time_step``: its plateau ``t_k − 2 t_ramp`` can be
+  shorter than the step bound where the encoding's is not (#836).
 
 Not an encoding layer
 ---------------------
@@ -771,12 +773,12 @@ class DeviceLimits:
     """
     Bounds a device puts on a pulse and on a register.
 
-    The first four fields bound the pulse and are checked by
-    :meth:`GlobalDrivePulseEncoding.device_violations`; the last four bound
-    the positions and are checked by the register's
-    :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`.  A device is
-    one set of limits, the bounds its datasheet lists for a program, so that
-    both checks read one value (:data:`AQUILA_LIMITS`).
+    The first four fields and ``min_time_step``, the last, bound the pulse
+    and are checked by :meth:`GlobalDrivePulseEncoding.device_violations`;
+    the four in between bound the positions and are checked by the
+    register's :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`.
+    A device is one set of limits, the bounds its datasheet lists for a
+    program, so that both checks read one value (:data:`AQUILA_LIMITS`).
 
     **The register bounds are on the nominal positions**, the ones a run
     programs (the device's "user-defined sites"), not on the displaced
@@ -829,8 +831,21 @@ class DeviceLimits:
         two multiples is not a violation, since the rounding moves it by at
         most ``δ/2``, and the other bounds are compared on the nominal
         positions.  Default ``0``: ``y`` coordinates are equal only when
-        they are equal in ``float64``.  The two row fields come last and
-        have defaults for the same reason as ``min_spacing`` and ``region``.
+        they are equal in ``float64``.  The two row fields come after the
+        other register fields and have defaults for the same reason as
+        ``min_spacing`` and ``region``.
+    min_time_step : float
+        Shortest time between two consecutive points of the drive's
+        waveform, in µs.  This is the Braket schema's
+        ``rydberg.rydbergGlobal.timeDeltaMin``, the "minimum time step with
+        which times for global Rydberg drive parameters can be specified":
+        "the time points have to be separated by at least" it.  A device
+        interpolates Ω linearly between its points, so a linear edge of the
+        trapezoid is one segment between two points and lasts at least
+        this, whatever ``omega_slew_max`` allows, and so does the plateau
+        between them.  Default ``0``: no bound.  It comes last, with a
+        default, so that a ``DeviceLimits`` written before it existed, with
+        its other fields by position, still builds and bounds no step.
     """
 
     omega_max: float
@@ -841,6 +856,7 @@ class DeviceLimits:
     region: tuple[float, float] = (math.inf, math.inf)
     min_row_spacing: float = 0.0
     position_resolution: float = 0.0
+    min_time_step: float = 0.0
 
 
 #: The bounds of QuEra's Aquila listed under *Hardware realism* in
@@ -854,13 +870,16 @@ class DeviceLimits:
 #: ``2.5E14`` rad/s² that Aquila's Braket device properties gave before April
 #: 2024; since then they give ``4E14`` rad/s², 400 rad/µs², as printed by the
 #: Braket examples' ``01_Introduction_to_Aquila.ipynb`` (#824).  The same
-#: properties put the points of a waveform at least ``timeDeltaMin = 5E-8`` s,
-#: 0.05 µs, apart, a bound that ``DeviceLimits`` does not hold (#836).  The
-#: field keeps 250 until it does (#838): an edge within ``250`` lasts
-#: ``Ω/250 ≥ 0.05`` µs for every ``Ω ≥ 12.5`` rad/µs, the reference Ω among
-#: them, so there the slew check also refuses every edge shorter than
-#: ``timeDeltaMin``; within ``400`` an edge may last ``Ω/400 ≤ 15.8/400 =
-#: 0.0395`` µs at every Ω up to ``omega_max``, which the device refuses.
+#: properties put the points of the global drive's waveform at least
+#: ``rydbergGlobal.timeDeltaMin = 5E-8`` s, 0.05 µs, apart (``min_time_step``,
+#: #836), as printed by the same notebook in every version from 0f4df24
+#: (2022-11-29) through ac2ea5a (2025-03-24; ``1E-8`` s in its first version,
+#: b88696e, 2022-11-01).  An edge is one linear segment between two points, so
+#: it lasts at least 0.05 µs whatever the slew bound allows: within ``250`` an
+#: edge lasts ``Ω/250 ≥ 0.05`` µs only for ``Ω ≥ 12.5`` rad/µs, the reference
+#: Ω among them, and within ``400`` an edge may last ``Ω/400 ≤ 15.8/400 =
+#: 0.0395`` µs at every Ω up to ``omega_max``.  The field keeps 250 until #838
+#: moves it to 400, which the step bound now makes sound.
 #: The register's sites are at least 4 µm apart, in a site pattern at most 75 µm
 #: wide (``x``) and 76 µm high (``y``), with rows (atoms of equal ``y``) at least
 #: 4 µm apart, the datasheet of Wurtz et al. (2023, §1.5).  Positions are
@@ -878,7 +897,13 @@ AQUILA_LIMITS: DeviceLimits = DeviceLimits(
     region=(75.0, 76.0),
     min_row_spacing=4.0,
     position_resolution=0.01,
+    min_time_step=0.05,
 )
+
+#: Relative allowance for ``float64`` rounding when a step of the drive is compared with
+#: ``min_time_step``, the ``_ROUNDING`` with which ``braket_ahs`` compares the local
+#: detuning's ``timeDeltaMin``: 5e-14 µs at 0.05 µs (#849).
+_TIME_STEP_ROUNDING = 1e-12
 
 
 class GlobalDrivePulseEncoding:
@@ -1000,7 +1025,8 @@ class GlobalDrivePulseEncoding:
     t_ramp:
         Duration of each edge in µs, a finite number with
         ``0 <= t_ramp <= t``.  Required, without a default; ``0`` is the
-        square pulse.  :data:`AQUILA_LIMITS` asks for at least ``Ω/250``.
+        square pulse.  :data:`AQUILA_LIMITS` asks for at least ``Ω/250``
+        and at least 0.05 µs, the longer of the two.
     n_ramp_segments:
         Segments per edge, an integer ``>= 1``.  Required when
         ``t_ramp > 0`` and refused when it is 0, where there is no edge.
@@ -1217,7 +1243,7 @@ class GlobalDrivePulseEncoding:
         """
         The device limits this pulse breaks, as messages naming each limit; empty if none.
 
-        Checked, in the field order of :class:`DeviceLimits`, its four pulse
+        Checked, in the field order of :class:`DeviceLimits`, its five pulse
         fields (an encoding has no positions; ``min_spacing``, ``region``,
         ``min_row_spacing`` and ``position_resolution`` are the register's,
         checked by its
@@ -1228,9 +1254,34 @@ class GlobalDrivePulseEncoding:
           (``h_i = 1``; with ``levels=None`` it is approached, not reached);
         * ``duration_max``: the whole pulse, ``T + t_ramp``;
         * ``omega_slew_max``: the slope of the edges, ``Ω / t_ramp``,
-          infinite without ramps.
+          infinite without ramps;
+        * ``min_time_step``: the time between two consecutive points of the
+          drive.  The trapezoid's points are ``(0, 0)``, ``(t_ramp, Ω)``,
+          ``(T, Ω)`` and ``(T + t_ramp, 0)``, Ω in rad/µs at times in µs, so
+          the steps are the rising edge ``t_ramp``, the plateau
+          ``T − t_ramp`` and the falling edge ``t_ramp``.  The edges are
+          checked first, in one message for both (they are equal), then
+          the plateau in a message of its own.  A plateau of ``0``
+          (``t_ramp = T``, the triangle) is no step: ``(t_ramp, Ω)`` and
+          ``(T, Ω)`` are one point, and :meth:`segments` leaves it out.
+          Without ramps (``t_ramp = 0``) Ω jumps, an edge of ``0`` µs, which
+          breaks any positive bound, and the plateau is all of ``T``.
 
-        A value equal to its limit passes.  Each message starts with the
+        A value equal to its limit passes.  ``min_time_step`` is compared
+        with a relative allowance of ``10⁻¹²`` for ``float64`` rounding, as
+        :func:`~hqnn_forge.rydberg.to_braket_ahs` compares the
+        local detuning's ``timeDeltaMin``: a step is short when it is below
+        ``min_time_step / (1 + 10⁻¹²)``.  A program's plateau is a difference
+        of differences, ``(t_k − t_ramp) − t_ramp``
+        (:meth:`RydbergFeatureMap.programs`), and can land an ulp or two
+        below its value on paper: ``t_k = 0.15`` µs at ``t_ramp = 0.05`` µs
+        gives ``0.04999999999999999``, a plateau the device, which rounds
+        each point to its 1 ns ``timeResolution``, runs as 50 ns.  The
+        allowance, ``5 · 10⁻¹⁴`` µs at 0.05 µs, is far below that
+        nanosecond, which the grid can still take off a step of 0.05 µs
+        where its points round apart; that rounding is not checked here
+        (#842).  A short step is printed to 13 significant digits, so that
+        it never reads as the bound.  Each message starts with the
         field name and a colon.  The check is never run by the map itself:
         a pulse outside the limits is simulated as given.
 
@@ -1240,6 +1291,7 @@ class GlobalDrivePulseEncoding:
             The bounds to check against; default :data:`AQUILA_LIMITS`.
         """
         slew = self._omega / self._t_ramp if self._t_ramp > 0 else math.inf
+        plateau = self._t - self._t_ramp  # as segments() computes it
         checks = (
             ("omega_max", "Ω", self._omega, limits.omega_max, "rad/µs"),
             (
@@ -1252,11 +1304,21 @@ class GlobalDrivePulseEncoding:
             ("duration_max", "T + t_ramp", self.duration, limits.duration_max, "µs"),
             ("omega_slew_max", "Ω / t_ramp", slew, limits.omega_slew_max, "rad/µs²"),
         )
-        return [
+        found = [
             f"{name}: {what} = {value:.6g} {unit} exceeds {limit:.6g} {unit}"
             for name, what, value, limit, unit in checks
             if value > limit
         ]
+        # The steps between the drive's points: the edges, then the plateau, which has no
+        # points of its own when it is 0 (the triangle).
+        steps = [("t_ramp", self._t_ramp)] + ([("T − t_ramp", plateau)] if plateau > 0 else [])
+        shortest = limits.min_time_step / (1 + _TIME_STEP_ROUNDING)
+        found.extend(
+            f"min_time_step: {what} = {step:.13g} µs is below {limits.min_time_step:.6g} µs"
+            for what, step in steps
+            if step < shortest
+        )
+        return found
 
     def get_config(self) -> dict[str, Any]:
         """
