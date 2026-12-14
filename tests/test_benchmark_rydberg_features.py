@@ -8775,7 +8775,7 @@ class TestReadoutProgramsUnderThePreset:
         #853: ``t_k = 0.1505`` µs has a plateau of 0.0505 µs and passes
         ``device_violations``, but its falling edge, written at ``ε + T_k = 0.051 + 0.1005``
         and ``ε + t_k = 0.051 + 0.1505`` µs, has both ends half way between two ns, and
-        their ``float64`` values, 151.5 + 3·10⁻¹⁷ and 201.5 − 3·10⁻¹⁴ ns, round to 152 and
+        their ``float64`` values in s, 151.5 + 3·10⁻¹⁷ and 201.5 − 2·10⁻¹⁵ ns, round to 152 and
         201: a step of 49 ns once ``discretize`` rounds the program to Aquila's 1 ns
         ``timeResolution`` (the SDK's own ``discretize`` finds the same, #842).  The run is
         refused naming the time and the rounded step.  ``t_k = 0.151`` µs puts every point
@@ -8802,7 +8802,6 @@ class TestReadoutProgramsUnderThePreset:
         assert isinstance(program, GlobalDrivePulseEncoding)
         assert program.device_violations(AQUILA_LIMITS) == []  # before the rounding
 
-    @pytest.mark.may_skip
     def test_the_refused_times_are_those_the_sdks_discretize_shortens(self) -> None:
         """
         #853's sweep: the preset read at ``0.15 + 0.0005 k`` µs, ``k < 400``, a pulse of
@@ -8814,6 +8813,7 @@ class TestReadoutProgramsUnderThePreset:
         with two points of Ω under 50 ns apart (``timeDeltaMin`` ``5E-8`` s, typed in):
         28 of them at 49 ns, 0.1505 µs the first (#842's count), each with that step.
         """
+        # Every CI job installs the braket extra, so no may_skip (as tests/test_rydberg_braket.py).
         pytest.importorskip("braket.ahs")
         times = tuple(round(0.15 + 0.0005 * k, 4) for k in range(400))
         changes = {"omega_t": 2 * math.pi, "readout_times": times}
