@@ -1239,6 +1239,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reference Ω, a 49 ns edge, among 28 of the times `0.15 + 0.0005 k` µs, `k < 400`. Readout
   times in whole ns, 0.151 µs among them, and the preset's own pulse at the reference Ω are
   not affected (#853, #858)
+- `examples/summarise_rydberg_benchmark.py` prints, under *Separation measures* of a group
+  without arm B (as a run of `--arms A C`), arm A's measures only and one line saying that no
+  A − B difference is correlated. It used to print a column of `–` for every measure of B and
+  a rank correlation over 0 grid points (`| – | 0 | – |`) per head and measure, which read as
+  if the correlations had been computed. Every committed result prints what it printed before
+  (#854, #860)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
