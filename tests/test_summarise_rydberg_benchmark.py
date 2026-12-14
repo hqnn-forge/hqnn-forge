@@ -527,6 +527,82 @@ def test_a_head_missing_from_one_geometry_prints_no_empty_a_minus_b_grid() -> No
         assert _empty_tables(section) == []
 
 
+# ---------------------------------------------------------------------------
+# Separation measures of a group without arm B (#854)
+# ---------------------------------------------------------------------------
+
+#: The heading of the section of the separation measures.
+SEPARATION = "### Separation measures (real rows of the training part, mean over folds)"
+#: The line of a group without arm B in place of the table of rank correlations.
+NO_B_CORRELATION_LINE = "(no arm B lines, so no A − B difference is correlated)"
+#: Arm A's measures of :func:`_records` alone: the ``MEASURES`` of every line, but a Fisher
+#: ratio of 2 at ``V/Ω = 1``.
+A_MEASURES = (
+    "| V/Ω | γ/Ω | distance_ratio A | fisher_ratio A | effective_rank A | kernel_alignment A |\n"
+    "|---|---|---|---|---|---|\n"
+    "| 1 | 0 | 1.000 | 2.000 | 3.000 | 0.100 |\n"
+    "| 10 | 0 | 1.000 | 0.500 | 3.000 | 0.100 |\n"
+)
+
+
+def test_a_file_without_arm_b_prints_arm_a_measures_and_one_line_for_the_correlations() -> None:
+    """
+    #854: a group of arms A and C only has no B row, so the separation measures are arm A's
+    alone, with no ``… B`` column, and one line takes the place of the table of rank
+    correlations, which would hold a row ``| – | 0 | – |`` per head and measure: no grid
+    point has an A − B difference to correlate.  ``--long`` does not change the section.
+    """
+    for long in (False, True):
+        text = summary.summarise(_without_b(), permutations=99, long=long)
+        assert _section(text, SEPARATION) == f"{A_MEASURES}\n{NO_B_CORRELATION_LINE}\n"
+        assert "Spearman" not in text and "| linear | distance_ratio |" not in text
+        assert " B |" not in _section(text, SEPARATION)
+        assert _empty_tables(text) == []
+
+
+def test_two_geometries_without_arm_b_print_the_line_under_each_geometry() -> None:
+    """
+    #854: with arm A in two geometries and no B row, each geometry's table of arm A's
+    measures is followed by the line, in place of the table of correlations it had there.
+    The grid's lines are the chain's (only their MCC differs), so are their measures.
+    """
+    records = [r for r in _two_geometries() if r["arm"] != "B"]
+    text = summary.summarise(records, permutations=99)
+    assert _section(text, SEPARATION) == "".join(
+        f"Geometry `{shape}`:\n\n{A_MEASURES}\n{NO_B_CORRELATION_LINE}\n\n"
+        for shape in ("chain", "grid-2x2")
+    ).removesuffix("\n")
+    assert "Spearman" not in text
+    assert _empty_tables(text) == []
+
+
+def test_a_file_with_arm_b_still_prints_its_b_columns_and_correlation_rows() -> None:
+    """
+    #854: with arm B in the group, the section is what it was: the measures of A and B side
+    by side (B's are the plain ``MEASURES``, its Fisher ratio 0.5), and per head and measure
+    a correlation row over the 2 grid points, too few for a rank correlation (``–``), with
+    ``--long`` too; the line of a group without arm B is not printed.
+    """
+    for long in (False, True):
+        text = summary.summarise(_records(), permutations=99, long=long)
+        assert _section(text, SEPARATION) == (
+            "| V/Ω | γ/Ω | distance_ratio A | distance_ratio B | fisher_ratio A | "
+            "fisher_ratio B | effective_rank A | effective_rank B | kernel_alignment A | "
+            "kernel_alignment B |\n"
+            "|---|---|---|---|---|---|---|---|---|---|\n"
+            "| 1 | 0 | 1.000 | 1.000 | 2.000 | 0.500 | 3.000 | 3.000 | 0.100 | 0.100 |\n"
+            "| 10 | 0 | 1.000 | 1.000 | 0.500 | 0.500 | 3.000 | 3.000 | 0.100 | 0.100 |\n"
+            "\n"
+            "| head | measure | Spearman ρ (Δmeasure, ΔMCC) | n grid points | permutation p |\n"
+            "|---|---|---|---|---|\n"
+            "| linear | distance_ratio | – | 2 | – |\n"
+            "| linear | fisher_ratio | – | 2 | – |\n"
+            "| linear | effective_rank | – | 2 | – |\n"
+            "| linear | kernel_alignment | – | 2 | – |\n"
+        )
+        assert NO_B_CORRELATION_LINE not in text
+
+
 def _two_geometries() -> list[dict[str, Any]]:
     """
     :func:`_records` (chain lines without the field, as before #733) and arm A on a 2 × 2

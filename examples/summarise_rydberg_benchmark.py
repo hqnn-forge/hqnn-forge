@@ -56,7 +56,10 @@ it each label (*Groups* below), it prints, as Markdown:
   the Spearman rank correlation across the grid points between its A − B
   difference and the A − B difference of mean MCC, with the number of grid
   points and a two-sided permutation p-value (``--permutations`` draws,
-  seeded).
+  seeded).  A group without arm B (no B row, as a run of the runner's
+  ``--arms A C``) has no A − B difference to correlate: its table holds arm
+  A's measures alone, with no ``… B`` column, and one line that says so
+  takes the place of the table of correlations (#854).
 
 **Geometries** (``--geometry`` of the runner, #733).  Arm A is grouped by
 geometry as well (``chain``, ``ring``, ``grid-RxC``); a line written before
@@ -1338,7 +1341,10 @@ def mechanism_tables(
     Separation measures of A and B per grid point and their rank correlation with ΔMCC.
 
     ``geometry`` restricts arm A to that geometry (the rank correlation then
-    runs over its grid points only); ``None`` takes every A row.
+    runs over its grid points only); ``None`` takes every A row.  Without a B
+    row in ``rows`` (#854), the measures are arm A's alone, with no ``… B``
+    column, and one line in place of the table of rank correlations says that
+    no A − B difference is correlated.
     """
     out: list[str] = []
     a_keys = {k for k in rows if k[0] == "A" and (geometry is None or k[2] == geometry)}
@@ -1346,17 +1352,25 @@ def mechanism_tables(
     cells = sorted(shapes, key=lambda c: (c[1], c[0]))
     # The measures are properties of the features, not of the head: read them from one head.
     head0 = heads[0]
-    out.append("| V/Ω | γ/Ω | " + " | ".join(f"{m} A | {m} B" for m in MEASURES) + " |")
-    out.append("|---|---|" + "---|---|" * len(MEASURES))
+    # Without arm B (#854), no column of B and no A − B difference to correlate.
+    arms = ("A", "B") if any(k[0] == "B" for k in rows) else ("A",)
+    out.append(
+        "| V/Ω | γ/Ω | " + " | ".join(f"{m} {arm}" for m in MEASURES for arm in arms) + " |"
+    )
+    out.append("|---|---|" + "---|" * (len(MEASURES) * len(arms)))
     for v, gamma in cells:
         a = rows[("A", head0, shapes[(v, gamma)], v, gamma)]
         b = rows.get(("B", head0, None, None, gamma), {})
         vals = []
         for m in MEASURES:
             vals.append(_fmt(_mean_measure(a, m, part)))
-            vals.append(_fmt(_mean_measure(b, m, part)) if b else "–")
+            if "B" in arms:
+                vals.append(_fmt(_mean_measure(b, m, part)) if b else "–")
         out.append(f"| {v:g} | {gamma:g} | " + " | ".join(vals) + " |")
     out.append("")
+    if "B" not in arms:
+        out.append("(no arm B lines, so no A − B difference is correlated)")
+        return "\n".join(out)
     out.append("| head | measure | Spearman ρ (Δmeasure, ΔMCC) | n grid points | permutation p |")
     out.append("|---|---|---|---|---|")
     for head in heads:
@@ -1430,7 +1444,11 @@ def summarise(
     less an A − B grid or table that had no rows: the grid of a head of arm
     A missing from one geometry, with ``long`` the A − B table of a group
     with no A − B comparison (no arm A), and *Every comparison* when no
-    table is left under it (a group without any comparison).
+    table is left under it (a group without any comparison).  Under
+    *Separation measures*, a group without a B row prints arm A's measures
+    only and, per geometry, one line in place of the table of rank
+    correlations (:func:`mechanism_tables`, #854); with arm B it prints what
+    it printed before.
 
     Raises
     ------
