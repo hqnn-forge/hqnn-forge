@@ -1198,6 +1198,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   global-drive line with an edge steeper than 250 rad/µs² (`t_ramp = 0` among them) records
   different `device_violations`, part of its config, so its cache key and shot stream change
   too (#838, #850)
+- The *Step counts* paragraph of `examples/benchmark_rydberg_features.py` said that
+  `RydbergFeatureMap.step_count(X, tol=1e-4)` returned 512 to 3072 under the Aquila preset from
+  `V/Ω = 10` on; at `V/Ω = 100` it returns 3328 and 3584 at the default `random_state` 0. It
+  now gives that seed's counts at the 0.05 µs edge, 512 to 3584, and says that from
+  `V/Ω = 10` on they vary with the jitter seed, which moves the atoms and with them the
+  interaction the starting count resolves: 512 to 5120 over `random_state` 0 to 9. A test
+  checks the counts at `V/Ω = 100` for seeds 0, 2 and 6 against the starting count rebuilt
+  from the plateau's spectrum (#851)
 - `to_braket_ahs` checks the drive as a device runs it: it rounds Ω's times to Aquila's 1 ns
   `timeResolution` as the SDK's `discretize` does, and warns, in a `UserWarning` of its own,
   when a step of Ω is then shorter than `AQUILA_LIMITS.min_time_step` (0.05 µs) or a slope

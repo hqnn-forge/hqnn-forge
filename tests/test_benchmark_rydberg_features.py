@@ -8004,6 +8004,92 @@ class TestDevicePreset:
         assert not (tmp_path / "o.jsonl").exists()
 
 
+@pytest.mark.slow
+class TestPresetStepCounts:
+    """
+    The counts *Step counts* ("Device realism") gives for ``step_count(X, tol=1e-4)`` from
+    ``V/Ω = 10`` on (#851): arm A under the Aquila preset, ``levels`` continuous, ``K = 2``,
+    on the paragraph's 14 random inputs and two at the bounds.  Each is checked against the
+    starting count rebuilt from a Hamiltonian written out here.
+    """
+
+    @staticmethod
+    def spread(positions: np.ndarray, delta: np.ndarray, c6: float) -> float:
+        """
+        ``E_max − E_min`` of the plateau's ``H = Σ_i Ω/2 X_i − Σ_i Δ_i n_i + Σ_{i<j}
+        C6/r_ij⁶ n_i n_j`` (rad/µs, positions in µm), built from Kronecker products.
+        """
+        n = len(positions)
+        x = np.array([[0.0, 1.0], [1.0, 0.0]])
+        number = np.array([[0.0, 0.0], [0.0, 1.0]])
+
+        def on(matrix: np.ndarray, atom: int) -> np.ndarray:
+            out = np.eye(1)
+            for k in range(n):
+                out = np.kron(out, matrix if k == atom else np.eye(2))
+            return out
+
+        h = sum(OMEGA / 2 * on(x, i) - delta[i] * on(number, i) for i in range(n))
+        for i in range(n):
+            for j in range(i + 1, n):
+                r = float(np.linalg.norm(positions[i] - positions[j]))
+                h = h + c6 / r**6 * on(number, i) @ on(number, j)
+        energies = np.linalg.eigvalsh(h)
+        return float(energies[-1] - energies[0])
+
+    @pytest.mark.parametrize(
+        ("random_state", "gamma_over_omega", "count"),
+        [
+            # The paragraph's row at V/Ω = 100 for the default seed: 3328 at γ/Ω 0.1, 3584 at 10.
+            (0, 0.1, 3328),
+            (0, 10.0, 3584),
+            # The ends of its range over random_state 0 to 9 at V/Ω = 100.
+            (6, 0.1, 3072),
+            (2, 10.0, 5120),
+        ],
+    )
+    def test_the_count_at_v_100_is_twice_the_start_that_resolves_the_interaction(
+        self, random_state: int, gamma_over_omega: float, count: int
+    ) -> None:
+        """
+        ``step_count`` starts at ``n₀``, the smallest multiple of ``2^P`` with ``n₀ >=
+        2^p_k c_k`` for every segment, ``c_k = ceil(2 τ_k (W_k + Nγ/2))``, and returns the
+        first of ``2n₀, 4n₀, …`` whose estimate is within ``tol``.  The edge segments of
+        ``0.05/32`` µs are in the band ``2^7 τ <= T < 2^8 τ`` (``T = 0.25`` µs), so ``P = 7``;
+        the plateau lasts ``T − t_ramp = 0.2`` µs, in the band ``p = 0``, at Ω and
+        ``Δ_i = √3 Ω σ(x_i)``.  ``W`` is its spread over the two displaced registers and the
+        inputs.  An edge segment's ``2^7 τ_k`` is 0.2 µs too, so it sets ``n₀`` only with a
+        larger spread, and the equality below shows that none does: the count is ``2n₀`` from
+        the plateau, set by the interaction, which the jitter seed moves.
+        """
+        settings = bench.Settings(
+            device="aquila",
+            levels="continuous",
+            jitter_samples=2,
+            random_state=random_state,
+            **bench.device_preset("aquila", OMEGA),
+        )
+        inputs = np.random.default_rng(0).uniform(-np.pi, np.pi, size=(14, settings.n_atoms))
+        inputs = np.vstack([inputs, np.full((2, settings.n_atoms), [[-40.0], [40.0]])])
+        fmap = bench.feature_map(settings, 100.0, gamma_over_omega, interactions=True)
+        assert fmap.step_count(inputs, tol=1e-4) == count
+
+        registers = fmap._jitter_registers
+        assert len(registers) == 2
+        deltas = math.sqrt(3) * OMEGA / (1.0 + np.exp(-inputs))
+        w = max(
+            self.spread(np.asarray(register.positions), delta, settings.c6)
+            for register in registers
+            for delta in deltas
+        )
+        gamma = gamma_over_omega * OMEGA
+        plateau = settings.evolution_time - settings.t_ramp
+        assert plateau == pytest.approx(0.2, abs=1e-15)
+        c = math.ceil(2 * plateau * (w + settings.n_atoms * gamma / 2))
+        start = -(-c // 2**7) * 2**7
+        assert 2 * start == count
+
+
 class TestRealismSettings:
     """Each option is validated as the existing fields are: the field and the value named."""
 

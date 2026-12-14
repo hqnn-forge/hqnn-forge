@@ -552,13 +552,23 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   whose counts are multiples of 256 here, returned 256 at ``γ/Ω`` 0.1 and
   1 and ``V/Ω <= 3``, 512 at ``γ = 10 Ω``, and from ``V/Ω = 10`` on, its
   doubling from a starting count that resolves the interaction
-  (``dt · W <= 1/2``), 512 to 3072.  **These figures hold at ``ΩT = π``
-  only** (decided in #810).  Runs at other Ω, ``ΩT`` (``--omega-t``) or
-  rates are not covered by this check; ``step_count`` gives their count.  A
-  longer pulse at 200 steps takes longer steps everywhere, and the square
-  pulse's own error alone exceeds ``tol`` at ``5π`` and ``γ = 10 Ω``
-  (1.0e-3 read at the end, *A longer pulse* under "Readout times"), so the
-  200 steps checked here do not carry over to it.
+  (``dt · W <= 1/2``, ``W`` the largest spread of the energies over the
+  ``K`` displaced registers and the inputs).  Re-measured at the 0.05 µs
+  edge (#851) in arm A at the default ``random_state`` 0 (``--seed``), that
+  is 512, 512 and 768 at ``γ/Ω`` 0.1, 1 and 10 and ``V/Ω = 10``, 1024, 1024
+  and 1280 at 30, and 3328, 3328 and 3584 at 100: 512 to 3584.  From
+  ``V/Ω = 10`` on the count varies with the jitter seed (:func:`jitter_seed`
+  of ``random_state``), whose displacements move the atoms and with them
+  ``W`` through ``V ∝ 1/r⁶``: over ``random_state`` 0 to 9 it was 512 to
+  768 at ``V/Ω = 10``, 1024 to 1536 at 30 and 3072 to 5120 at 100, 512 to
+  5120 in all, while up to ``V/Ω = 3`` every seed gave the counts above.
+  **These figures hold at ``ΩT = π`` only** (decided in #810).  Runs at
+  other Ω, ``ΩT`` (``--omega-t``) or rates are not covered by this check;
+  ``step_count`` gives their count.  A longer pulse at 200 steps takes
+  longer steps everywhere, and the square pulse's own error alone exceeds
+  ``tol`` at ``5π`` and ``γ = 10 Ω`` (1.0e-3 read at the end, *A longer
+  pulse* under "Readout times"), so the 200 steps checked here do not
+  carry over to it.
 * *The 0.05 µs edge* (#838).  At ``γ = 0`` without ``σ``, on 64 random
   inputs in ``(−π, π)`` and five at the bounds of the pattern, the error
   of ``n`` segments, ``(4/3) |F_n − F_2n|``, was 1.46e-4 at 16 and 3.66e-5
@@ -571,7 +581,9 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   4.1e-7, 1.9e-6 and 5.6e-5 at ``γ/Ω`` 0.1, 1 and 10 over the whole grid,
   at either edge, and ``step_count`` returned the same count at both edges
   at every grid point and in both arms, so the solver-step figures above
-  hold for the 0.05 µs edge.
+  hold for the 0.05 µs edge.  That is at ``random_state`` 0; over 1 to 9,
+  arm A's count at ``0.0503`` µs was 256 more at one or two grid points of
+  ``V/Ω >= 30`` with 1, 2, 3 and 5, and the same elsewhere (#851).
 
 **Cost.**  Jitter evolves arm A ``K`` times (not arm B).  The ramp evolves
 each register through ``2n + 1`` segments, 65 instead of one for the preset,
