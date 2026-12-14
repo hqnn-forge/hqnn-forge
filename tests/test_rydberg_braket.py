@@ -112,7 +112,7 @@ from hqnn_forge.rydberg import (
     features_from_braket_ahs,
     readout,
     rydberg_hamiltonian,
-    shortest_drive_step_ns,
+    shortest_drive_step,
     to_braket_ahs,
 )
 
@@ -1052,21 +1052,24 @@ class TestTheDriveOnAquilasGrid:
 
 class TestShortestDriveStep:
     """
-    ``shortest_drive_step_ns`` (#853) against the SDK's own ``discretize`` of the exported
-    program: the shortest step of Ω in whole ns, as ``omega_on_aquilas_grid`` reads it.
+    ``shortest_drive_step`` (#853) against the SDK's own ``discretize`` of the exported
+    program: the shortest step of Ω in µs, from the whole ns ``omega_on_aquilas_grid`` reads,
+    converted as a ``Decimal`` (not by ``n / 1000``, the function's own conversion).
     """
 
     @staticmethod
-    def _sdk(program: Any) -> int:
+    def _sdk(program: Any) -> float:
         ns, _ = omega_on_aquilas_grid(program)
-        return min(b - a for a, b in itertools.pairwise(ns))
+        return float(min(b - a for a, b in itertools.pairwise(ns)) * Decimal("0.001"))
 
     def test_the_presets_edge_read_at_half_nanoseconds(self) -> None:
         """
         The preset's 0.05 µs edge read at ``0.15 + 0.0005 k`` µs, ``k < 400``: for every
-        program the step is the SDK's, 49 ns at the 28 programs of
-        ``test_a_ramp_of_time_delta_min_read_at_half_nanoseconds`` and 50 at the others,
-        whose rising edge stays 50 ns.  0.1505 µs (index 1) gives 49, 0.151 µs (index 2) 50.
+        program the step is the SDK's, 0.049 µs at the 28 programs of
+        ``test_a_ramp_of_time_delta_min_read_at_half_nanoseconds`` and 0.05 at the others,
+        whose rising edge stays 50 ns.  0.1505 µs (index 1) gives 0.049, 0.151 µs (index 2)
+        0.05.  Each compares with ``AQUILA_LIMITS.min_time_step`` as the decimals do, with
+        no allowance: 0.049 below it, 0.05 equal to it.
         """
         readout_times = tuple(round(0.15 + 0.0005 * k, 4) for k in range(400))
         fm = feature_map(
@@ -1077,29 +1080,32 @@ class TestShortestDriveStep:
         (row,) = export_quietly(fm, [[0.0, 0.0]])
         programs = [p for p in fm.programs() if isinstance(p, GlobalDrivePulseEncoding)]
         assert len(programs) == 400
-        steps = [shortest_drive_step_ns(program) for program in programs]
+        steps = [shortest_drive_step(program) for program in programs]
         assert steps == [self._sdk(program) for program in row]
-        assert all(isinstance(step, int) for step in steps)
-        assert (readout_times[1], steps[1]) == (0.1505, 49)
-        assert (readout_times[2], steps[2]) == (0.151, 50)
-        assert steps.count(49) == 28
-        assert set(steps) == {49, 50}
+        assert all(isinstance(step, float) for step in steps)
+        assert (readout_times[1], steps[1]) == (0.1505, 0.049)
+        assert (readout_times[2], steps[2]) == (0.151, 0.05)
+        assert steps.count(0.049) == 28
+        assert set(steps) == {0.049, 0.05}
+        assert steps[1] < AQUILA_LIMITS.min_time_step
+        assert not steps[2] < AQUILA_LIMITS.min_time_step
+        assert f"{steps[1]:g}" == "0.049"
 
     @pytest.mark.parametrize(
         ("t_ramp", "readout_time", "expected"),
         [
             # Two points of different Ω merged on one ns: 0, 51, 91, 142 ns.
-            (0.0003, 0.0403, 40),
+            (0.0003, 0.0403, 0.04),
             # The triangle without a plateau, on the grid: 0, 51, 101, 151, 202 ns.
-            (0.05, 0.1, 50),
+            (0.05, 0.1, 0.05),
             # A plateau of 0.3 ns, its two points merged: 0, 51, 101, 151, 202 ns.
-            (0.05, 0.1003, 50),
+            (0.05, 0.1003, 0.05),
             # The pulse itself, 0.3 µs: 0, 51, 101, 301, 351, 402 ns.
-            (0.05, None, 50),
+            (0.05, None, 0.05),
         ],
     )
     def test_merged_points_and_the_triangle(
-        self, t_ramp: float, readout_time: float | None, expected: int
+        self, t_ramp: float, readout_time: float | None, expected: float
     ) -> None:
         times = None if readout_time is None else (readout_time,)
         fm = feature_map(
@@ -1110,14 +1116,14 @@ class TestShortestDriveStep:
         ((exported,),) = export_quietly(fm, [[0.0, 0.0]])
         (program,) = fm.programs()
         assert isinstance(program, GlobalDrivePulseEncoding)
-        assert shortest_drive_step_ns(program) == self._sdk(exported) == expected
+        assert shortest_drive_step(program) == self._sdk(exported) == expected
 
     def test_a_program_it_does_not_take(self) -> None:
         """As ``to_braket_ahs``: a square pulse, or a drive without ramps, is refused."""
         with pytest.raises(TypeError, match="program must be a GlobalDrivePulseEncoding; got "):
-            shortest_drive_step_ns(PulseEncoding(2, omega=OMEGA))  # type: ignore[arg-type]
+            shortest_drive_step(PulseEncoding(2, omega=OMEGA))  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="program must have t_ramp > 0"):
-            shortest_drive_step_ns(GlobalDrivePulseEncoding(2, omega=OMEGA, levels=None, t_ramp=0))
+            shortest_drive_step(GlobalDrivePulseEncoding(2, omega=OMEGA, levels=None, t_ramp=0))
 
 
 class TestRefusalsAndWarnings:

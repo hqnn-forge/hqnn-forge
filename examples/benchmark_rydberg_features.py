@@ -1153,7 +1153,6 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TextIO
 
@@ -1190,7 +1189,7 @@ from hqnn_forge.rydberg import (
     GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
-    shortest_drive_step_ns,
+    shortest_drive_step,
 )
 from hqnn_forge.utils import FocalLoss
 
@@ -1950,8 +1949,9 @@ class Settings:
         :mod:`hqnn_forge.rydberg.braket_ahs`, #842).  So a program that
         passes ``device_violations`` is also checked as
         :func:`~hqnn_forge.rydberg.to_braket_ahs` exports it and the device
-        rounds it, :func:`~hqnn_forge.rydberg.shortest_drive_step_ns`, and
-        refused when two points of its Ω are then less than
+        rounds it, :func:`~hqnn_forge.rydberg.shortest_drive_step` (in µs,
+        and compared with ``min_time_step`` exactly, as its docstring
+        derives), and refused when two points of its Ω are then less than
         ``min_time_step`` apart, naming that step (#853): read at 0.1505 µs
         at the reference Ω, the falling edge from ``0.051 + 0.1005`` to
         ``0.051 + 0.1505`` µs becomes 49 ns.  Only that bound: a step of at
@@ -1972,15 +1972,14 @@ class Settings:
             geometry=self.geometries[0],
         ).programs()
         limits = DEVICES[device]
-        shortest = Decimal(repr(limits.min_time_step)) * 1000  # in ns, compared exactly
         refused = []
         for k, (t, program) in enumerate(zip(self.readout_times, programs, strict=True)):
             assert isinstance(program, GlobalDrivePulseEncoding)
             found = program.device_violations(limits)
-            if not found and (step := shortest_drive_step_ns(program)) < shortest:
+            if not found and (step := shortest_drive_step(program)) < limits.min_time_step:
                 found = [
                     (
-                        f"min_time_step: two points of Ω are {Decimal(step) / 1000} µs apart "
+                        f"min_time_step: two points of Ω are {step:g} µs apart "
                         "once the SDK's discretize rounds the exported program's times to "
                         f"Aquila's 1 ns timeResolution, below {limits.min_time_step:.6g} µs"
                     )

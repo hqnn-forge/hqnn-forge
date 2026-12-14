@@ -665,10 +665,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written as Aquila accepts it, and the export warns about each of its rules a program still
   breaks (see *Changed*, #823). The features agree with the SDK's local simulator `braket_ahs`
   within five standard errors for 1 to 4 atoms (#822, #825)
-- `hqnn_forge.rydberg.shortest_drive_step_ns(program)`: the shortest step between two points
-  of a program's Ω, in ns, once the SDK's `discretize` has rounded the times `to_braket_ahs`
-  writes to Aquila's 1 ns `timeResolution`, the step a device runs. It needs no Braket SDK
-  (#853, #858)
+- `hqnn_forge.rydberg.shortest_drive_step(program)`: the shortest step between two points
+  of a program's Ω, in µs, once the SDK's `discretize` has rounded the times `to_braket_ahs`
+  writes to Aquila's 1 ns `timeResolution`, the step a device runs. It is the `float` nearest
+  a multiple of 0.001 µs, so `step < AQUILA_LIMITS.min_time_step` compares exactly. It needs
+  no Braket SDK (#853, #858)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
