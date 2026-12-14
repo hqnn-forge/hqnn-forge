@@ -1205,7 +1205,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `V/Ω = 10` on they vary with the jitter seed, which moves the atoms and with them the
   interaction the starting count resolves: 512 to 5120 over `random_state` 0 to 9. A test
   checks the counts at `V/Ω = 100` for seeds 0, 2 and 6 against the starting count rebuilt
-  from the plateau's spectrum (#851)
+  from the plateau's spectrum (#851, #859)
 - `to_braket_ahs` checks the drive as a device runs it: it rounds Ω's times to Aquila's 1 ns
   `timeResolution` as the SDK's `discretize` does, and warns, in a `UserWarning` of its own,
   when a step of Ω is then shorter than `AQUILA_LIMITS.min_time_step` (0.05 µs) or a slope
