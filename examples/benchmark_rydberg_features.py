@@ -444,7 +444,9 @@ the folds, controls it.  It is recorded in ``seeds["jitter_seed"]`` and in
 
 **Device limits.**  Every map of a global drive is checked with
 ``device_violations(AQUILA_LIMITS)`` (``Ω``, ``max |Δ_i| = Δ_local``,
-``T + t_ramp`` and the slope ``Ω/t_ramp``), and its ``feature_map`` records
+``T + t_ramp``, the slope ``Ω/t_ramp``, and the edges ``t_ramp`` and a
+plateau ``T − t_ramp`` other than 0 against the 0.05 µs between two
+waveform points, #836), and its ``feature_map`` records
 the list as ``device_violations``, empty when compatible.  Without
 ``--device`` a run outside the limits is simulated as given.  A square pulse
 records no list (decided in #781), so its config, and with it a default
@@ -452,9 +454,10 @@ run's cache keys and shot streams, is the one from before: the list would be
 the same at every Ω within the device's other bounds, and never empty.  The
 square pulse is the global drive
 with ``levels`` continuous and ``t_ramp = 0`` (their features agree bit for
-bit), and that drive's slope ``Ω/t_ramp`` is infinite, so its list always
-holds ``omega_slew_max``; its other entries follow from the line's ``omega``
-and ``omega_t`` (``Δ_max = √3 Ω``, ``T = ΩT/Ω``).  A run that wants the
+bit), and that drive's slope ``Ω/t_ramp`` is infinite over edges of 0 µs, so
+its list always holds ``omega_slew_max`` and ``min_time_step``; its other
+entries follow from the line's ``omega`` and ``omega_t`` (``Δ_max = √3 Ω``,
+``T = ΩT/Ω``).  A run that wants the
 list recorded for the ideal pulse runs ``--encoding global-drive --levels
 continuous --t-ramp 0``, which has the same features under cache entries of
 its own.
@@ -490,10 +493,13 @@ the same grid point without ``--device``.
 
 **The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
 every value the model page documents for the device: the detection error
-``(0.01, 0.08)``; ``σ = 0.2`` µm; ``global-drive`` with ``t_ramp`` at the
-slew bound, ``Ω/250`` µs rounded up to ``10⁻⁴`` µs (:func:`ramp_at_slew_bound`;
-``0.0503`` µs at the reference Ω, a slope of 249.83 rad/µs²) and
-:data:`AQUILA_RAMP_SEGMENTS` segments per edge; and ``--shots 100``.  An
+``(0.01, 0.08)``; ``σ = 0.2`` µm; ``global-drive`` with ``t_ramp`` the longer
+of the edge at the slew bound, ``Ω/400`` µs rounded up to ``10⁻⁴`` µs
+(:func:`ramp_at_slew_bound`), and Aquila's 0.05 µs between two waveform
+points (#836), which binds at every ``Ω <= 15.8`` rad/µs: ``0.05`` µs, a
+slope of 251.33 rad/µs² at the reference Ω (#838; ``Ω/250`` rounded up
+before, ``0.0503`` µs there), and :data:`AQUILA_RAMP_SEGMENTS` segments per
+edge; and ``--shots 100``.  An
 option it sets is refused beside it.  It still requires ``--levels``, as
 above, and ``--jitter-samples``: ``K`` is the number of Monte Carlo
 realisations, a numerical choice like ``levels`` is a resolution nobody
@@ -513,8 +519,9 @@ pair column of ``--correlations`` is read in ``[p01², (1 − p10)²] =
 [0.0001, 0.8464]`` ("Pair correlations"), so its error can be as small as
 0.001, and ``tol`` is a tenth of that.
 Measured on the default grid (a chain of 4 atoms, ``V/Ω`` 0.1 to 100),
-with ``levels`` continuous and the preset's ``t_ramp``, on the largest
-difference over ``⟨n_i⟩`` and ``⟨n_i n_j⟩`` and the inputs:
+with ``levels`` continuous and the preset's ``t_ramp`` before #838,
+``0.0503`` µs, on the largest difference over ``⟨n_i⟩`` and ``⟨n_i n_j⟩``
+and the inputs (the 0.05 µs edge since then: the last item of the list):
 
 * *Segments per edge.*  At ``γ = 0`` (exact evolution, so the segments are
   the only error), on 64 random inputs in ``(−π, π)``, with and without
@@ -552,6 +559,19 @@ difference over ``⟨n_i⟩`` and ``⟨n_i n_j⟩`` and the inputs:
   pulse's own error alone exceeds ``tol`` at ``5π`` and ``γ = 10 Ω``
   (1.0e-3 read at the end, *A longer pulse* under "Readout times"), so the
   200 steps checked here do not carry over to it.
+* *The 0.05 µs edge* (#838).  At ``γ = 0`` without ``σ``, on 64 random
+  inputs in ``(−π, π)`` and five at the bounds of the pattern, the error
+  of ``n`` segments, ``(4/3) |F_n − F_2n|``, was 1.46e-4 at 16 and 3.66e-5
+  at 32, against 1.48e-4 and 3.70e-5 at ``0.0503`` µs on the same inputs,
+  so 32 is still the first power of two within ``tol``.  An edge segment of
+  ``0.05/32`` µs is in the same band, ``T/τ = 160``, so every segment takes
+  the step count it took before.  On 14 other random inputs in ``(−π, π)``
+  and two at the bounds, with ``σ = 0.2`` µm (``K = 2``), the features at
+  200 steps were off the Richardson value of 3200 and 6400 by at most
+  4.1e-7, 1.9e-6 and 5.6e-5 at ``γ/Ω`` 0.1, 1 and 10 over the whole grid,
+  at either edge, and ``step_count`` returned the same count at both edges
+  at every grid point and in both arms, so the solver-step figures above
+  hold for the 0.05 µs edge.
 
 **Cost.**  Jitter evolves arm A ``K`` times (not arm B).  The ramp evolves
 each register through ``2n + 1`` segments, 65 instead of one for the preset,
@@ -591,7 +611,7 @@ per sample of its own.
   read later, the pulse is lengthened to the last time with a larger pulse
   area, ``--omega-t`` (below), and each block is then the features of the
   same program (#804).  Without the option the times end at ``T = π/Ω``,
-  0.25 µs at the reference Ω (0.3003 µs with the preset's ramp).  The
+  0.25 µs at the reference Ω (0.3 µs with the preset's ramp).  The
   refusal names ``--omega-t`` and the smallest value that reads the last
   time, :func:`omega_t_to_read`: not ``Ω (t − t_ramp)`` itself, which
   rounds below the bound for some times (``(Ω t)/Ω < t`` for 10 of the 200
@@ -673,7 +693,7 @@ per sample of its own.
     ratio ``T/τ_r`` of its *No decay* row grows as ``ΩT/π``.  The ``T =
     0.25`` µs of its *Pulse bounds* row is the π pulse's at the reference Ω
     (``T = ΩT/Ω``, 1.25 µs at ``5π``), and so is the ``T`` of which the
-    0.0503 µs edge of its *Constant pulse* row is "about a fifth".  "The
+    0.05 µs edge of its *Constant pulse* row is "about a fifth".  "The
     slowest π pulse within 4 µs, ``Ω = π/4`` rad/µs" of its *Dephasing
     rate* row is a π pulse as well: the slowest pulse of area ``ΩT``
     within 4 µs is ``Ω = ΩT/4`` rad/µs, so the ``γ/Ω`` of 0.22 to 0.68 read
@@ -708,8 +728,13 @@ per sample of its own.
   device's limits as the pulse is, and a run with a program that breaks one
   is refused before any dataset is loaded, naming its time; the programs
   are settings of the run, the same at every grid point.  A program
-  differs from the pulse only in a shorter plateau, so none breaks a bound
-  the pulse keeps (#807).  A line's ``device_violations`` stay the pulse's.
+  differs from the pulse only in a shorter plateau, ``t_k − 2 t_ramp``, so
+  the one bound it can break where the pulse keeps it is the 0.05 µs
+  between two waveform points (#836): at the reference Ω a time ``t_k``
+  with ``0.1 < t_k < 0.15`` µs is refused, while ``t_k = 0.1`` µs, the two
+  edges without a plateau, is not (#807; ``0.1006 < t_k < 0.1506`` µs with
+  the edge of ``Ω/250`` before #838).  A line's
+  ``device_violations`` stay the pulse's.
 * *Steps and cost.*  With dephasing each piece between two times takes
   ``ceil(n_steps / 2^p)`` steps, ``p`` measured against ``T``, so no step is
   longer than ``T / n_steps`` at any time, as with one readout (#804).  The
@@ -1243,8 +1268,9 @@ AQUILA_SHOTS: Final = 100
 #: Segments per edge of the Aquila preset's ramp ("Device realism", *Step counts*): the
 #: smallest power of two whose segmentation error was at most ``1e-4`` on the default grid.
 AQUILA_RAMP_SEGMENTS: Final = 32
-#: A preset's edge is a whole number of ``1/10⁴`` µs: the 0.0503 µs that ``docs/rydberg-model.md``
-#: gives for the slew bound at the reference Ω (:func:`ramp_at_slew_bound`).
+#: A preset's edge at the slew bound is a whole number of ``1/10⁴`` µs: the 0.0503 µs that
+#: ``docs/rydberg-model.md`` gives for the datasheet's slew bound at the reference Ω
+#: (:func:`ramp_at_slew_bound`).
 RAMP_STEPS_PER_US: Final = 10_000
 
 
@@ -1261,8 +1287,11 @@ def ramp_at_slew_bound(omega: float, slew: float) -> float:
     and ``Ω / 0.0122`` is ``250``), with the comparison ``device_violations``
     makes.  Rounding up, never to the nearest, so that the edge
     does not break the bound it is set to.  At the reference
-    ``Ω = 4π`` rad/µs and Aquila's ``250`` rad/µs² this is ``0.0503`` µs
-    (``Ω/250 = 0.050265`` µs), a slope of ``249.83`` rad/µs².
+    ``Ω = 4π`` rad/µs and Aquila's ``400`` rad/µs² this is ``0.0315`` µs
+    (``Ω/400 = 0.031416`` µs), a slope of ``398.93`` rad/µs², shorter than
+    the 0.05 µs the preset takes instead (:func:`device_preset`); at the
+    datasheet's ``250`` rad/µs², the preset's bound before #838, it is
+    ``0.0503`` µs (``Ω/250 = 0.050265`` µs), a slope of ``249.83`` rad/µs².
 
     Parameters
     ----------
@@ -1325,10 +1354,17 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
     * ``readout_error``: ``(0.01, 0.08)``, ground read as excited and
       excited read as ground;
     * ``position_jitter``: ``0.2`` µm;
-    * ``encoding``: ``"global-drive"`` with ``t_ramp`` at the slew bound,
-      :func:`ramp_at_slew_bound` of Ω and ``250`` rad/µs² (``0.0503`` µs at
-      the reference Ω), and :data:`AQUILA_RAMP_SEGMENTS` (32) segments per
-      edge;
+    * ``encoding``: ``"global-drive"`` with ``t_ramp`` the longer of the
+      edge at the slew bound, :func:`ramp_at_slew_bound` of Ω and
+      ``omega_slew_max`` = 400 rad/µs², and ``min_time_step``, the 0.05 µs
+      between two waveform points (#836): an edge is one linear segment
+      between two points, so it lasts at least that whatever the slope.
+      ``Ω/400 <= 15.8/400 = 0.0395`` µs, so the step binds and the edge is
+      ``0.05`` µs at every ``Ω <= 15.8`` rad/µs, the reference Ω among
+      them (#838).  Earlier preset runs used ``Ω/250`` rounded up, the
+      datasheet's slew bound (#824): ``0.0503`` µs at the reference Ω and
+      ``0.0632`` µs at ``Ω = 15.8``, and from #836 on at least ``0.05`` µs.
+      :data:`AQUILA_RAMP_SEGMENTS` (32) segments per edge;
     * ``shots``: ``100``.
 
     It does not set ``levels`` or ``jitter_samples``: the resolution of the
@@ -1350,7 +1386,7 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
         "readout_error": AQUILA_READOUT_ERROR,
         "position_jitter": AQUILA_POSITION_JITTER,
         "encoding": "global-drive",
-        "t_ramp": ramp_at_slew_bound(omega, limits.omega_slew_max),
+        "t_ramp": max(ramp_at_slew_bound(omega, limits.omega_slew_max), limits.min_time_step),
         "n_ramp_segments": AQUILA_RAMP_SEGMENTS,
         "shots": AQUILA_SHOTS,
     }
@@ -1891,8 +1927,9 @@ class Settings:
         alone, settings of the run, so they are the same at every grid point,
         as the pulse is: they are read off the map of the first one.  A
         program differs from the pulse only in a shorter plateau, so after the
-        pulse's own check none breaks a bound of :data:`DEVICES` (#807); the
-        check holds the run to the programs it reads all the same.
+        pulse's own check the one bound of :data:`DEVICES` it can break is
+        ``min_time_step``, by a plateau ``t_k − 2 t_ramp`` between 0 and
+        0.05 µs (#836).
         """
         if self.readout_times is None:
             return
@@ -5411,8 +5448,10 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "preset of a device's documented values: aquila sets --readout-error 0.01 0.08, "
-            "--position-jitter 0.2, --encoding global-drive with --t-ramp at the slew bound "
-            f"(Omega/250, rounded up to 1e-4 µs) and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
+            "--position-jitter 0.2, --encoding global-drive with --t-ramp the longer of the "
+            "slew bound (Omega/400, rounded up to 1e-4 µs) and the 0.05 µs between two "
+            "waveform points, which is 0.05 µs at every Omega <= 15.8 (Omega/250 before "
+            f"#838), and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
             f"and --shots {AQUILA_SHOTS}, which may not be given with it; --levels and "
             "--jitter-samples are still required, and a pulse or a grid point's register "
             "(spacing, region, rows) outside the device's limits is refused"

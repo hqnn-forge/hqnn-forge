@@ -21,7 +21,7 @@ readout               ⟨n_i⟩ of every atom, optionally ⟨n_i n_j⟩ of every
 step_count            A count of splitting steps for evolve whose estimated feature or state error is at most tol.
 PulseEncoding         Inputs to bounded detunings, Δ_i = Δ_max · σ(x_i), with the fixed Ω and T.
 GlobalDrivePulseEncoding  Device-compatible variant: quantised pattern Δ_i = Δ_local · h_i, ramped global Ω.
-DeviceLimits          Bounds on Ω, |Δ|, the duration and the slew of Ω, and on a register's spacing, region and rows.
+DeviceLimits          Bounds on Ω, |Δ|, the duration, the slew of Ω and its shortest time step, and on a register's spacing, region and rows.
 AQUILA_LIMITS         QuEra Aquila's DeviceLimits from docs/rydberg-model.md.
 RydbergFeatureMap     Fixed map from a batch of inputs to ⟨n_i⟩ (optionally ⟨n_i n_j⟩), exact or from shots, at one or several readout times.
 DEFAULT_C6            C6 of two 87Rb atoms in 70S, 2π × 862 690 MHz µm^6, in rad/µs · µm^6.

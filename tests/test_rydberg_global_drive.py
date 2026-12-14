@@ -19,6 +19,7 @@ Every expected value is obtained another way than the feature map obtains it:
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import math
@@ -353,47 +354,148 @@ class TestDeviceLimits:
     def test_aquilas_numbers(self) -> None:
         # docs/rydberg-model.md, Hardware realism; the register's bounds from the datasheet of
         # Wurtz et al. (2023): sites 4 µm apart, a site pattern 75 µm wide and 76 µm high,
-        # rows 4 µm apart (#794), and positions to 1e-8 m, Aquila's positionResolution.
+        # rows 4 µm apart (#794), and positions to 1e-8 m, Aquila's positionResolution;
+        # waveform points 5e-8 s apart, Aquila's timeDeltaMin (#836), and the slew bound of
+        # its device properties since April 2024 (#838).
         assert AQUILA_LIMITS == DeviceLimits(
             omega_max=15.8,
             detuning_max=125.0,
             duration_max=4.0,
-            omega_slew_max=250.0,
+            omega_slew_max=400.0,
             min_spacing=4.0,
             region=(75.0, 76.0),
             min_row_spacing=4.0,
             position_resolution=0.01,
+            min_time_step=0.05,
         )
 
-    def test_the_slew_bound_is_the_datasheets(self) -> None:
+    def test_the_shortest_step_is_the_device_properties(self) -> None:
         """
-        ``|dΩ/dt| ≤ 250`` rad/µs², kept beside the device properties' 400 (#824, #838).
+        ``rydberg.rydbergGlobal.timeDeltaMin`` = ``5E-8`` s in Aquila's Braket device
+        properties, as printed by the Braket examples' ``01_Introduction_to_Aquila.ipynb``
+        from 0f4df24 (2022-11-29) through ac2ea5a (2025-03-24); one µs is ``10⁻⁶`` s.
+        """
+        assert AQUILA_LIMITS.min_time_step * 1e-6 == 5e-8
 
-        Wurtz et al. (2023, §1.5) and ``rabiFrequencySlewRateMax`` ``2.5E14``
-        rad/s² in Aquila's Braket device properties before April 2024
-        (``4E14`` since); one rad/µs² is ``10¹²`` rad/s².
+    def test_the_slew_bound_is_the_device_properties(self) -> None:
         """
-        assert AQUILA_LIMITS.omega_slew_max * 1e12 == 2.5e14
+        ``rabiFrequencySlewRateMax`` = ``4E14`` rad/s² in Aquila's Braket device
+        properties, as printed by the Braket examples' ``01_Introduction_to_Aquila.ipynb``
+        from 83f1a32 (2024-04-17) through ac2ea5a (2025-03-24); one rad/µs² is ``10¹²``
+        rad/s² (#838).  The datasheet's ``|dΩ/dt| ≤ 250`` rad/µs² (Wurtz et al. 2023,
+        §1.5), ``2.5E14`` rad/s² in the same notebook up to ce27958 (2024-02-21), is the
+        value it held before (#824).
+        """
+        assert AQUILA_LIMITS.omega_slew_max * 1e12 == 4e14
 
-    def test_at_the_reference_omega_the_slew_bound_also_keeps_time_delta_min(self) -> None:
+    def test_the_step_bound_refuses_every_edge_the_slew_bound_lets_through_too_short(
+        self,
+    ) -> None:
         """
-        The reason 250 stays until ``DeviceLimits`` holds ``timeDeltaMin`` (#836).
+        Why 400 is sound once ``min_time_step`` is checked (#824, #836, #838).
 
-        Aquila's waveform points are at least 0.05 µs apart, so a one-segment
-        edge of 0.0499 µs is refused by the device.  At ``Ω = 4π`` its slope is
-        ``4π / 0.0499 = 251.83`` rad/µs², above 250 and below 400: flagged
-        under ``AQUILA_LIMITS``, passed under the device properties' 400.
-        Within 400 no edge at ``Ω ≤ 15.8`` needs to reach 0.05 µs
-        (``15.8 / 400 = 0.0395``), while within 250 every edge at
-        ``Ω ≥ 250 · 0.05 = 12.5`` does.
+        Within 400 rad/µs² an edge at ``Ω ≤ omega_max = 15.8`` may last as little as
+        ``Ω/400 ≤ 15.8/400 = 0.0395`` µs, below Aquila's 0.05 µs between two waveform
+        points, so the slew bound alone would pass edges the device refuses; the step
+        bound refuses them.  Conversely an edge of at least 0.05 µs has a slope
+        ``Ω/t_ramp ≤ 15.8/0.05 = 316`` rad/µs², within 400, so on Aquila the step bound
+        decides every edge.  At the reference ``Ω = 4π``: the 0.0499 µs edge, a slope of
+        ``4π/0.0499 = 251.83`` rad/µs², is flagged by the step bound alone; ``Ω/400 =
+        0.0314`` rounded up to 0.0315 µs keeps the slew bound (398.93 rad/µs²) and is
+        flagged by the step; the 0.05 µs edge, 251.33 rad/µs², passes, where the
+        datasheet's 250 flagged it.
         """
-        short = device_encoding(t_ramp=0.0499, n_ramp_segments=1)
-        assert short.device_violations() == [
-            "omega_slew_max: Ω / t_ramp = 251.831 rad/µs² exceeds 250 rad/µs²"
+        assert AQUILA_LIMITS.omega_max / AQUILA_LIMITS.omega_slew_max < AQUILA_LIMITS.min_time_step
+        assert AQUILA_LIMITS.omega_max / AQUILA_LIMITS.min_time_step < AQUILA_LIMITS.omega_slew_max
+
+        def violations(t_ramp: float, omega: float = OMEGA) -> list[str]:
+            encoding = device_encoding(omega=omega, t_ramp=t_ramp, n_ramp_segments=1)
+            return encoding.device_violations()
+
+        assert violations(0.0499) == ["min_time_step: t_ramp = 0.0499 µs is below 0.05 µs"]
+        assert violations(0.0315) == ["min_time_step: t_ramp = 0.0315 µs is below 0.05 µs"]
+        assert OMEGA / 0.0315 == pytest.approx(398.9324, abs=1e-4)
+        assert violations(0.05) == []
+        datasheet = dataclasses.replace(AQUILA_LIMITS, omega_slew_max=250.0)
+        assert device_encoding(t_ramp=0.05, n_ramp_segments=1).device_violations(datasheet) == [
+            "omega_slew_max: Ω / t_ramp = 251.327 rad/µs² exceeds 250 rad/µs²"
         ]
-        current = DeviceLimits(15.8, 125.0, 4.0, 400.0)
-        assert short.device_violations(current) == []
-        assert AQUILA_LIMITS.omega_max / 400.0 < 0.05 <= 12.5 / AQUILA_LIMITS.omega_slew_max
+        # The steepest edge Aquila accepts: 0.05 µs at its largest Ω, 316 rad/µs².
+        assert violations(0.05, omega=15.8) == []
+        assert violations(0.0499, omega=15.8) == [
+            "min_time_step: t_ramp = 0.0499 µs is below 0.05 µs"
+        ]
+
+    #: Only the step bound, so that no other limit is in the way.
+    STEP_ONLY = DeviceLimits(math.inf, math.inf, math.inf, math.inf, min_time_step=0.05)
+
+    @pytest.mark.parametrize(
+        ("t_ramp", "t", "expected"),
+        [
+            # Edges of 0.05 µs and a plateau of 0.25 − 0.05 = 0.2 µs: both at or above.
+            (0.05, 0.25, []),
+            # The double below 0.05 is float rounding of 0.05, within the allowance of
+            # 1e-12 (#849), and so is 0.05 / (1 + 1e-12), where the allowance ends.
+            (math.nextafter(0.05, 0.0), 0.25, []),
+            (0.05 / (1 + 1e-12), 0.25, []),
+            # The double below that is short, and printed so that it does not read as 0.05.
+            (
+                math.nextafter(0.05 / (1 + 1e-12), 0.0),
+                0.25,
+                ["min_time_step: t_ramp = 0.04999999999995 µs is below 0.05 µs"],
+            ),
+            (0.0499999, 0.25, ["min_time_step: t_ramp = 0.0499999 µs is below 0.05 µs"]),
+            # Ω/400 at Ω = 4π, rounded up to 1e-4 µs: the edge of #838's preset at 400.
+            (0.0315, 0.25, ["min_time_step: t_ramp = 0.0315 µs is below 0.05 µs"]),
+            # The plateau T − t_ramp: 0.1 − 0.05 = 0.05 exactly, at the bound, passes;
+            # 0.0999 − 0.05 = 0.0499 does not.
+            (0.05, 0.1, []),
+            (0.05, 0.0999, ["min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs"]),
+            # The program of t_k = 0.15 at t_ramp = 0.05 (#849): T = 0.15 − 0.05 rounds to
+            # 0.09999999999999999, a plateau two ulps below 0.05, which passes; 0.1499 does not.
+            (0.05, 0.15 - 0.05, []),
+            (0.05, 0.1499 - 0.05, ["min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs"]),
+            # A triangle, t_ramp = T: the plateau has no length and no points of its own.
+            (0.05, 0.05, []),
+            # Both short: the edges first, as in time order, then the plateau.
+            (
+                0.04,
+                0.07,
+                [
+                    "min_time_step: t_ramp = 0.04 µs is below 0.05 µs",
+                    "min_time_step: T − t_ramp = 0.03 µs is below 0.05 µs",
+                ],
+            ),
+            # Without ramps Ω jumps: an edge of 0 µs, and the plateau is all of T.
+            (0.0, 0.25, ["min_time_step: t_ramp = 0 µs is below 0.05 µs"]),
+            (
+                0.0,
+                0.04,
+                [
+                    "min_time_step: t_ramp = 0 µs is below 0.05 µs",
+                    "min_time_step: T − t_ramp = 0.04 µs is below 0.05 µs",
+                ],
+            ),
+        ],
+    )
+    def test_the_shortest_step_on_both_sides_of_the_bound(
+        self, t_ramp: float, t: float, expected: list[str]
+    ) -> None:
+        """
+        The drive's points are ``0, t_ramp, T, T + t_ramp``: each edge lasts
+        ``t_ramp``, the plateau ``T − t_ramp``, and each must be at least
+        ``min_time_step``; a plateau of zero is no step (the triangle).  A step within
+        ``10⁻¹²`` of the bound, relative, is float rounding and passes.
+        """
+        segments = None if t_ramp == 0 else 2
+        encoding = device_encoding(t_ramp=t_ramp, t=t, n_ramp_segments=segments)
+        assert encoding.device_violations(self.STEP_ONLY) == expected
+
+    def test_the_step_field_defaults_to_no_bound(self) -> None:
+        """A ``DeviceLimits`` written before #836 bounds no step: a square pulse of 1 ns passes."""
+        loose = DeviceLimits(math.inf, math.inf, math.inf, math.inf)
+        assert loose.min_time_step == 0.0
+        assert device_encoding(t_ramp=0.0, t=0.001).device_violations(loose) == []
 
     def test_the_register_fields_default_to_no_bound(self) -> None:
         """A pulse-only ``DeviceLimits``, as written before #783, bounds no register."""
@@ -408,50 +510,77 @@ class TestDeviceLimits:
             15.8,
             125.0,
             4.0,
-            250.0,
+            400.0,
             min_spacing=1e9,
             region=(0.0, 0.0),
             min_row_spacing=1e9,
             position_resolution=1.0,
+            min_time_step=0.05,
         )
         assert encoding.device_violations(tight) == encoding.device_violations()
 
     def test_the_reference_configuration_passes(self) -> None:
-        # Ω = 4π, Δ_local = √3 Ω = 21.8, T = 0.25 µs and the shortest ramp,
-        # t_ramp = Ω / 250 = 0.0503 µs, rounded up.
-        encoding = device_encoding(4, t_ramp=0.0503, n_ramp_segments=4, levels=8)
-        assert encoding.device_violations() == []
+        # Ω = 4π, Δ_local = √3 Ω = 21.8, T = 0.25 µs and the shortest ramp, the 0.05 µs
+        # between two waveform points (Ω / 400 = 0.0314 µs is shorter; #838), a slope of
+        # 251.3 rad/µs²; and 0.0503 µs, Ω / 250 rounded up, the preset's edge before #838.
+        for t_ramp in (0.05, 0.0503):
+            encoding = device_encoding(4, t_ramp=t_ramp, n_ramp_segments=4, levels=8)
+            assert encoding.device_violations() == []
+
+    #: ``AQUILA_LIMITS`` without the step bound: on Aquila itself no edge breaks the slew
+    #: bound alone, since an edge of at least 0.05 µs at ``Ω <= 15.8`` is at most 316 rad/µs².
+    SLEW_ONLY = dataclasses.replace(AQUILA_LIMITS, min_time_step=0.0)
 
     @pytest.mark.parametrize(
-        ("limit", "settings"),
+        ("limit", "settings", "limits"),
         [
-            ("omega_max", {"omega": 16.0, "t_ramp": 0.08}),
-            ("detuning_max", {"delta_local": 130.0, "t_ramp": 0.0503}),
-            ("duration_max", {"t": 4.0, "t_ramp": 0.0503}),
-            # 0.05 µs, 0.0503 rounded down, is a slew of 251 rad/µs².
-            ("omega_slew_max", {"t_ramp": 0.05}),
-            ("omega_slew_max", {"t_ramp": 0.0}),
+            ("omega_max", {"omega": 16.0, "t_ramp": 0.08}, AQUILA_LIMITS),
+            ("detuning_max", {"delta_local": 130.0, "t_ramp": 0.05}, AQUILA_LIMITS),
+            ("duration_max", {"t": 4.0, "t_ramp": 0.05}, AQUILA_LIMITS),
+            # 0.0314 µs, Ω / 400 = 0.031416 rounded down, is a slew of 400.20 rad/µs².
+            ("omega_slew_max", {"t_ramp": 0.0314}, SLEW_ONLY),
+            # An edge of 0.04 µs at Ω = 2 rad/µs: a slew of 50 rad/µs², but below 0.05 µs.
+            ("min_time_step", {"omega": 2.0, "t_ramp": 0.04}, AQUILA_LIMITS),
+            # Edges of 0.0503 µs and a plateau of 0.1 − 0.0503 = 0.0497 µs.
+            ("min_time_step", {"t": 0.1, "t_ramp": 0.0503}, AQUILA_LIMITS),
         ],
     )
-    def test_each_limit_alone(self, limit: str, settings: dict[str, object]) -> None:
-        if settings["t_ramp"]:
-            settings = {**settings, "n_ramp_segments": 2}
-        violations = device_encoding(**settings).device_violations()
+    def test_each_limit_alone(
+        self, limit: str, settings: dict[str, object], limits: DeviceLimits
+    ) -> None:
+        settings = {**settings, "n_ramp_segments": 2}
+        violations = device_encoding(**settings).device_violations(limits)
         assert len(violations) == 1, violations
         assert violations[0].startswith(f"{limit}:")
+
+    def test_without_ramps_both_edge_bounds_break(self) -> None:
+        """Ω jumps at ``t_ramp = 0``: an infinite slope, over an edge of no time at all."""
+        assert device_encoding(t_ramp=0.0).device_violations() == [
+            "omega_slew_max: Ω / t_ramp = inf rad/µs² exceeds 400 rad/µs²",
+            "min_time_step: t_ramp = 0 µs is below 0.05 µs",
+        ]
 
     def test_every_limit_at_once_in_field_order(self) -> None:
         encoding = device_encoding(omega=20.0, delta_local=200.0, t=5.0, t_ramp=0.0)
         names = [v.split(":")[0] for v in encoding.device_violations()]
-        assert names == ["omega_max", "detuning_max", "duration_max", "omega_slew_max"]
+        assert names == [
+            "omega_max",
+            "detuning_max",
+            "duration_max",
+            "omega_slew_max",
+            "min_time_step",
+        ]
 
     def test_a_value_at_its_limit_passes(self) -> None:
+        # Edges of 0.0503 µs and a plateau of 0.25 − 0.0503 = 0.1997 µs: the edge is the
+        # shorter step.
         encoding = device_encoding(t_ramp=0.0503, n_ramp_segments=2)
         exact = DeviceLimits(
             omega_max=encoding.omega,
             detuning_max=encoding.delta_local,
             duration_max=encoding.duration,
             omega_slew_max=encoding.omega / encoding.t_ramp,
+            min_time_step=encoding.t_ramp,
         )
         assert encoding.device_violations(exact) == []
 
@@ -518,7 +647,9 @@ class TestSolverStepsPerSegment:
     @pytest.mark.parametrize(
         ("t", "t_ramp", "segments", "n_steps", "expected"),
         [
-            # The benchmark's Aquila preset: τ = 0.0503/32 µs, T/τ = 159.0, p = 7.
+            # The benchmark's Aquila preset: τ = 0.05/32 µs, T/τ = 160, p = 7, 328 steps (#838).
+            (math.pi / OMEGA, 0.05, 32, 200, (2,) * 32 + (200,) + (2,) * 32),
+            # The preset before #838: τ = 0.0503/32 µs, T/τ = 159.0, p = 7.
             (math.pi / OMEGA, 0.0503, 32, 200, (2,) * 32 + (200,) + (2,) * 32),
             # τ = 0.05 µs: T/τ = 5, p = 2; the plateau of 0.15 µs is longer than T/2.
             (0.25, 0.1, 2, 10, (3, 3, 10, 3, 3)),

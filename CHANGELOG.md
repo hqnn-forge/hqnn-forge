@@ -1172,6 +1172,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `--long` leaves out an empty arm − baseline table. The Holm family is unchanged, and a
   group with both baselines prints what it printed before, less a grid or table that had no
   rows (#830, #844)
+- `DeviceLimits.min_time_step` (in µs; 0, no bound, by default), `AQUILA_LIMITS` with the
+  0.05 µs `rydbergGlobal.timeDeltaMin` of Aquila's Braket device properties, and its check in
+  `GlobalDrivePulseEncoding.device_violations`, which names an edge `t_ramp`, or a plateau
+  `T − t_ramp` other than 0, shorter than it, with a relative allowance of 10⁻¹² for `float64`
+  rounding (a program's plateau of 0.05 µs on paper, `t_k = 0.15` µs at `t_ramp = 0.05` µs,
+  is `0.04999999999999999` and passes). An edge at the slew bound, `Ω/250`, is shorter
+  at every `Ω < 12.5` rad/µs, and passed. The Aquila preset of
+  `examples/benchmark_rydberg_features.py` sets `t_ramp` to the longer of the two bounds:
+  0.05 µs for every `Ω ≤ 12.5` rad/µs, where it was `Ω/250` rounded up (0.0032 µs at
+  `Ω = π/4`), so those runs get other cache keys, and 0.0503 µs at the reference Ω as before.
+  It now refuses a readout time whose program has a plateau between 0 and 0.05 µs
+  (`0.1006 < t_k < 0.1506` µs at the reference Ω). Without the preset, a global-drive line
+  with an edge, or a plateau other than 0, under 0.05 µs (`t_ramp = 0` among them) records
+  the new message in `device_violations`, which is part of its config, so its cache key and
+  shot stream under `--shots` differ from before (#836, #849)
+- `AQUILA_LIMITS.omega_slew_max` is 400 rad/µs², the `rabiFrequencySlewRateMax` of Aquila's
+  Braket device properties since April 2024; it kept the datasheet's 250 until
+  `min_time_step` was checked (#836). Within 400 the 0.05 µs between two waveform points bind
+  at every `Ω ≤ 15.8` rad/µs, so the Aquila preset of `examples/benchmark_rydberg_features.py`
+  sets `t_ramp` to 0.05 µs there. Above 12.5 rad/µs it was `Ω/250` rounded up: 0.0503 µs at
+  the reference Ω and 0.0632 µs at `Ω = 15.8`. The preset's pulse at those Ω changes, and
+  with it its lines' cache keys and shot streams under `--shots`; at the reference Ω it lasts
+  0.3 µs, and it refuses the readout times `0.1 < t_k < 0.15` µs. Without the preset, a
+  global-drive line with an edge steeper than 250 rad/µs² (`t_ramp = 0` among them) records
+  different `device_violations`, part of its config, so its cache key and shot stream change
+  too (#838, #850)
+- `to_braket_ahs` checks the drive as a device runs it: it rounds Ω's times to Aquila's 1 ns
+  `timeResolution` as the SDK's `discretize` does, and warns, in a `UserWarning` of its own,
+  when a step of Ω is then shorter than `AQUILA_LIMITS.min_time_step` (0.05 µs) or a slope
+  steeper than `AQUILA_LIMITS.omega_slew_max` (400 rad/µs²), naming how many programs break
+  each and the readout time of the first. An edge of 0.05 µs whose ends lie half way between
+  two ns could become 49 ns without a warning: read at `0.15 + 0.0005 k` µs, 28 of 400
+  programs, each of which passes `device_violations`. The rules are checked on the series the
+  device receives, where two points that round to one ns are one, with the later value. Where
+  their values differ, the ends of an edge `t_ramp` of at most 1 ns, that series is a pulse
+  other than the map's, which Aquila would run where it keeps the rules: a third `UserWarning`
+  names those programs. The drive's times are still written as the map has them, since points
+  moved onto the grid would change the pulse it simulates; with `t_ramp` and the readout times
+  in whole ns, the Aquila preset's among them, nothing changes (#842, #852)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
