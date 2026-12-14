@@ -665,6 +665,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written as Aquila accepts it, and the export warns about each of its rules a program still
   breaks (see *Changed*, #823). The features agree with the SDK's local simulator `braket_ahs`
   within five standard errors for 1 to 4 atoms (#822, #825)
+- `hqnn_forge.rydberg.shortest_drive_step_ns(program)`: the shortest step between two points
+  of a program's Ω, in ns, once the SDK's `discretize` has rounded the times `to_braket_ahs`
+  writes to Aquila's 1 ns `timeResolution`, the step a device runs. It needs no Braket SDK
+  (#853, #PR)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
@@ -1218,6 +1222,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read as if the comparisons had been run. No A − B grid or table without rows is printed,
   and with `--long` no *Every comparison* heading without a table. The Holm families are
   unchanged, and every committed result prints what it printed before (#843, #855)
+- The Aquila preset of `examples/benchmark_rydberg_features.py` (`--device aquila`) refuses a
+  readout time whose program, as `to_braket_ahs` exports it and the SDK's `discretize` rounds
+  it to 1 ns, has two points of Ω less than 0.05 µs apart, naming the time and the rounded
+  step. It checked the times before the rounding only, so a time whose falling edge has both
+  ends half way between two ns could pass and give a program Aquila refuses: 0.1505 µs at the
+  reference Ω, a 49 ns edge, among 28 of the times `0.15 + 0.0005 k` µs, `k < 400`. Readout
+  times in whole ns, 0.151 µs among them, and the preset's own pulse at the reference Ω are
+  not affected (#853, #PR)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

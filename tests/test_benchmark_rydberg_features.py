@@ -33,6 +33,7 @@ import dataclasses
 import errno
 import hashlib
 import importlib.util
+import itertools
 import json
 import lzma
 import math
@@ -46,6 +47,7 @@ import zipfile
 import zlib
 from collections.abc import Sequence
 from concurrent.futures import Future
+from decimal import Decimal
 from pathlib import Path
 from threading import Thread
 from types import ModuleType, SimpleNamespace
@@ -79,6 +81,7 @@ from hqnn_forge.rydberg import (
     GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
+    to_braket_ahs,
 )
 from hqnn_forge.training import train_model
 
@@ -8766,6 +8769,93 @@ class TestReadoutProgramsUnderThePreset:
         assert str(caught.value).endswith(
             "readout_times[1] = 0.1499 µs: min_time_step: T − t_ramp = 0.0499 µs is below 0.05 µs."
         )
+
+    def test_a_time_whose_program_discretize_shortens_is_refused(self) -> None:
+        """
+        #853: ``t_k = 0.1505`` µs has a plateau of 0.0505 µs and passes
+        ``device_violations``, but its falling edge, written at ``ε + T_k = 0.051 + 0.1005``
+        and ``ε + t_k = 0.051 + 0.1505`` µs, has both ends half way between two ns, and
+        their ``float64`` values, 151.5 + 3·10⁻¹⁷ and 201.5 − 3·10⁻¹⁴ ns, round to 152 and
+        201: a step of 49 ns once ``discretize`` rounds the program to Aquila's 1 ns
+        ``timeResolution`` (the SDK's own ``discretize`` finds the same, #842).  The run is
+        refused naming the time and the rounded step.  ``t_k = 0.151`` µs puts every point
+        on the grid, both edges 50 ns: built.
+        """
+        times = (0.1, 0.1505, 0.2, PRESET_DURATION)
+        settings = TestDevicePreset._preset(readout_times=(0.1, 0.151, 0.2, PRESET_DURATION))
+        assert settings.readout_times[1] == 0.151
+        with pytest.raises(ValueError) as caught:
+            TestDevicePreset._preset(readout_times=times)
+        assert str(caught.value) == (
+            "device='aquila' refuses the programs of 1 readout time at every grid point (Ω, "
+            "T, t_ramp and the readout times are settings of the run, the same at each): "
+            "readout_times[1] = 0.1505 µs: min_time_step: two points of Ω are 0.049 µs apart "
+            "once the SDK's discretize rounds the exported program's times to Aquila's 1 ns "
+            "timeResolution, below 0.05 µs."
+        )
+        program = bench.feature_map(
+            _replace(QUICK, **{**TestReadoutTimes.DRIVE, "t_ramp": 0.05}, readout_times=times),
+            1.0,
+            0.1,
+            interactions=True,
+        ).programs()[1]
+        assert isinstance(program, GlobalDrivePulseEncoding)
+        assert program.device_violations(AQUILA_LIMITS) == []  # before the rounding
+
+    @pytest.mark.may_skip
+    def test_the_refused_times_are_those_the_sdks_discretize_shortens(self) -> None:
+        """
+        #853's sweep: the preset read at ``0.15 + 0.0005 k`` µs, ``k < 400``, a pulse of
+        ``ΩT = 2π`` (``T + t_ramp = 0.55`` µs) so that every time is read.
+
+        Every plateau is at least 0.05 µs, so no program breaks ``device_violations``.
+        The refusal names exactly the times whose exported program the Braket SDK's own
+        ``Hamiltonian.discretize``, at Aquila's ``timeResolution`` of ``1E-9`` s, leaves
+        with two points of Ω under 50 ns apart (``timeDeltaMin`` ``5E-8`` s, typed in):
+        28 of them at 49 ns, 0.1505 µs the first (#842's count), each with that step.
+        """
+        pytest.importorskip("braket.ahs")
+        times = tuple(round(0.15 + 0.0005 * k, 4) for k in range(400))
+        changes = {"omega_t": 2 * math.pi, "readout_times": times}
+        with pytest.raises(ValueError) as caught:
+            TestDevicePreset._preset(**changes)
+        named = re.findall(
+            r"readout_times\[(\d+)\] = ([0-9.]+) µs: min_time_step: two points of Ω are "
+            r"([0-9.]+) µs apart",
+            str(caught.value),
+        )
+        assert "T − t_ramp" not in str(caught.value)
+        # The same programs without the preset's checks, exported and rounded by the SDK.
+        values = {**bench.device_preset("aquila", OMEGA), "levels": 8, "jitter_samples": 2}
+        fmap = bench.feature_map(_replace(QUICK, **values, **changes), 1.0, 0.1, interactions=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the export's own warning names them too (#842)
+            (row,) = to_braket_ahs(fmap, [[0.0] * fmap.n_features_in])
+        # Aquila's resolutions, times only: the values are not rounded (as in
+        # tests/test_rydberg_braket.py's AQUILA_RESOLUTIONS).
+        aquila = SimpleNamespace(
+            lattice=SimpleNamespace(geometry=SimpleNamespace(positionResolution=Decimal("1E-8"))),
+            rydberg=SimpleNamespace(
+                rydbergGlobal=SimpleNamespace(
+                    timeResolution=Decimal("1E-9"),
+                    rabiFrequencyResolution=None,
+                    phaseResolution=None,
+                    detuningResolution=None,
+                ),
+                rydbergLocal=SimpleNamespace(timeResolution=Decimal("1E-9")),
+            ),
+        )
+        expected = []
+        for k, (t_k, program) in enumerate(zip(times, row, strict=True)):
+            rounded = program.hamiltonian.discretize(aquila).terms[0].amplitude.time_series
+            ns = [t / Decimal("1E-9") for t in rounded.times()]
+            shortest = min(b - a for a, b in itertools.pairwise(ns))
+            if shortest < 50:
+                expected.append((str(k), f"{t_k:g}", f"{shortest / 1000:f}"))
+        assert named == expected
+        assert len(named) == 28
+        assert named[0] == ("1", "0.1505", "0.049")
+        assert {step for _, _, step in named} == {"0.049"}
 
     def test_the_programs_are_checked_only_where_a_map_runs(
         self, monkeypatch: pytest.MonkeyPatch

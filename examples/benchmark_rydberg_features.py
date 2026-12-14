@@ -733,7 +733,15 @@ per sample of its own.
   between two waveform points (#836): at the reference Ω a time ``t_k``
   with ``0.1 < t_k < 0.15`` µs is refused, while ``t_k = 0.1`` µs, the two
   edges without a plateau, is not (#807; ``0.1006 < t_k < 0.1506`` µs with
-  the edge of ``Ω/250`` before #838).  A line's
+  the edge of ``Ω/250`` before #838).  A device runs each program as the
+  SDK's ``discretize`` rounds its times to Aquila's 1 ns ``timeResolution``,
+  so a program that keeps the bound is also checked on Ω's points as
+  :func:`~hqnn_forge.rydberg.to_braket_ahs` exports them, rounded so, and
+  refused when two of them are then less than 0.05 µs apart, naming that
+  step (decided in #853, ``Settings._check_programs``): a time whose
+  falling edge has both ends half way between two ns can lose 1 ns there,
+  0.1505 µs among them (49 ns), while 0.151 µs, on the grid, is kept.  Other
+  times off the grid are not refused for being off it.  A line's
   ``device_violations`` stay the pulse's.
 * *Steps and cost.*  With dephasing each piece between two times takes
   ``ceil(n_steps / 2^p)`` steps, ``p`` measured against ``T``, so no step is
@@ -1145,6 +1153,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TextIO
 
@@ -1181,6 +1190,7 @@ from hqnn_forge.rydberg import (
     GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
+    shortest_drive_step_ns,
 )
 from hqnn_forge.utils import FocalLoss
 
@@ -1483,7 +1493,9 @@ class Settings:
         ``min_row_spacing``,
         named by :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`
         with its grid point, is refused too.  So must every program of
-        ``readout_times`` (:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`).
+        ``readout_times`` (:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`),
+        also once the SDK's ``discretize`` has rounded its times to Aquila's
+        1 ns ``timeResolution`` (#853).
     readout_times:
         ``None`` (default): every map of arms A and B reads once, at the
         end of its pulse.  Or ``n_t >= 1`` strictly increasing times in µs
@@ -1930,6 +1942,25 @@ class Settings:
         pulse's own check the one bound of :data:`DEVICES` it can break is
         ``min_time_step``, by a plateau ``t_k − 2 t_ramp`` between 0 and
         0.05 µs (#836).
+
+        A device runs a program as the SDK's ``discretize`` rounds it, each
+        time of Ω to Aquila's 1 ns ``timeResolution`` on its own, which can
+        take 1 ns off a step whose two ends lie half way between two ns
+        (*The drive on the device's grid* in
+        :mod:`hqnn_forge.rydberg.braket_ahs`, #842).  So a program that
+        passes ``device_violations`` is also checked as
+        :func:`~hqnn_forge.rydberg.to_braket_ahs` exports it and the device
+        rounds it, :func:`~hqnn_forge.rydberg.shortest_drive_step_ns`, and
+        refused when two points of its Ω are then less than
+        ``min_time_step`` apart, naming that step (#853): read at 0.1505 µs
+        at the reference Ω, the falling edge from ``0.051 + 0.1005`` to
+        ``0.051 + 0.1505`` µs becomes 49 ns.  Only that bound: a step of at
+        least ``min_time_step − 1`` ns at ``Ω <= omega_max`` has a slope of
+        at most ``15.8/0.049 = 322 <= 400`` rad/µs², and no two points of
+        different Ω, the ends of an edge of 0.05 µs, round to one ns.
+        Readout times off the 1 ns grid are not refused as such: the device
+        runs most of them as written (372 of the 400 times ``0.15 + 0.0005 k``
+        µs at the reference Ω).
         """
         if self.readout_times is None:
             return
@@ -1940,10 +1971,20 @@ class Settings:
             interactions=False,
             geometry=self.geometries[0],
         ).programs()
+        limits = DEVICES[device]
+        shortest = Decimal(repr(limits.min_time_step)) * 1000  # in ns, compared exactly
         refused = []
         for k, (t, program) in enumerate(zip(self.readout_times, programs, strict=True)):
             assert isinstance(program, GlobalDrivePulseEncoding)
-            found = program.device_violations(DEVICES[device])
+            found = program.device_violations(limits)
+            if not found and (step := shortest_drive_step_ns(program)) < shortest:
+                found = [
+                    (
+                        f"min_time_step: two points of Ω are {Decimal(step) / 1000} µs apart "
+                        "once the SDK's discretize rounds the exported program's times to "
+                        f"Aquila's 1 ns timeResolution, below {limits.min_time_step:.6g} µs"
+                    )
+                ]
             if found:
                 refused.append(f"readout_times[{k}] = {t:g} µs: {'; '.join(found)}")
         if refused:
