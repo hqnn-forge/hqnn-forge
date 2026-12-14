@@ -552,8 +552,8 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   whose counts are multiples of 256 here, returned 256 at ``γ/Ω`` 0.1 and
   1 and ``V/Ω <= 3``, 512 at ``γ = 10 Ω``, and from ``V/Ω = 10`` on, its
   doubling from a starting count that resolves the interaction
-  (``dt · W <= 1/2``, ``W`` the largest spread of the energies over the
-  ``K`` displaced registers and the inputs).  Re-measured at the 0.05 µs
+  (``dt · (W + Nγ/2) <= 1/2``, ``W`` the largest spread of the energies
+  over the ``K`` displaced registers and the inputs).  Re-measured at the 0.05 µs
   edge (#851) in arm A at the default ``random_state`` 0 (``--seed``), that
   is 512, 512 and 768 at ``γ/Ω`` 0.1, 1 and 10 and ``V/Ω = 10``, 1024, 1024
   and 1280 at 30, and 3328, 3328 and 3584 at 100: 512 to 3584.  From
