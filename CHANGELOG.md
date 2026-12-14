@@ -668,7 +668,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hqnn_forge.rydberg.shortest_drive_step_ns(program)`: the shortest step between two points
   of a program's Ω, in ns, once the SDK's `discretize` has rounded the times `to_braket_ahs`
   writes to Aquila's 1 ns `timeResolution`, the step a device runs. It needs no Braket SDK
-  (#853, #PR)
+  (#853, #858)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
@@ -1229,7 +1229,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ends half way between two ns could pass and give a program Aquila refuses: 0.1505 µs at the
   reference Ω, a 49 ns edge, among 28 of the times `0.15 + 0.0005 k` µs, `k < 400`. Readout
   times in whole ns, 0.151 µs among them, and the preset's own pulse at the reference Ω are
-  not affected (#853, #PR)
+  not affected (#853, #858)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
