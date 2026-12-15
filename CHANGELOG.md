@@ -1258,7 +1258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   points (`| – | 0 | – |`); a head that arm A lacks in one geometry gets neither there. B's
   measures at a grid point are read from any head of B that has it, not only from arm A's first
   head, whose lack printed `–`. Only lines put together by hand are affected (the runner writes
-  B for every head and `γ/Ω` of A): every committed result prints what it printed before (#861)
+  B for every head and `γ/Ω` of A): every committed result prints what it printed before (#861,
+  #864)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
