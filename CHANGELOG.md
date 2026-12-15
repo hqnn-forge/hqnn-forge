@@ -1252,6 +1252,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `T = π/Ω` half way between two ns could pass and give a pulse Aquila refuses:
   `Ω = π/0.2035` rad/µs, a 49 ns falling edge. The reference Ω (a pulse of 0.3 µs) and every
   `T` in whole ns are not affected (#857, #862)
+- `examples/summarise_rydberg_benchmark.py` prints, under *Separation measures* of a group with
+  arm B, one line for a head of arm A that has no B line of its own at any of its grid points,
+  saying that no A − B difference is correlated, in place of its rank correlations over 0 grid
+  points (`| – | 0 | – |`); a head that arm A lacks in one geometry gets neither there. B's
+  measures at a grid point are read from any head of B that has it, not only from arm A's first
+  head, whose lack printed `–`. Only lines put together by hand are affected (the runner writes
+  B for every head and `γ/Ω` of A): every committed result prints what it printed before (#861)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
