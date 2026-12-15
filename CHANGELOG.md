@@ -1245,6 +1245,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a rank correlation over 0 grid points (`| – | 0 | – |`) per head and measure, which read as
   if the correlations had been computed. Every committed result prints what it printed before
   (#854, #860)
+- The Aquila preset of `examples/benchmark_rydberg_features.py` (`--device aquila`) refuses a
+  pulse that, as `to_braket_ahs` exports it and the SDK's `discretize` rounds it to 1 ns, has
+  two points of Ω less than 0.05 µs apart, naming Ω and the rounded step, as it refuses such a
+  readout time (#853). It checked the pulse before the rounding only, so an Ω that puts
+  `T = π/Ω` half way between two ns could pass and give a pulse Aquila refuses:
+  `Ω = π/0.2035` rad/µs, a 49 ns falling edge. The reference Ω (a pulse of 0.3 µs) and every
+  `T` in whole ns are not affected (#857, #862)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
