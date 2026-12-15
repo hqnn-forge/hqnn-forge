@@ -286,6 +286,9 @@ becomes a multiple of ``r`` between ``g − r`` and ``g + r``:
   Read at ``0.15 + 0.0005 k`` µs, ``k < 400``, the falling edge becomes 49 ns
   at 28 of the times, 0.1505 µs the first: under ``timeDeltaMin``, though
   every one of those programs passes ``device_violations``.
+  :func:`shortest_drive_step` gives that step for one program, and the
+  benchmark's Aquila preset refuses such readout times with it
+  (``examples/benchmark_rydberg_features.py``, #853).
 
 So a step of at least ``min_time_step + r`` keeps ``min_time_step`` after
 the rounding, and one of at least ``min_time_step`` may not; a slope
@@ -438,7 +441,7 @@ from hqnn_forge.rydberg.lindblad import _populations_to_features
 if TYPE_CHECKING:
     from braket.ahs import AnalogHamiltonianSimulation
 
-__all__ = ["features_from_braket_ahs", "to_braket_ahs"]
+__all__ = ["features_from_braket_ahs", "shortest_drive_step", "to_braket_ahs"]
 
 #: µs and µm to s and m; rad/µs to rad/s is the inverse.
 _MICRO = 1e-6
@@ -520,6 +523,95 @@ def _drive_on_the_grid(times: Sequence[float], values: Sequence[float]) -> tuple
     steps = [(n1 - n0, abs(w1 - w0)) for (n0, w0), (n1, w1) in itertools.pairwise(points)]
     slopes = [change / (step * _TIME_RESOLUTION) for step, change in steps]
     return min(step for step, _ in steps), max(slopes), dropped
+
+
+def _amplitude(program: GlobalDrivePulseEncoding) -> list[tuple[float, float]]:
+    """
+    Ω of one program as :func:`to_braket_ahs` writes it: ``(t, Ω)`` in µs and rad/µs.
+
+    The trapezoid of :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`,
+    ``(0, 0)``, ``(τ, Ω)``, ``(T_k, Ω)``, ``(t_k, 0)`` with ``τ = t_ramp``,
+    ``T_k = t`` and ``t_k`` the program's duration, moved by the local
+    detuning's edge ``ε`` (:func:`_edge`), with Ω 0 on ``[0, ε]`` and on
+    ``[ε + t_k, t_k + 2ε]`` (module docstring, *The drive* and *Aquila's
+    local detuning*).  ``(T_k, Ω)`` is left out when ``T_k = τ``, the
+    triangle without a plateau.  The times are the ``float64`` sums the
+    export stores, so that their rounding is the device's.
+    """
+    edge = _edge(program.delta_local)
+    tau, plateau_end, t_k = program.t_ramp, program.t, program.duration
+    if plateau_end > tau:
+        drive = [(edge + tau, program.omega), (edge + plateau_end, program.omega)]
+    else:  # a triangle: T = t_ramp, no plateau
+        drive = [(edge + tau, program.omega)]
+    return [(0.0, 0.0), (edge, 0.0), *drive, (edge + t_k, 0.0), (t_k + 2 * edge, 0.0)]
+
+
+def shortest_drive_step(program: GlobalDrivePulseEncoding) -> float:
+    """
+    The shortest step between two points of a program's Ω as Aquila runs it, in µs.
+
+    Ω as :func:`to_braket_ahs` writes it for ``program``, one of a map's
+    :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs` (the encoding
+    itself without readout times): the trapezoid moved by the local
+    detuning's edge ``ε``, Ω 0 on both edges ``ε``.  Its times are rounded
+    as the SDK's ``discretize`` rounds them for a device, each on its own to
+    a multiple ``n r`` of Aquila's ``timeResolution`` ``r`` = 0.001 µs
+    (1 ns), and points on one ``n`` merged (module docstring, *The drive on
+    the device's grid*).  With ``n`` the shortest ``n_(j+1) − n_j`` of that
+    series, an exact count of ``r``, the result is the step ``n r`` in µs,
+    the unit of every other time of :mod:`hqnn_forge.rydberg`.
+
+    It is computed as ``n / 1000``, the ``float`` nearest the decimal
+    ``n · 10⁻³`` (``n`` and 1000 are exact in ``float64``, and division is
+    correctly rounded; ``n * 0.001`` is not, and differs from it in the last
+    place for 564 of the ``n <= 4000``).  So it prints as that decimal, 0.049
+    for 49 ns, and compares with a bound written as a decimal of µs as the
+    decimals do: rounding to the nearest ``float`` keeps the order of two
+    numbers more than a unit in the last place apart, and ``n · 10⁻³`` lies
+    at least 10⁻³ µs from 0.05 unless it equals it.  ``step <
+    AQUILA_LIMITS.min_time_step`` is therefore exact, ``n < 50``, without the
+    allowance of ``device_violations``.
+
+    Aquila refuses the program when the step is below
+    ``AQUILA_LIMITS.min_time_step``, 0.05 µs (``rydbergGlobal.timeDeltaMin``):
+    :func:`to_braket_ahs` warns then, and the benchmark's Aquila preset
+    refuses the readout time (#853).  A step of the map's times of at least
+    0.05 µs can lose ``r`` where both its ends lie half way between two ns:
+    the program read at 0.1505 µs with ``t_ramp = 0.05`` µs gives 0.049, the
+    one read at 0.151 µs gives 0.05.  The Braket SDK is not needed.
+
+    Parameters
+    ----------
+    program:
+        A :class:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding` with
+        ``t_ramp > 0``, the programs :func:`to_braket_ahs` exports.
+
+    Returns
+    -------
+    float
+        The shortest step of Ω on the device's grid, in µs, a multiple of
+        0.001 µs and at least 0.001 µs.
+
+    Raises
+    ------
+    TypeError
+        If ``program`` is not a ``GlobalDrivePulseEncoding``.
+    ValueError
+        If its ``t_ramp`` is 0, which :func:`to_braket_ahs` does not export.
+    """
+    if not isinstance(program, GlobalDrivePulseEncoding):
+        raise TypeError(
+            f"program must be a GlobalDrivePulseEncoding; got {type(program).__name__}."
+        )
+    if program.t_ramp == 0:
+        raise ValueError(
+            "program must have t_ramp > 0, as to_braket_ahs exports it: with t_ramp = 0 its "
+            "Rabi frequency jumps at both ends, where a device's starts and ends at 0."
+        )
+    amplitude = _amplitude(program)
+    n, _, _ = _drive_on_the_grid([t for t, _ in amplitude], [w for _, w in amplitude])
+    return n / 1000  # n r with r = _TIME_RESOLUTION = 0.001 µs, the float nearest n · 10⁻³
 
 
 def _edge(delta_local: float) -> float:
@@ -809,13 +901,9 @@ def to_braket_ahs(
     on_the_grid: list[tuple[float, int, float, bool]] = []
     for program in feature_map.programs():
         assert isinstance(program, GlobalDrivePulseEncoding)
-        tau, plateau_end, t_k = program.t_ramp, program.t, program.duration
+        t_k = program.duration
         end = t_k + 2 * edge
-        if program.t > program.t_ramp:
-            drive = [(edge + tau, encoding.omega), (edge + plateau_end, encoding.omega)]
-        else:  # a triangle: T = t_ramp, no plateau
-            drive = [(edge + tau, encoding.omega)]
-        amplitude = [(0.0, 0.0), (edge, 0.0), *drive, (edge + t_k, 0.0), (end, 0.0)]
+        amplitude = _amplitude(program)
         local = [(0.0, 0.0), (edge, -delta), (edge + t_k, -delta), (end, 0.0)]
         for rule in _local_detuning_violations(
             [t for t, _ in local], [v for _, v in local], AQUILA_LIMITS.duration_max
