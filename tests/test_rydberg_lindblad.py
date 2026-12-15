@@ -3163,6 +3163,168 @@ class TestFeatureMapStepCountRefusesAnUnbackedStart:
             )
         assert runs == []
 
+    @pytest.mark.parametrize("target", ["features", "state"])
+    def test_lengthening_the_p_30_edge_to_p_24_keeps_the_start_at_tol_1_2e_minus_6(
+        self, monkeypatch: pytest.MonkeyPatch, target: Literal["features", "state"]
+    ) -> None:
+        """
+        #832's first case, where only the start's line is crossed: the map
+        of the test above (one atom, ``γ = 1e10`` rad/µs, ``x = 0.3``) with
+        its edge lengthened from ``2e-10`` µs (``p = 30``) to ``1e-8`` µs
+        (``p = 24``).  The edge (at ``Ω/2``) needs
+        ``c = ceil(2 · 1e-8 · (W_e + γ/2)) = 101`` steps, so ``n >= 101 · 2^24``,
+        and the plateau ``c = ceil(2 (T − 1e-8)(W + γ/2))``, between
+        ``149 · 2^24`` and ``150 · 2^24``, so ``n₀ = 150 · 2^24 = 2516582400``,
+        below the shorter edge's ``3 · 2^30 = 3221225472``.  At ``2n₀`` the
+        plateau (``p = 0``) takes ``2n₀`` steps and each edge
+        ``2n₀ / 2^24 = 300``: ``S(2n₀) = 5033165400`` and
+        ``ε S(2n₀) = 629145675/2^49 ≈ 1.12e-6``, exact as a float
+        (``S < 2^53``), against ``1610612739/2^50 ≈ 1.43e-6`` for the
+        shorter edge.  ``tol = 1.2e-6`` lies between the two: it refuses the
+        shorter edge before any run, and keeps the longer one, which returns
+        ``2n₀`` after the runs at ``n₀`` and ``2n₀`` (the solver replaced by
+        ``|g⟩⟨g|``), so a longer segment can lower a start above ``2^P``
+        (#831's Decision).  One float below its own line, and at
+        ``tol = 1e-7``, the longer edge is refused before any run, with the
+        durations' line ``ε S(2^25) = ε (2^25 + 4) ≈ 7.45e-9`` below
+        ``tol``.
+        """
+        gamma = 1e10
+        delta = math.sqrt(3) * self.OMEGA / (1 + math.exp(-0.3))
+        runs: list[int | None] = []
+
+        def ground(delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
+            runs.append(n_steps)
+            rho = torch.zeros(delta.shape[0], 1, 2, 2, dtype=C128)
+            rho[..., 0, 0] = 1.0
+            return rho
+
+        def feature_map(t_ramp: float) -> RydbergFeatureMap:
+            encoding = GlobalDrivePulseEncoding(
+                1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=1
+            )
+            built = RydbergFeatureMap(ONE_ATOM, encoding, c6=DEFAULT_C6, gamma=gamma, n_steps=1)
+            monkeypatch.setattr(built, "_evolve_with", ground)
+            return built
+
+        short, long = 2e-10, 1e-8
+        assert (halvings(short, self.T), halvings(long, self.T)) == (30, 24)
+        edge = math.ceil(2 * long * (math.hypot(self.OMEGA / 2, delta) + gamma / 2))
+        plateau = math.ceil(2 * (self.T - long) * (math.hypot(self.OMEGA, delta) + gamma / 2))
+        assert edge == 101
+        assert 149 * 2**24 < plateau <= 150 * 2**24
+        start = 150 * 2**24
+        assert start == 2516582400 < 3 * 2**30 == 3221225472
+        steps = 2 * start + 2 * (2 * start >> 24)
+        assert steps == 5033165400
+        line = self.EPS * steps
+        assert Fraction(line) == Fraction(629145675, 2**49)
+        short_steps = 3 * (2**31 + 4)
+        assert Fraction(self.EPS * short_steps) == Fraction(1610612739, 2**50)
+        assert line < 1.2e-6 < self.EPS * short_steps
+
+        self.assert_refused(
+            feature_map(short),
+            target,
+            1.2e-6,
+            tau=short,
+            p=30,
+            steps=short_steps,
+            start=3 * 2**30,
+            floor_steps=2**31 + 4,
+        )
+        assert runs == []
+        assert feature_map(long).step_count([[0.3]], tol=1.2e-6, target=target) == 2 * start
+        assert runs == [start, 2 * start]
+        runs.clear()
+        assert self.EPS * (2**25 + 4) < 1e-7
+        for tol in (math.nextafter(line, 0.0), 1e-7):
+            self.assert_refused(
+                feature_map(long),
+                target,
+                tol,
+                tau=long,
+                p=24,
+                steps=steps,
+                start=start,
+                floor_steps=2**25 + 4,
+            )
+        assert runs == []
+
+    def test_no_edge_length_keeps_the_p_30_map_at_tol_1e_minus_7(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #832's second case: the map above at ``tol = 1e-7``, below both
+        lines of the ``2e-10`` µs edge.  Every segment of positive length
+        has ``2^p_k τ_k > T/2`` (``p_k`` is the largest ``p`` with
+        ``2^p τ_k <= T``), so::
+
+            n₀ >= c_k 2^p_k >= 2^(p_k + 1) τ_k (W_k + γ/2) > T γ/2 = 1.25e9
+
+        at any edge length, and without readout times the chain read last
+        lasts ``T + t_ramp >= T``, so ``S(2n₀) = Σ_k 2n₀ / 2^p_k >= 2n₀``
+        (``2^p_k <= T / τ_k``) and ``ε S(2n₀) > ε T γ ≈ 5.55e-7``, above
+        ``1e-7``.  Checked on an edge at the top, the middle and near the
+        bottom of every band ``p = 0 … 30`` (the triangle ``t_ramp = T``
+        among them): each is refused before any run, with the ``n₀`` and
+        ``S(2n₀)`` its message names above those bounds.  The bound is on
+        ``n₀``, and the rounding counts the chain read last: one readout time
+        at ``2 t_ramp``, the program of the two edges alone, leaves
+        ``n₀ = 3 · 2^30`` but a chain of the two edges,
+        ``S(2n₀) = 2 · 6 = 12``, and that map is kept, returning ``2n₀``.
+        """
+        gamma = 1e10
+        bound = Fraction(self.T) * Fraction(gamma) / 2
+        assert float(2 * bound * Fraction(self.EPS)) > 1e-7
+        for p in range(31):
+            for fraction in (1.0, 0.75, 0.51):
+                t_ramp = fraction * self.T / 2**p
+                assert halvings(t_ramp, self.T) == p
+                encoding = GlobalDrivePulseEncoding(
+                    1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=1
+                )
+                feature_map = RydbergFeatureMap(
+                    ONE_ATOM, encoding, c6=DEFAULT_C6, gamma=gamma, n_steps=1
+                )
+                monkeypatch.setattr(feature_map, "_evolve_with", self.no_run)
+                with pytest.raises(RuntimeError, match="does not see it") as info:
+                    feature_map.step_count([[0.3]], tol=1e-7)
+                message = str(info.value)
+                found = re.search(r"the start is n₀ = (\d+),", message)
+                assert found is not None
+                start = int(found[1])
+                found = re.search(rf"2n₀ = {2 * start}, which takes (\d+) solver steps", message)
+                assert found is not None
+                steps = int(found[1])
+                assert start > bound
+                assert steps >= 2 * start
+
+        t_ramp = 2e-10
+        encoding = GlobalDrivePulseEncoding(
+            1, omega=self.OMEGA, levels=None, t_ramp=t_ramp, n_ramp_segments=1
+        )
+        runs: list[int | None] = []
+
+        def ground(delta: torch.Tensor, n_steps: int | None) -> torch.Tensor:
+            runs.append(n_steps)
+            rho = torch.zeros(delta.shape[0], 1, 2, 2, dtype=C128)
+            rho[..., 0, 0] = 1.0
+            return rho
+
+        two_edges = RydbergFeatureMap(
+            ONE_ATOM,
+            encoding,
+            c6=DEFAULT_C6,
+            gamma=gamma,
+            n_steps=1,
+            readout_times=(2 * t_ramp,),
+        )
+        monkeypatch.setattr(two_edges, "_evolve_with", ground)
+        assert self.EPS * 12 < 1e-7
+        assert two_edges.step_count([[0.3]], tol=1e-7) == 2 * 3 * 2**30
+        assert runs == [3 * 2**30, 2 * 3 * 2**30]
+
     @pytest.mark.slow
     def test_a_short_edge_below_the_line_keeps_its_count(self) -> None:
         """
