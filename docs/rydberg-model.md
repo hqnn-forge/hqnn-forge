@@ -575,7 +575,8 @@ edge among them, the rounding moves none; otherwise `to_braket_ahs` rounds them 
 does and warns when a step of Ω falls under Aquila's 0.05 µs or a slope rises over its
 400 rad/µs², so that Aquila would refuse the program; the benchmark's Aquila preset refuses a
 readout time whose program the rounding leaves with a step under 0.05 µs, as 0.1505 µs at the
-reference Ω (#853). Two points that round to one ns are one
+reference Ω (#853), and a pulse the rounding leaves so, as `T = 0.2035` µs at `Ω = π/0.2035`
+rad/µs (#857). Two points that round to one ns are one
 point of the series a device receives, with the later value: the ends of a plateau of at most
 1 ns leave the map's pulse, but the ends of an edge `t_ramp` of at most 1 ns can give another
 pulse, which Aquila would run where it keeps the rules, and a warning of its own says so. A

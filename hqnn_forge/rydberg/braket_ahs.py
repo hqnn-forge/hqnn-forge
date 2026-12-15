@@ -288,7 +288,8 @@ becomes a multiple of ``r`` between ``g − r`` and ``g + r``:
   every one of those programs passes ``device_violations``.
   :func:`shortest_drive_step` gives that step for one program, and the
   benchmark's Aquila preset refuses such readout times with it
-  (``examples/benchmark_rydberg_features.py``, #853).
+  (``examples/benchmark_rydberg_features.py``, #853), and such a pulse,
+  ``T = 0.2035`` µs at ``Ω = π/0.2035`` rad/µs among them (#857).
 
 So a step of at least ``min_time_step + r`` keeps ``min_time_step`` after
 the rounding, and one of at least ``min_time_step`` may not; a slope
@@ -576,10 +577,11 @@ def shortest_drive_step(program: GlobalDrivePulseEncoding) -> float:
     Aquila refuses the program when the step is below
     ``AQUILA_LIMITS.min_time_step``, 0.05 µs (``rydbergGlobal.timeDeltaMin``):
     :func:`to_braket_ahs` warns then, and the benchmark's Aquila preset
-    refuses the readout time (#853).  A step of the map's times of at least
-    0.05 µs can lose ``r`` where both its ends lie half way between two ns:
-    the program read at 0.1505 µs with ``t_ramp = 0.05`` µs gives 0.049, the
-    one read at 0.151 µs gives 0.05.  The Braket SDK is not needed.
+    refuses the readout time (#853) or the pulse (#857).  A step of the map's
+    times of at least 0.05 µs can lose ``r`` where both its ends lie half way
+    between two ns: the program read at 0.1505 µs with ``t_ramp = 0.05`` µs
+    gives 0.049, the one read at 0.151 µs gives 0.05.  The Braket SDK is not
+    needed.
 
     Parameters
     ----------

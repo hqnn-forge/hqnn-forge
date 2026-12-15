@@ -8962,6 +8962,124 @@ class TestReadoutProgramsUnderThePreset:
         assert calls == [PRESET_DURATION, *self.TIMES]
 
 
+class TestThePulseOnTheDevicesGrid:
+    """
+    #857: under ``--device aquila`` the pulse itself is also checked as the SDK's
+    ``discretize`` rounds it to Aquila's 1 ns ``timeResolution``, as #853 checks the
+    programs of the readout times.
+    """
+
+    #: ``T = π/Ω = 0.2035`` µs, half way between two ns, within ``omega_max`` = 15.8.
+    OFF_THE_GRID = math.pi / 0.2035
+    #: ``T = 0.204`` µs: every point of the exported pulse in whole ns.
+    ON_THE_GRID = math.pi / 0.204
+
+    @staticmethod
+    def _sdk_step(omega: float) -> Decimal:
+        """
+        The shortest step of the exported pulse's Ω, in ns, by the SDK's own ``discretize``.
+
+        The preset's pulse at ``omega`` (``ΩT = π``, no readout times) built without the
+        preset's checks, exported by ``to_braket_ahs`` and rounded by the Braket SDK at
+        Aquila's ``timeResolution`` of ``1E-9`` s, times only (as
+        ``test_the_refused_times_are_those_the_sdks_discretize_shortens``).
+        """
+        values = {**bench.device_preset("aquila", omega), "levels": 8, "jitter_samples": 2}
+        fmap = bench.feature_map(
+            _replace(QUICK, omega=omega, **values), 1.0, 0.1, interactions=True
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the export's own warning names a short step (#842)
+            ((program,),) = to_braket_ahs(fmap, [[0.0] * fmap.n_features_in])
+        aquila = SimpleNamespace(
+            lattice=SimpleNamespace(geometry=SimpleNamespace(positionResolution=Decimal("1E-8"))),
+            rydberg=SimpleNamespace(
+                rydbergGlobal=SimpleNamespace(
+                    timeResolution=Decimal("1E-9"),
+                    rabiFrequencyResolution=None,
+                    phaseResolution=None,
+                    detuningResolution=None,
+                ),
+                rydbergLocal=SimpleNamespace(timeResolution=Decimal("1E-9")),
+            ),
+        )
+        rounded = program.hamiltonian.discretize(aquila).terms[0].amplitude.time_series
+        ns = [t / Decimal("1E-9") for t in rounded.times()]
+        return min(b - a for a, b in itertools.pairwise(ns))
+
+    def test_a_pulse_whose_edge_discretize_shortens_is_refused(self) -> None:
+        """
+        At ``Ω = π/0.2035 = 15.437801737541982`` rad/µs the pulse has ``T = 0.2035`` µs and
+        ``t_ramp = 0.05`` µs, and passes ``device_violations``: every bound is kept on paper.
+        Exported, its falling edge runs from ``ε + T = 0.051 + 0.2035`` to ``ε + T + t_ramp =
+        0.051 + 0.2535`` µs, both half way between two ns; their ``float64`` values in s,
+        254.5 + 9·10⁻¹⁵ and 304.5 − 5·10⁻¹⁴ ns, round to 255 and 304, a step of 49 ns, which
+        Aquila refuses (``timeDeltaMin`` 50 ns, typed in).  The run is refused naming Ω, exact,
+        and the rounded step, as #853 names a readout time.
+        """
+        omega = self.OFF_THE_GRID
+        assert repr(omega) == "15.437801737541982"
+        assert omega <= AQUILA_LIMITS.omega_max
+        values = {**bench.device_preset("aquila", omega), "levels": 8, "jitter_samples": 2}
+        encoding = bench.pulse_encoding(_replace(QUICK, omega=omega, **values))
+        assert isinstance(encoding, GlobalDrivePulseEncoding)
+        assert (encoding.t, encoding.t_ramp) == (0.2035, 0.05)
+        assert encoding.device_violations(AQUILA_LIMITS) == []  # before the rounding
+        with pytest.raises(ValueError) as caught:
+            TestDevicePreset._preset(omega=omega)
+        assert str(caught.value) == (
+            "device='aquila' refuses the pulse of every grid point (Ω, T and t_ramp are "
+            "settings of the run, the same at each): min_time_step: at Ω = 15.437801737541982 "
+            "rad/µs, two points of Ω are 0.049 µs apart once the SDK's discretize rounds the "
+            "exported pulse's times to Aquila's 1 ns timeResolution, below 0.05 µs."
+        )
+
+    def test_a_nearby_pulse_on_the_grid_is_built(self) -> None:
+        """
+        At ``Ω = π/0.204 = 15.39996`` rad/µs, ``T = 0.204`` µs: the exported points 0, 51, 101,
+        255, 305 and 356 ns are whole ns, so every edge keeps its 50 ns (the last, 51), and the
+        run is built.
+        """
+        settings = TestDevicePreset._preset(omega=self.ON_THE_GRID)
+        assert settings.evolution_time == 0.204
+        assert settings.t_ramp == 0.05
+
+    @pytest.mark.parametrize(("omega", "ns"), [(OFF_THE_GRID, 49), (ON_THE_GRID, 50)])
+    def test_the_sdks_discretize_gives_the_same_steps(self, omega: float, ns: int) -> None:
+        """Both sides against the Braket SDK's own ``discretize`` of the exported pulse."""
+        # Every CI job installs the braket extra, so no may_skip (as tests/test_rydberg_braket.py).
+        pytest.importorskip("braket.ahs")
+        assert self._sdk_step(omega) == ns
+
+    def test_the_refused_pulses_are_those_the_sdks_discretize_shortens(self) -> None:
+        """
+        #857's sweep, the first 200 of its durations: ``T = 0.1995 + 0.001 k`` µs, ``Ω = π/T``,
+        each ``<= 15.8`` rad/µs.  The preset refuses exactly the Ω whose exported pulse the
+        SDK's own ``discretize`` leaves with two points of Ω under 50 ns apart, each at 49 ns,
+        and builds the others.
+        """
+        pytest.importorskip("braket.ahs")
+        refused, expected = [], []
+        for k in range(200):
+            omega = math.pi / (0.1995 + 0.001 * k)
+            assert omega <= AQUILA_LIMITS.omega_max
+            try:
+                TestDevicePreset._preset(omega=omega)
+            except ValueError as error:
+                refused.append(k)
+                assert str(error).endswith(
+                    f"min_time_step: at Ω = {omega!r} rad/µs, two points of Ω are 0.049 µs "
+                    "apart once the SDK's discretize rounds the exported pulse's times to "
+                    "Aquila's 1 ns timeResolution, below 0.05 µs."
+                )
+            step = self._sdk_step(omega)
+            if step < 50:
+                assert step == 49
+                expected.append(k)
+        assert refused == expected
+        assert 0 < len(refused) < 200
+
+
 class TestSummaryReadoutTimes:
     """#805: a row of :func:`summarise` must not pool lines read at different times."""
 
