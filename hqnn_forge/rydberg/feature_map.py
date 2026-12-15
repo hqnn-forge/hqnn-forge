@@ -2484,9 +2484,27 @@ class RydbergFeatureMap:
         where ``n₀ > 2^P``.  Where it is at most ``tol``, ``n₀ > 2^P`` (at
         ``n₀ = 2^P`` the two lines are one), so some ``c_k 2^p_k`` is above
         ``2^P``; the message names that rounding and advises raising ``tol``.
-        A ``tol`` of at least ``ε S(2n₀)`` always keeps the start; whether a
-        longer segment, a smaller spread or a smaller γ would, the message
-        does not say (#832).
+        A ``tol`` of at least ``ε S(2n₀)`` always keeps the start, and the
+        message names no other change, since none keeps it in every case
+        (#832).  One atom at ``T = 0.25`` µs, ``Ω = 4π``, ``γ = 1e10`` rad/µs
+        and ``x = 0.3``, one segment per edge, has ``n₀ = 3 · 2^30`` and
+        ``ε S(2n₀) ≈ 1.43e-6`` with an edge of ``2e-10`` µs (``p = 30``), and
+        ``n₀ = 150 · 2^24`` and ``ε S(2n₀) ≈ 1.12e-6`` with one of ``1e-8``
+        µs (``p = 24``), so a longer edge keeps it at ``tol = 1.2e-6``.  At
+        ``tol = 1e-7``, without readout times, no edge length and no spread
+        does: every segment of positive length has ``2^p_k τ_k > T/2``, so::
+
+            n₀ >= 2^p_k c_k >= 2^(p_k+1) τ_k (W_k + Nγ/2) > T (W_k + Nγ/2) >= T Nγ/2
+
+        ``= 1.25e9`` whatever ``t_ramp``, ``n_ramp_segments`` and ``W_k``;
+        without readout times the chain read last lasts ``t_m >= T``, and
+        ``n / 2^p_k >= n τ_k / T``, so ``S(2n₀) >= 2n₀ t_m / T > Nγ t_m`` and
+        ``ε S(2n₀) > ε T Nγ ≈ 5.55e-7``.  A smaller γ never raises ``n₀``
+        (``c_k`` does not fall as γ grows, and ``W_k`` and ``p_k`` do not
+        depend on it),
+        but need not keep it either: the square pulse on two atoms 0.5 µm
+        apart above has ``n₀ = 693816450`` and ``ε S(2n₀) ≈ 3.08e-7`` at
+        every ``0 < γ <= 0.39`` rad/µs.
 
         The doubling stops at this line too (#818), with this ``S``, as that
         of :func:`~hqnn_forge.rydberg.step_count` does with its own: a start
@@ -2496,7 +2514,13 @@ class RydbergFeatureMap:
         ``RuntimeError`` before the run at ``2n``, naming ``n``, ``2n``,
         ``S(n)`` and ``S(2n)`` (solver steps on the chain read last, as the
         start's message counts them) and their roundings, so every count
-        tried and returned has ``ε S <= tol``.  An edge of ``0.9 T/2^20`` µs
+        tried and returned has ``ε S <= tol``.  It advises raising ``tol``
+        and nothing more, as the start's message does where only the
+        start's line is crossed: the start was kept, so
+        ``ε S(2^(P+1)) <= ε S(2n₀) <= tol``.  That is enough: at ``tol``
+        equal to the last estimate, every check passed below it still
+        passes, and that count or an earlier one comes back (#832).
+        An edge of ``0.9 T/2^20`` µs
         (``p = 20``, one segment per edge) at ``γ = Ω`` has ``n₀ = 2^20`` and
         ``S(n) = n + 2n/2^20``: at ``tol = 1e-9`` the start is kept
         (``ε S(2^21) = 4.66e-10``) and ``2^22`` can be tried

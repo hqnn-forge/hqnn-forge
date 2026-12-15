@@ -1354,7 +1354,11 @@ def _doubling(
     rounding, ``4n``, ``S(4n)`` and its rounding.  The first count,
     ``2·start``, is not checked here: each caller checks it before its
     first run (#815), with a message naming what set ``start``, so every
-    count tried, and every count returned, has ``ε S <= tol``.  The checks
+    count tried, and every count returned, has ``ε S <= tol``.  The
+    message ends alike for every caller, "Raise tol; a run at a given
+    n_steps is not affected.", both true for each (#832): raising ``tol``
+    to the last estimate returns that count or an earlier one, and no run
+    at a given count consults ``tol``.  The checks
     of the estimate just made come first,
     since they are about runs already made and the line about one not yet
     made: an estimate that stopped falling is reported as such even where
