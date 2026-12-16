@@ -1286,10 +1286,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TypeError: <name> must hold real numbers`, and a ragged list
   `ValueError: <name> must be rectangular`, where NumPy or torch raised. An `int` beyond the
   float range (`10**400`) is refused with the documented `ValueError` instead of an
-  `OverflowError`, and one beyond `int64` but in range is read as its float. A NumPy array is
-  copied, so a read-only one no longer warns. `blockade_radius` refuses a `c6/omega` that
-  overflows or underflows (it returned `inf` or 0), `interaction_matrix` reports the distance
-  of a pair too close for `float64` (it printed 0 µm for atoms `1e-200` µm apart), and
+  `OverflowError`, and one beyond `int64` but in range is read as its float. An `int` too long
+  for Python to write out (`10**5000`, over 4300 digits) is shown by its number of digits in the
+  refusal of a numeric argument, where Python's own `ValueError` named no argument. A NumPy
+  array is copied, so a read-only one no longer warns. `blockade_radius` refuses a `c6/omega`
+  that overflows or underflows (it returned `inf` or 0), `interaction_matrix` reports the
+  distance of a pair too close for `float64` (it printed 0 µm for atoms `1e-200` µm apart), and
   `RydbergFeatureMap` names `encoding` for a wrong key of an `encoding` dict (#527, #867)
 
 ### Removed

@@ -53,6 +53,30 @@ if TYPE_CHECKING:
 __all__ = ["AtomRegister"]
 
 
+def _shown(value: Any) -> str:
+    """
+    ``repr(value)`` for an error message, or the length of an ``int`` too long for it.
+
+    Python refuses to write an ``int`` of more than
+    ``sys.get_int_max_str_digits()`` digits (4300 by default) as text, with a
+    ``ValueError`` of its own that names no argument; such an ``int`` is shown
+    as ``an int of 5001 digits`` (``10**5000``), or ``a negative int of …``.
+    The count is exact: with ``b`` the bit length of ``|n|``, the number of
+    digits is ``k`` or ``k + 1`` for ``k = ⌊b log10 2⌋``, and ``k + 1``
+    exactly when ``|n| >= 10^k``.
+    """
+    try:
+        return repr(value)
+    except ValueError:
+        if not isinstance(value, numbers.Integral):
+            return f"a {type(value).__name__} too long to write out"
+        number = int(value)
+        magnitude = abs(number)
+        k = int(magnitude.bit_length() * math.log10(2))
+        digits = k + 1 if magnitude >= 10**k else k
+        return f"{'a negative' if number < 0 else 'an'} int of {digits} digits"
+
+
 def _refuse_tensor_or_array(
     value: Any, name: str, requirement: str, check: Callable[[Any, str], float]
 ) -> None:
@@ -93,9 +117,11 @@ def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
     A Python or NumPy real number (``numbers.Real``), not a ``bool``.  An
     ``int`` beyond the ``float64`` range (``|value| >= 2^1024 − 2^970``, which
     rounds to ``2^1024``, so ``float()`` raises ``OverflowError``) is not a
-    finite number and is refused as an infinity is.  A tensor or a NumPy array is not a number, whatever
-    its shape: it is refused saying so, with ``.item()`` named for a single
-    acceptable element (:func:`_refuse_tensor_or_array`).
+    finite number and is refused as an infinity is; one too long to write out
+    is named by its number of digits (:func:`_shown`).  A tensor or a NumPy
+    array is not a number, whatever its shape: it is refused saying so, with
+    ``.item()`` named for a single acceptable element
+    (:func:`_refuse_tensor_or_array`).
     """
     requirement = "finite number > 0" if positive else "finite number"
     _refuse_tensor_or_array(
@@ -111,7 +137,7 @@ def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
         except OverflowError:  # an int beyond the float range
             number = math.inf
     if not math.isfinite(number) or (positive and number <= 0):
-        raise ValueError(f"{name} must be a {requirement}; got {value!r}.")
+        raise ValueError(f"{name} must be a {requirement}; got {_shown(value)}.")
     return number
 
 
@@ -126,7 +152,7 @@ def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
     """
     if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
         suffix = " or None" if or_none else ""
-        raise ValueError(f"{name} must be an integer >= 1{suffix}; got {value!r}.")
+        raise ValueError(f"{name} must be an integer >= 1{suffix}; got {_shown(value)}.")
     return int(value)
 
 

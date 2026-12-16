@@ -483,7 +483,12 @@ from hqnn_forge.rydberg.lindblad import (
     evolve,
     readout,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _positive_integer
+from hqnn_forge.rydberg.register import (
+    AtomRegister,
+    _finite_number,
+    _positive_integer,
+    _shown,
+)
 
 __all__ = [
     "AQUILA_LIMITS",
@@ -537,7 +542,7 @@ def _seed(value: Any, name: str) -> int:
         or not isinstance(value, numbers.Integral)
         or not 0 <= int(value) < 2**64
     ):
-        raise ValueError(f"{name} must be an integer in [0, 2^64); got {value!r}.")
+        raise ValueError(f"{name} must be an integer in [0, 2^64); got {_shown(value)}.")
     return int(value)
 
 

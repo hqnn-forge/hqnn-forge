@@ -194,7 +194,7 @@ from typing import Any, Literal
 import torch
 
 from hqnn_forge.rydberg.hamiltonian import MAX_ATOMS, _bits
-from hqnn_forge.rydberg.register import _positive_integer, _refuse_tensor_or_array
+from hqnn_forge.rydberg.register import _positive_integer, _refuse_tensor_or_array, _shown
 
 # torch 2.3 imports torch._dynamo the first time an autograd.Function runs
 # under a torch.func transform, and that import fails there (a circular
@@ -263,7 +263,7 @@ def _non_negative_number(value: Any, name: str) -> float:
         except OverflowError:  # an int beyond the float range
             number = math.inf
     if not math.isfinite(number) or number < 0:
-        raise ValueError(f"{name} must be a finite number >= 0; got {value!r}.")
+        raise ValueError(f"{name} must be a finite number >= 0; got {_shown(value)}.")
     return number
 
 
@@ -782,7 +782,7 @@ def _tolerance(value: Any) -> float:
             number = math.inf
     if not math.isfinite(number) or number < _SMALLEST_TOL:
         raise ValueError(
-            f"tol must be a finite number >= {_SMALLEST_TOL:g}; got {value!r}.  Below an "
+            f"tol must be a finite number >= {_SMALLEST_TOL:g}; got {_shown(value)}.  Below an "
             "error of about 1e-10 the solver's rounding, not its step, sets the difference "
             "of two runs, and the estimate says nothing (see evolve, 'Choosing n_steps')."
         )

@@ -533,6 +533,98 @@ class TestInteractionMatrix:
             register.interaction_matrix(1.0)
 
 
+#: Longer than the 4300 digits Python writes out by default: ``10^5000`` has 5001.
+TOO_LONG = 10**5000
+
+
+class TestIntegersTooLongToWriteOut:
+    """
+    #527: an ``int`` beyond ``sys.get_int_max_str_digits()`` digits as a numeric argument.
+
+    ``{value!r}`` in the refusal raised Python's own ``ValueError: Exceeds the
+    limit (4300 digits) for integer string conversion``, which names no
+    argument; the refusal now names it and the length of the ``int``.
+    """
+
+    @pytest.mark.parametrize(
+        "number",
+        [
+            pytest.param(10**4300, id="10^4300"),  # 4301 digits, the first too long
+            pytest.param(10**5000 - 1, id="10^5000-1"),  # 5000 nines
+            pytest.param(TOO_LONG, id="10^5000"),
+            pytest.param(-(10**4400), id="-10^4400"),
+            pytest.param(2**20000, id="2^20000"),
+            pytest.param(3**10000 + 7, id="3^10000+7"),  # 4772 digits
+        ],
+    )
+    def test_the_digits_are_counted_exactly(self, number: int) -> None:
+        """Counted another way: ``len(str(|n|))`` with the limit lifted for the check."""
+        limit = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(0)
+        try:
+            digits = len(str(abs(number)))
+        finally:
+            sys.set_int_max_str_digits(limit)
+        sign = "a negative" if number < 0 else "an"
+        assert register_module._shown(number) == f"{sign} int of {digits} digits"
+
+    def test_a_number_python_writes_out_is_its_repr(self) -> None:
+        assert register_module._shown(10**4300 - 1) == repr(10**4300 - 1)  # 4300 digits
+        assert register_module._shown(np.float64(0.5)) == repr(np.float64(0.5))
+
+    @pytest.mark.parametrize(
+        ("call", "message"),
+        [
+            pytest.param(
+                lambda: AtomRegister.chain(2, 5.0).interaction_matrix(TOO_LONG),
+                "c6 must be a finite number; got an int of 5001 digits.",
+                id="c6 of interaction_matrix",
+            ),
+            pytest.param(
+                lambda: AtomRegister.blockade_radius(DEFAULT_C6, TOO_LONG),
+                "omega must be a finite number > 0; got an int of 5001 digits.",
+                id="omega of blockade_radius",
+            ),
+            pytest.param(
+                lambda: AtomRegister.chain(2, -TOO_LONG),
+                "spacing must be a finite number > 0; got a negative int of 5001 digits.",
+                id="spacing",
+            ),
+            pytest.param(
+                lambda: AtomRegister.chain(-TOO_LONG, 5.0),
+                "n_atoms must be an integer >= 1; got a negative int of 5001 digits.",
+                id="n_atoms",
+            ),
+            pytest.param(
+                lambda: PulseEncoding(1, omega=1.0, t=TOO_LONG),
+                "t must be a finite number >= 0; got an int of 5001 digits.",
+                id="t of PulseEncoding",
+            ),
+            pytest.param(
+                lambda: lindblad._tolerance(TOO_LONG),
+                "tol must be a finite number >= 1e-09; got an int of 5001 digits.  Below an",
+                id="tol",
+            ),
+            pytest.param(
+                lambda: RydbergFeatureMap(
+                    AtomRegister.chain(2, 6.0),
+                    PulseEncoding(2, omega=1.0),
+                    c6=DEFAULT_C6,
+                    gamma=0.0,
+                    position_jitter=0.1,
+                    jitter_samples=2,
+                    jitter_seed=TOO_LONG,
+                ),
+                "jitter_seed must be an integer in [0, 2^64); got an int of 5001 digits.",
+                id="jitter_seed",
+            ),
+        ],
+    )
+    def test_the_refusal_names_the_argument(self, call: Callable[[], Any], message: str) -> None:
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}"):
+            call()
+
+
 class TestDefaultC6:
     def test_value_stated_on_the_model_page(self) -> None:
         """``2π × 862 690 MHz µm⁶ = 5 420 441 rad/µs · µm⁶``."""
