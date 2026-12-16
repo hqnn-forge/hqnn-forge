@@ -906,15 +906,22 @@ distributions tell which of them a feature is computed with: an upgrade of
 any of them is a miss, of a dependency of PennyLane that ``environment()``
 does not record (autoray, through which ``default.qubit`` computes for arm
 D) as of one that computes nothing (ruff, say).  The files
-are read once, when this script is imported (:data:`CODE_SHA256`): an edit
-made while the datasets load or the features are computed does not rename
-the entries of the code the run has loaded.  The digest is taken after the
-imports, though, so an edit saved while they run (the script is read before
-``torch`` is imported, the package while PennyLane is) still files the old
-code's features under the new code's key (#574).  A package without source
-files, or with a module that is not source, cannot be fingerprinted and is
-refused; ``--no-cache`` runs there.  Entries of other versions or code stay
-in the directory under their own names until pruned.  ``--prune-cache``
+are read while this script is imported, twice: before the imports of numpy,
+torch and ``hqnn_forge``, which follow the standard-library ones
+(:data:`CODE_SHA256_BEFORE_IMPORTS`, the package found with
+:func:`importlib.util.find_spec`, which does not execute it), and after them
+(:data:`CODE_SHA256`, the digest in the key).  An edit made while the
+datasets load or the features are computed does not rename the entries of
+the code the run has loaded.  One saved while the imports run (the package
+is read while PennyLane is imported) makes the two digests differ, and a
+directory is refused with a message that names ``--no-cache`` (#574).  What
+is left is an edit of this script between Python reading it and the first
+digest: both digests then hash the new script while the process runs the
+old one.  In a process that imported ``hqnn_forge`` before this script (as
+the tests do), the package was read before either digest too.  A package
+without source files, or with a module that is not source, cannot be
+fingerprinted and is refused; ``--no-cache`` runs there.  Entries of other
+versions or code stay in the directory under their own names until pruned.  ``--prune-cache``
 (:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``,
 key environment or distributions differ from the running process (and entries
 from before #542, which store none), reports the files and
@@ -1175,6 +1182,7 @@ import errno
 import hashlib
 import importlib
 import importlib.metadata
+import importlib.util
 import itertools
 import json
 import lzma
@@ -1192,6 +1200,138 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TextIO
+
+# The code digest is taken twice, once here, before the imports of numpy, torch
+# and hqnn_forge below (whose modules import PennyLane), and once after them
+# (CODE_SHA256).  So the functions that take it stand between the
+# standard-library imports and the others.  An edit saved while those imports
+# run gives two digests, and FeatureCache refuses a directory (#574).
+
+#: Suffixes of modules Python imports without source: their code does not enter
+#: :func:`code_fingerprint`, so a package that holds one is refused.
+COMPILED_SUFFIXES: Final = frozenset({".pyc", ".pyo", ".so", ".pyd"})
+
+
+def source_package(origin: str | None) -> Path:
+    """
+    The directory of the package ``hqnn_forge`` whose ``__init__`` is ``origin``.
+
+    Raises
+    ------
+    RuntimeError
+        If ``origin`` is not a ``*.py`` file (compiled files only, a zip
+        archive, no origin): the package's code cannot be fingerprinted.
+    """
+    path = Path(origin or "")
+    if path.suffix != ".py" or not path.is_file():
+        raise RuntimeError(
+            f"hqnn_forge was not imported from Python source files ({path}), so the "
+            f"feature cache cannot tell which code computed its entries; run with "
+            f"--no-cache (cache_dir=None)."
+        )
+    return path.parent
+
+
+def code_files(package: Path | None = None, script: Path | None = None) -> dict[str, Path]:
+    """
+    The source files whose content enters the cache key, by name.
+
+    Parameters
+    ----------
+    package:
+        A package directory.  Default: the directory of the imported
+        ``hqnn_forge``, wherever it is installed.
+    script:
+        A script.  Default: this file.
+
+    Returns
+    -------
+    dict
+        ``"<package directory name>/<path below it, with />"`` → path, for
+        every ``*.py`` file below ``package`` at any depth, and
+        ``"<file name of the script>"`` → ``script``.  Names do not depend
+        on where the package or the script is installed.
+
+    Raises
+    ------
+    RuntimeError
+        If the default package was not imported from a ``*.py`` file below
+        its directory (compiled files only, a zip archive), or if the
+        package holds a module that is not source (a ``*.pyc`` outside
+        ``__pycache__``, an extension module): its code cannot be
+        fingerprinted.
+    """
+    if package is None:
+        package = source_package(hqnn_forge.__file__)
+    compiled = sorted(
+        path
+        for path in package.rglob("*")
+        if path.suffix in COMPILED_SUFFIXES
+        and "__pycache__" not in path.relative_to(package).parts
+        and path.is_file()
+    )
+    if compiled:
+        raise RuntimeError(
+            f"{package} holds modules that are not Python source ({compiled[0]}), so the "
+            f"feature cache cannot tell which code computed its entries; run with "
+            f"--no-cache (cache_dir=None)."
+        )
+    script = Path(__file__) if script is None else script
+    files = {
+        f"{package.name}/{path.relative_to(package).as_posix()}": path
+        for path in package.rglob("*.py")
+        if path.is_file()
+    }
+    files[script.name] = script
+    return files
+
+
+def code_fingerprint(files: Mapping[str, Path] | None = None) -> str:
+    """
+    SHA-256 over the names and contents of the files that compute features.
+
+    ::
+
+        code = sha256(json({name: sha256(bytes of the file) as hex, ...}))
+
+    with ``json`` the canonical form of :func:`cache_key` (keys sorted, so
+    the files enter in the order of their names, whatever order they are
+    read in) and the names those of :func:`code_files`, the default for
+    ``files``.  A
+    changed byte, a new, removed, renamed or moved file each give another
+    digest.  No attempt is made to find the modules a feature map really
+    uses; the whole package and the script enter.
+    """
+    files = code_files() if files is None else files
+    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def _code_before_imports() -> str | None:
+    """
+    :func:`code_fingerprint` of the package ``import hqnn_forge`` is about to
+    load and of this script, or ``None`` where it cannot be had.
+
+    The package is found with :func:`importlib.util.find_spec`, which locates
+    it without executing it; where ``hqnn_forge`` is imported already (a
+    process that imports this script after it, as the tests do), it returns
+    the spec of that module.
+    """
+    try:
+        spec = importlib.util.find_spec("hqnn_forge")
+        if spec is None:
+            return None
+        return code_fingerprint(code_files(source_package(spec.origin)))
+    except (RuntimeError, OSError, ValueError):
+        return None
+
+
+#: The code digest before the imports of numpy, torch and ``hqnn_forge``
+#: (:func:`_code_before_imports`), the first of the two that
+#: :data:`CODE_SHA256` is compared with (#574).  ``None`` where the code
+#: cannot be fingerprinted.
+CODE_SHA256_BEFORE_IMPORTS: str | None = _code_before_imports()
+
 
 import numpy as np
 import numpy.typing as npt
@@ -3333,91 +3473,6 @@ def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]
     return dict(sorted(versions.items()))
 
 
-#: Suffixes of modules Python imports without source: their code does not enter
-#: :func:`code_fingerprint`, so a package that holds one is refused.
-COMPILED_SUFFIXES: Final = frozenset({".pyc", ".pyo", ".so", ".pyd"})
-
-
-def code_files(package: Path | None = None, script: Path | None = None) -> dict[str, Path]:
-    """
-    The source files whose content enters the cache key, by name.
-
-    Parameters
-    ----------
-    package:
-        A package directory.  Default: the directory of the imported
-        ``hqnn_forge``, wherever it is installed.
-    script:
-        A script.  Default: this file.
-
-    Returns
-    -------
-    dict
-        ``"<package directory name>/<path below it, with />"`` → path, for
-        every ``*.py`` file below ``package`` at any depth, and
-        ``"<file name of the script>"`` → ``script``.  Names do not depend
-        on where the package or the script is installed.
-
-    Raises
-    ------
-    RuntimeError
-        If the default package was not imported from a ``*.py`` file below
-        its directory (compiled files only, a zip archive), or if the
-        package holds a module that is not source (a ``*.pyc`` outside
-        ``__pycache__``, an extension module): its code cannot be
-        fingerprinted.
-    """
-    if package is None:
-        origin = Path(hqnn_forge.__file__ or "")
-        package = origin.parent
-        if origin.suffix != ".py" or not origin.is_file():
-            raise RuntimeError(
-                f"hqnn_forge was not imported from Python source files ({origin}), so the "
-                f"feature cache cannot tell which code computed its entries; run with "
-                f"--no-cache (cache_dir=None)."
-            )
-    compiled = sorted(
-        path
-        for path in package.rglob("*")
-        if path.suffix in COMPILED_SUFFIXES
-        and "__pycache__" not in path.relative_to(package).parts
-        and path.is_file()
-    )
-    if compiled:
-        raise RuntimeError(
-            f"{package} holds modules that are not Python source ({compiled[0]}), so the "
-            f"feature cache cannot tell which code computed its entries; run with "
-            f"--no-cache (cache_dir=None)."
-        )
-    script = Path(__file__) if script is None else script
-    files = {
-        f"{package.name}/{path.relative_to(package).as_posix()}": path
-        for path in package.rglob("*.py")
-        if path.is_file()
-    }
-    files[script.name] = script
-    return files
-
-
-def code_fingerprint(files: Mapping[str, Path] | None = None) -> str:
-    """
-    SHA-256 over the names and contents of the files that compute features.
-
-    ::
-
-        code = sha256(json({name: sha256(bytes of the file) as hex, ...}))
-
-    with ``json`` the canonical form of :func:`cache_key` (keys sorted) and
-    the names those of :func:`code_files`, the default for ``files``.  A
-    changed byte, a new, removed, renamed or moved file each give another
-    digest.  No attempt is made to find the modules a feature map really
-    uses; the whole package and the script enter.
-    """
-    files = code_files() if files is None else files
-    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
-    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
-
-
 def _code_at_import() -> str | None:
     """:func:`code_fingerprint` of the files as they are now, or ``None`` where it cannot be had."""
     try:
@@ -3429,9 +3484,10 @@ def _code_at_import() -> str | None:
 #: The code digest of this process: :func:`code_fingerprint`, read once while
 #: this script is imported, after the imports.  A file that changes later,
 #: while the datasets load or during the run, is not the code this process
-#: computes with and must not name its entries; one that changes during the
-#: imports is not seen (#574).  ``None`` where the
-#: code cannot be fingerprinted; :class:`FeatureCache` then refuses a directory.
+#: computes with and must not name its entries.  A file that changes during
+#: the imports makes it differ from :data:`CODE_SHA256_BEFORE_IMPORTS`, and
+#: :class:`FeatureCache` then refuses a directory (#574), as it does where
+#: this is ``None``: the code cannot be fingerprinted.
 CODE_SHA256: str | None = _code_at_import()
 
 
@@ -3667,7 +3723,10 @@ class FeatureCache:
         With a directory, if the package has no source files to fingerprint
         (:func:`code_files`), if they cannot be read, or if they could not
         be read when this script was imported (:data:`CODE_SHA256` is
-        ``None``) and can be now: a digest read that late is not used.
+        ``None``) and can be now: a digest read that late is not used.  Also
+        if they changed while the script imported its dependencies
+        (:data:`CODE_SHA256_BEFORE_IMPORTS` differs from :data:`CODE_SHA256`,
+        #574).  None of these applies to a ``code_sha256`` given here.
     """
 
     def __init__(
@@ -3703,6 +3762,16 @@ class FeatureCache:
                         "when the script was imported but can be now, so the feature cache "
                         "cannot tell which code this process computes with; run again, or "
                         "with --no-cache (cache_dir=None)."
+                    )
+                if CODE_SHA256_BEFORE_IMPORTS != CODE_SHA256:
+                    # an edit saved while the imports ran: the process may compute with the
+                    # code of either digest, so neither names its entries.
+                    raise RuntimeError(
+                        "the source files of hqnn_forge or of this script changed while the "
+                        "script imported its dependencies (their digest before the imports "
+                        "is not the one after them), so the feature cache cannot tell which "
+                        "code this process computes with; run again, or with --no-cache "
+                        "(cache_dir=None)."
                     )
                 self.code_sha256 = CODE_SHA256
             self.directory.mkdir(parents=True, exist_ok=True)
@@ -5883,6 +5952,12 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
                     "run it again"
                 )
             parser.error(f"--prune-cache cannot tell stale entries from current ones: {reason}")
+        if CODE_SHA256_BEFORE_IMPORTS != CODE_SHA256:
+            parser.error(
+                "--prune-cache cannot tell stale entries from current ones: the source files "
+                "of hqnn_forge or of this script changed while the script imported its "
+                "dependencies; run it again"
+            )
         cache = FeatureCache(args.cache_dir)
         report = cache.prune()
         print(

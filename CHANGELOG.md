@@ -1324,6 +1324,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removes entries of other distributions and those written before. Every existing entry is a
   miss once. The experiment records are unchanged: `docs/methodology.md` ("Reproducibility")
   states that `load_record` compares the recorded versions only (#542, #873)
+- `examples/benchmark_rydberg_features.py` took the code digest in its feature cache's key
+  after its imports, so an edit of `hqnn_forge` or of the script saved while torch and
+  PennyLane import filed the features of the code the process had loaded under the key of
+  the edited files. The digest is now also taken before those imports (the package found
+  with `importlib.util.find_spec`, which does not execute it); where the two differ, the
+  cache refuses a directory with a message that names `--no-cache`, and `--prune-cache`
+  refuses to prune. An edit of the script between Python reading it and the first digest is
+  still not seen (#574)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

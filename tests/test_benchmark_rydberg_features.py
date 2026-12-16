@@ -18,8 +18,9 @@ What the numbers are checked against:
 * hand computations, for the positive control's labels, the parameter counts
   and the JSON mapping;
 * ``hashlib`` over files listed with ``os.walk``, for the code digest in the
-  feature cache's key (#522), and ``compare_environment`` for which entries
-  of the environment the key holds;
+  feature cache's key (#522), and over files written by the test, for the
+  digests before and after the script's imports (#574); ``compare_environment``
+  for which entries of the environment the key holds;
 * a matrix standardised by hand, scikit-learn's ``StandardScaler`` and the
   standardisation of ``g`` for features ``½ + ε g``, for
   ``standardise_features`` (#518).
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import dataclasses
 import errno
 import hashlib
@@ -42,11 +44,13 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
+import textwrap
 import warnings
 import zipfile
 import zlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from decimal import Decimal
 from pathlib import Path
@@ -90,8 +94,10 @@ ROOT = Path(__file__).resolve().parent.parent
 OMEGA = 4.0 * math.pi  # the page's reference Rabi frequency, rad/µs
 
 
-def _script() -> ModuleType:
-    path = ROOT / "examples" / "benchmark_rydberg_features.py"
+SCRIPT = ROOT / "examples" / "benchmark_rydberg_features.py"
+
+
+def _script(path: Path = SCRIPT) -> ModuleType:
     spec = importlib.util.spec_from_file_location("benchmark_rydberg_features", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -2463,6 +2469,61 @@ def _code_by_hand() -> str:
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
 
+def _digest_by_hand(contents: dict[str, bytes]) -> str:
+    """The code digest of files with these names and contents: their hashes, hashed by name."""
+    hashes = {name: hashlib.sha256(content).hexdigest() for name, content in contents.items()}
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def _fake_package(monkeypatch: pytest.MonkeyPatch, init: Path) -> None:
+    """
+    Make ``init`` the ``__init__`` of ``hqnn_forge`` for both code digests: its
+    ``__file__`` for the one after the script's imports, its ``__spec__`` for the
+    one before them, which ``importlib.util.find_spec`` returns for a module that
+    is already imported.  The script's own module is put back afterwards.
+    """
+    monkeypatch.setattr(hqnn_forge, "__file__", str(init))
+    spec = importlib.util.spec_from_file_location(
+        "hqnn_forge", init, submodule_search_locations=[str(init.parent)]
+    )
+    monkeypatch.setattr(hqnn_forge, "__spec__", spec)
+    monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+
+
+def _script_edited_during_its_imports(
+    monkeypatch: pytest.MonkeyPatch, edit: Callable[[], None], path: Path = SCRIPT
+) -> ModuleType:
+    """
+    The script imported afresh, with ``edit()`` run when its ``import torch``
+    starts: an edit saved while the third-party modules import.
+    """
+    real_import = builtins.__import__
+    edits: list[str] = []
+
+    def importing(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "torch" and not edits:
+            edits.append(name)
+            edit()
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", importing)
+    try:
+        module = _script(path)
+    finally:
+        monkeypatch.setattr(builtins, "__import__", real_import)
+    assert edits == ["torch"]
+    return module
+
+
+#: :class:`FeatureCache`'s refusal of code that changed between the two digests (#574).
+CHANGED_DURING_THE_IMPORTS = (
+    "the source files of hqnn_forge or of this script changed while the script imported "
+    "its dependencies (their digest before the imports is not the one after them), so the "
+    "feature cache cannot tell which code this process computes with; run again, or with "
+    "--no-cache (cache_dir=None)."
+)
+
+
 def _distributions_by_hand(path: Sequence[str] | None = None) -> dict[str, str]:
     """
     The ``distributions`` part of the cache key without ``importlib.metadata``: the
@@ -3390,8 +3451,7 @@ class TestCache:
             script.name: hashlib.sha256(script.read_bytes()).hexdigest(),
         }
         at_import = hashlib.sha256(json.dumps(by_hand, sort_keys=True).encode()).hexdigest()
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.py"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.py")
         fresh = _script()
         assert fresh.CODE_SHA256 == at_import
 
@@ -3416,8 +3476,7 @@ class TestCache:
         package = tmp_path / "hqnn_forge"
         package.mkdir()
         (package / "__init__.pyc").write_bytes(b"")
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.pyc"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.pyc")
         sourceless = _script()  # imported from such a package: the import itself still works
         assert sourceless.CODE_SHA256 is None
         with pytest.raises(RuntimeError, match="--no-cache"):
@@ -3438,8 +3497,7 @@ class TestCache:
         """
         package = tmp_path / "hqnn_forge"
         package.mkdir()
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.py"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.py")
         late = _script()  # no __init__.py yet: nothing to fingerprint
         assert late.CODE_SHA256 is None
 
@@ -3458,8 +3516,7 @@ class TestCache:
         package = tmp_path / "hqnn_forge"
         package.mkdir()
         (package / "__init__.py").write_bytes(b"MARK = 1\n")
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.py"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.py")
 
         def unreadable(path: Path) -> bytes:
             raise PermissionError(13, "Permission denied", str(path))
@@ -3471,6 +3528,171 @@ class TestCache:
             locked.FeatureCache(tmp_path / "cache")
         assert isinstance(raised.value.__cause__, PermissionError)
         assert not (tmp_path / "cache").exists()
+
+    @pytest.mark.parametrize("change", ["module", "script", "new module", "package appears"])
+    def test_a_file_changed_between_the_two_digests_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        """
+        An edit saved while the third-party modules import (#574): the process
+        may compute with either version, so neither digest names its entries,
+        and a directory is refused.  A package that cannot be fingerprinted
+        before the imports and can be after them (``package appears``) is
+        refused the same way.
+        """
+        package = tmp_path / "hqnn_forge"
+        package.mkdir()
+        script = tmp_path / "run" / SCRIPT.name  # a copy, so that it can be edited
+        script.parent.mkdir()
+        script.write_bytes(SCRIPT.read_bytes())
+        before = {"hqnn_forge/__init__.py": b"MARK = 1\n", SCRIPT.name: SCRIPT.read_bytes()}
+        after = dict(before)
+        if change == "module":
+            after["hqnn_forge/__init__.py"] = b"MARK = 2\n"
+        elif change == "script":
+            after[SCRIPT.name] = SCRIPT.read_bytes() + b"# edited\n"
+        elif change == "new module":
+            after["hqnn_forge/extra.py"] = b"EXTRA = 1\n"
+        if change != "package appears":
+            (package / "__init__.py").write_bytes(before["hqnn_forge/__init__.py"])
+
+        def edit() -> None:
+            for name, content in after.items():
+                (script if name == SCRIPT.name else tmp_path / name).write_bytes(content)
+
+        _fake_package(monkeypatch, package / "__init__.py")
+        fresh = _script_edited_during_its_imports(monkeypatch, edit, script)
+        expected_before = None if change == "package appears" else _digest_by_hand(before)
+        assert fresh.CODE_SHA256_BEFORE_IMPORTS == expected_before
+        assert fresh.CODE_SHA256 == _digest_by_hand(after) != expected_before
+        with pytest.raises(RuntimeError) as raised:
+            fresh.FeatureCache(tmp_path / "cache")
+        assert str(raised.value) == CHANGED_DURING_THE_IMPORTS
+        assert not (tmp_path / "cache").exists()
+        # without a directory it runs; a digest given by the caller is the caller's
+        compute, calls = self._counting()
+        assert fresh.FeatureCache(None).fetch(self.inputs, self.labels, {}, compute).hit is False
+        assert calls == [12]
+        given = fresh.FeatureCache(tmp_path / "given", code_sha256="c" * 64)
+        assert given.code_sha256 == "c" * 64
+
+    def test_unchanged_files_give_one_digest_and_a_working_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No edit during the imports: both digests are the files' by hand, and the cache works."""
+        package = tmp_path / "hqnn_forge"
+        package.mkdir()
+        (package / "__init__.py").write_bytes(b"MARK = 1\n")
+        _fake_package(monkeypatch, package / "__init__.py")
+        fresh = _script_edited_during_its_imports(monkeypatch, lambda: None)
+        by_hand = _digest_by_hand(
+            {"hqnn_forge/__init__.py": b"MARK = 1\n", SCRIPT.name: SCRIPT.read_bytes()}
+        )
+        assert fresh.CODE_SHA256_BEFORE_IMPORTS == fresh.CODE_SHA256 == by_hand
+
+        cache = fresh.FeatureCache(tmp_path / "cache")
+        assert cache.code_sha256 == by_hand
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            by_hand,
+            _distributions_by_hand(),
+        )
+        first = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(
+            first.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        assert sorted((tmp_path / "cache").iterdir()) == [tmp_path / "cache" / f"{key}.npz"]
+        second = fresh.FeatureCache(tmp_path / "cache").fetch(
+            self.inputs, self.labels, config, compute
+        )
+        assert (second.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(second.features, first.features)
+
+    def test_the_digest_before_the_imports_precedes_every_import_outside_the_stdlib(
+        self,
+    ) -> None:
+        """
+        In the script's statements, ``CODE_SHA256_BEFORE_IMPORTS`` is assigned
+        after every standard-library import and before every other one.
+        """
+        body = ast.parse(SCRIPT.read_text(encoding="utf-8")).body
+        [position] = [
+            i
+            for i, stmt in enumerate(body)
+            if isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == "CODE_SHA256_BEFORE_IMPORTS"
+        ]
+        stdlib: list[int] = []
+        outside: dict[int, set[str]] = {}
+        for i, stmt in enumerate(body):
+            if isinstance(stmt, ast.Import):
+                tops = {alias.name.split(".")[0] for alias in stmt.names}
+            elif isinstance(stmt, ast.ImportFrom):
+                tops = {(stmt.module or "").split(".")[0]}
+            else:
+                continue
+            if tops <= set(sys.stdlib_module_names):
+                stdlib.append(i)
+            else:
+                outside[i] = tops
+        assert set().union(*outside.values()) == {"numpy", "torch", "hqnn_forge"}
+        assert len(stdlib) > 20 and max(stdlib) < position < min(outside)
+
+    @pytest.mark.slow
+    def test_the_digest_before_the_imports_is_taken_before_they_run(self, tmp_path: Path) -> None:
+        """
+        In a fresh process: when the script asks ``find_spec`` for ``hqnn_forge``,
+        neither it nor numpy, torch or PennyLane is imported, and ``find_spec``
+        does not import it; once the script is imported all four are.  Both
+        digests are the real package's and script's, by hand.
+        """
+        code = textwrap.dedent(
+            f"""
+            import importlib.util, json, sys
+            watched = ("numpy", "torch", "pennylane", "hqnn_forge")
+            asked = []
+            find_spec = importlib.util.find_spec
+
+            def spy(name, package=None):
+                loaded = [m for m in watched if m in sys.modules]
+                spec = find_spec(name, package)
+                if name == "hqnn_forge":
+                    asked.append({{"loaded": loaded, "imported": name in sys.modules}})
+                return spec
+
+            importlib.util.find_spec = spy
+            spec = importlib.util.spec_from_file_location(
+                "benchmark_rydberg_features", {str(SCRIPT)!r}
+            )
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            print(json.dumps({{
+                "asked": asked,
+                "loaded": [m for m in watched if m in sys.modules],
+                "before": module.CODE_SHA256_BEFORE_IMPORTS,
+                "after": module.CODE_SHA256,
+            }}))
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=300,
+            cwd=tmp_path,
+        )
+        report = json.loads(result.stdout.strip().splitlines()[-1])
+        assert report["asked"] == [{"loaded": [], "imported": False}]
+        assert report["loaded"] == ["numpy", "torch", "pennylane", "hqnn_forge"]
+        assert report["before"] == report["after"] == _code_by_hand()
 
     def test_without_a_directory_every_request_computes(self) -> None:
         compute, calls = self._counting()
@@ -4030,6 +4252,22 @@ class TestCache:
         assert "--prune-cache cannot tell stale entries from current ones" in error_line
         assert "run it again" in error_line
         assert "--no-cache" not in error_line
+
+    def test_prune_cli_refuses_code_that_changed_during_the_imports(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The two digests differ (#574): the prune says why, instead of advising --no-cache."""
+        (tmp_path / "entry.npz").write_bytes(b"left alone")
+        monkeypatch.setattr(bench, "CODE_SHA256_BEFORE_IMPORTS", "0" * 64)
+        with pytest.raises(SystemExit):
+            bench.main(["--prune-cache", "--cache-dir", str(tmp_path)])
+        error_line = capsys.readouterr().err.strip().splitlines()[-1]
+        assert error_line.endswith(
+            "error: --prune-cache cannot tell stale entries from current ones: the source "
+            "files of hqnn_forge or of this script changed while the script imported its "
+            "dependencies; run it again"
+        )
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["entry.npz"]
 
     def test_prune_cli_names_unfingerprintable_code(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
