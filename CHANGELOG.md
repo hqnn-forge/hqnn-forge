@@ -1331,7 +1331,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `importlib.util.find_spec`, which does not execute it); where the two differ, the
   cache refuses a directory with a message that names `--no-cache`, and `--prune-cache`
   refuses to prune. An edit of the script between Python reading it and the first digest is
-  still not seen (#574)
+  still not seen (#574, #875)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
