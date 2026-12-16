@@ -1066,6 +1066,56 @@ class TestDevices:
         with pytest.raises(TypeError, match=f"^{re.escape(mps_refusal('omega'))}$"):
             rydberg_hamiltonian(self.CHAIN, on_mps(torch.ones(3)), torch.zeros(3), c6=self.C6)
 
+    @pytest.mark.parametrize(
+        ("arguments", "shape"),
+        [
+            ({"omega": torch.ones(3, device="meta"), "delta": [0.5, 0.25, 0.75]}, (8, 8)),
+            ({"omega": 2.0, "delta": torch.zeros(3, device="meta")}, (8, 8)),
+            (
+                {
+                    "omega": torch.tensor(2.0),
+                    "delta": torch.zeros(5, 3, device="meta"),
+                    "phase": torch.tensor(0.0),
+                },
+                (5, 8, 8),
+            ),
+            (
+                {
+                    "omega": 2.0,
+                    "delta": np.zeros((4, 3)),
+                    "phase": torch.zeros(4, 1, device="meta"),
+                },
+                (4, 8, 8),
+            ),
+        ],
+    )
+    def test_the_matrix_is_built_on_the_chosen_device(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        arguments: dict[str, Any],
+        shape: tuple[int, ...],
+    ) -> None:
+        """
+        The body builds the matrix on the device ``_pulse_device`` chose.
+
+        The meta device holds no values, so the finiteness check, which reads
+        them, is left out; the rest runs as on a GPU.  A body that kept the
+        device of ``delta`` (a CPU list here) fails here on CI, which has no
+        GPU.  Meta's ``matmul`` does not compare devices, so an interaction
+        matrix left on the CPU is caught only by the CUDA test below.
+        """
+        import hqnn_forge.rydberg.hamiltonian as hamiltonian
+        from hqnn_forge.rydberg.register import _real_tensor
+
+        def unchecked(value: Any, name: str, *, detached: bool = False) -> torch.Tensor:
+            return _real_tensor(value, name, detached=detached)
+
+        monkeypatch.setattr(hamiltonian, "_finite_tensor", unchecked)
+        h = rydberg_hamiltonian(self.CHAIN, c6=self.C6, **arguments)
+        assert h.device.type == "meta"
+        assert h.dtype == C128
+        assert tuple(h.shape) == shape
+
     @pytest.mark.may_skip  # no CUDA device on the CI runners
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
     def test_on_cuda_the_matrix_equals_the_cpu_matrix_entry_by_entry(self) -> None:
