@@ -674,7 +674,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and scaled by its mean and population standard deviation on the fitting rows, a column
   constant there up to rounding only centred. The rule, and its bound with the derivation in
   the docstring, are those of `examples/benchmark_rydberg_features.py` (#580, #682); see
-  *Fixed* for `run_benchmark` (#615, #877)
+  *Fixed* for `run_benchmark`. `standardise_with_centred_columns(features, fit_rows)` returns
+  the same matrix and the columns that rule only centred although their variance is not 0,
+  read off the mask that divided the features, as `StandardisedFeatures(features,
+  centred_columns)` (#524, #615, #877)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
@@ -1345,7 +1348,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   values can differ in the last bits (the column sums are now pairwise), and the float32
   inputs the models train on were identical on every dataset checked.
   `examples/does_the_quantum_layer_help.py` imports the function from the library instead of
-  from the Rydberg benchmark script, so it runs on its own (#615, #877)
+  from the Rydberg benchmark script, so it runs on its own, and the Rydberg benchmark script
+  imports it and `standardise_with_centred_columns` instead of keeping its own copy of the
+  rule; its `raw_constant_columns`, `feature_constant_columns` and every other number are
+  unchanged (#524, #615, #877)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

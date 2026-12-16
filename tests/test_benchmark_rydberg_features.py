@@ -1005,11 +1005,19 @@ class TestModels:
     def test_the_shared_helpers_are_the_library_ones(self) -> None:
         """
         One implementation each, the one ``run_benchmark`` uses (#524): the tuning draw,
-        fit-and-predict and the JSON mapping are imported, not written again.
+        fit-and-predict, the JSON mapping and the standardisation (#615) are imported,
+        not written again.
         """
         assert bench.sample_configs is benchmark.sample_configs
         assert bench.fit_and_predict is benchmark.fit_and_predict
         assert bench.plain_data is experiment.plain_data
+        assert bench.standardise_features is hqnn_forge.preprocessing.standardise_features
+        assert (
+            bench.standardise_with_centred_columns
+            is hqnn_forge.preprocessing.standardise_with_centred_columns
+        )
+        assert not hasattr(bench, "_standardise")
+        assert not hasattr(bench, "_standardisation_stats")
 
     def test_every_library_name_the_script_imports_is_public(self) -> None:
         """
@@ -4483,7 +4491,7 @@ class TestStandardiseFeatures:
         assert values.var() <= (rows.size * np.finfo(np.float64).eps * values.mean()) ** 2
         result = bench.standardise_features(features, rows)
         np.testing.assert_allclose(result.std(), 1.0, rtol=1e-12)
-        scaled, centred = bench._standardise(features, rows)
+        scaled, centred = bench.standardise_with_centred_columns(features, rows)
         np.testing.assert_array_equal(scaled, result)
         assert centred == []
 
@@ -4504,7 +4512,7 @@ class TestStandardiseFeatures:
         assert neighbours.std() > 0
         result = bench.standardise_features(features, rows)
         np.testing.assert_array_equal(result[:, 0], neighbours - neighbours.mean())
-        scaled, centred = bench._standardise(features, rows)
+        scaled, centred = bench.standardise_with_centred_columns(features, rows)
         np.testing.assert_array_equal(scaled, result)
         assert centred == [0]
 
@@ -4578,7 +4586,7 @@ class TestStandardiseFeatures:
         np.testing.assert_array_equal(result[:, 0], [0.0, 0.0, 0.0, 0.25, -0.25])
         np.testing.assert_allclose(result[:, 1], (features[:, 1] - 1.0) / math.sqrt(2 / 3))
         # Computed variance exactly 0: only centred by either rule, so not listed.
-        assert bench._standardise(features, np.array([0, 1, 2]))[1] == []
+        assert bench.standardise_with_centred_columns(features, np.array([0, 1, 2]))[1] == []
 
     def test_a_column_constant_up_to_rounding_is_only_centred(self) -> None:
         """
@@ -4604,7 +4612,7 @@ class TestStandardiseFeatures:
         np.testing.assert_allclose(result, expected, rtol=0, atol=1e-9)
         # Only centred although its computed variance is not 0: the one column listed.
         assert ulp[rows, 0].var() > 0
-        assert bench._standardise(features, rows)[1] == [0]
+        assert bench.standardise_with_centred_columns(features, rows)[1] == [0]
 
     @pytest.mark.parametrize(
         ("features", "rows", "message"),
@@ -4766,7 +4774,7 @@ class TestStandardisationInARun:
         calls: list[tuple[int, np.ndarray]] = []
         raw_calls: list[np.ndarray] = []
         in_preprocess = False
-        original = bench._standardise
+        original = bench.standardise_with_centred_columns
         original_preprocess = bench._preprocess
 
         def spy(features: Any, fit_rows: np.ndarray) -> Any:
@@ -4787,8 +4795,8 @@ class TestStandardisationInARun:
         settings = _replace(QUICK, arms=("A", "C"))
         X, y, _ = bench.load_dataset("positive-control", settings)
         fold = _fold_by_hand(X, y, settings, 0)  # before the spies: it standardises too
-        # Every standardisation, the public function included, goes through these two.
-        monkeypatch.setattr(bench, "_standardise", spy)
+        # Every standardisation of the script goes through these two.
+        monkeypatch.setattr(bench, "standardise_with_centred_columns", spy)
         monkeypatch.setattr(bench, "_preprocess", preprocess_spy)
         list(bench.run_dataset("positive-control", X, y, settings, bench.FeatureCache(None)))
         n_outer = fold.train_inputs.shape[0] + fold.val_idx.size + fold.test_idx.size

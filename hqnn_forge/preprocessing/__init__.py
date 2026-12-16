@@ -14,6 +14,8 @@ oversample_fold   SMOTE one fold's training rows only; validation rows untouched
 iter_folds        Stratified folds with fold-safe oversampling.
 Fold, SmoteResult  Result types of the above.
 standardise_features  Columns standardised on fitting rows; constant up to rounding only centred.
+standardise_with_centred_columns  The same, and the columns only centred by that rule.
+StandardisedFeatures  Result type of the above.
 """
 
 from hqnn_forge.preprocessing.cv import (
@@ -25,16 +27,22 @@ from hqnn_forge.preprocessing.cv import (
     stratified_kfold,
 )
 from hqnn_forge.preprocessing.pca_normalizer import EIGENVALUE_GAP_WARN, PCANormalizer
-from hqnn_forge.preprocessing.standardise import standardise_features
+from hqnn_forge.preprocessing.standardise import (
+    StandardisedFeatures,
+    standardise_features,
+    standardise_with_centred_columns,
+)
 
 __all__: list[str] = [
     "EIGENVALUE_GAP_WARN",
     "Fold",
     "PCANormalizer",
     "SmoteResult",
+    "StandardisedFeatures",
     "iter_folds",
     "oversample_fold",
     "smote",
     "standardise_features",
+    "standardise_with_centred_columns",
     "stratified_kfold",
 ]

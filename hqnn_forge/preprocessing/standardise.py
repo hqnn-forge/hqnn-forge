@@ -7,11 +7,15 @@ constant-column rule that allows for the rounding of its own statistics.
 :func:`standardise_features` is the one standardisation of the library:
 :func:`~hqnn_forge.benchmark.run_benchmark` scales every fold with it, and the
 examples that standardise by hand import it rather than repeat the rule.
+:func:`standardise_with_centred_columns` is the same computation and also
+returns the columns it only centred by that rule, read off the mask the
+features were divided with.
 """
 
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 
 import numpy as np
 import numpy.typing as npt
@@ -140,6 +144,62 @@ def standardise_features(features: npt.ArrayLike, fit_rows: npt.ArrayLike) -> Fl
         If ``features`` is not two-dimensional, ``fit_rows`` is empty, or a
         fitting row holds a value that is not finite.
     """
+    return standardise_with_centred_columns(features, fit_rows).features
+
+
+class StandardisedFeatures(NamedTuple):
+    """
+    What :func:`standardise_with_centred_columns` returns.
+
+    Attributes
+    ----------
+    features:
+        :func:`standardise_features` of the same arguments: shape
+        ``(n_rows, d)``, float64.
+    centred_columns:
+        In increasing order, the columns ``j`` whose computed variance on the
+        fitting rows is above 0 but at or below the rounding bound of
+        "Constant columns" (:func:`standardise_features`), so that
+        ``features[:, j]`` is only centred, ``F[:, j] − μ_j``, although
+        dividing by ``σ_j`` would have been possible.  A column of computed
+        variance exactly 0 is only centred too, by any rule, and is not
+        listed.
+    """
+
+    features: FloatArray
+    centred_columns: list[int]
+
+
+def standardise_with_centred_columns(
+    features: npt.ArrayLike, fit_rows: npt.ArrayLike
+) -> StandardisedFeatures:
+    """
+    :func:`standardise_features`, and the columns it only centred despite a nonzero variance.
+
+    Both come from one computation: the list is read off the same mask that
+    decides which columns of ``features`` are divided by their ``σ_j``, so it
+    names exactly the columns of the returned matrix the rounding rule only
+    centred, with no second computation of the statistics (#692).
+    ``examples/benchmark_rydberg_features.py`` records the list as a line's
+    ``raw_constant_columns`` and ``feature_constant_columns``.
+
+    Parameters
+    ----------
+    features, fit_rows:
+        As :func:`standardise_features`.
+
+    Returns
+    -------
+    StandardisedFeatures
+        ``features``: the result of :func:`standardise_features`;
+        ``centred_columns``: the columns it only centred although their
+        computed variance on ``fit_rows`` is not 0.
+
+    Raises
+    ------
+    ValueError
+        As :func:`standardise_features`.
+    """
     matrix = np.asarray(features, dtype=np.float64)
     if matrix.ndim != 2:
         raise ValueError(f"features must have shape (n_rows, d); got {matrix.shape}.")
@@ -152,7 +212,7 @@ def standardise_features(features: npt.ArrayLike, fit_rows: npt.ArrayLike) -> Fl
     mean, var, constant = _standardisation_stats(fitted)
     std = np.where(constant, 1.0, np.sqrt(var))
     result: FloatArray = (matrix - mean) / std
-    return result
+    return StandardisedFeatures(result, np.flatnonzero(constant & (var > 0)).tolist())
 
 
 def _standardisation_stats(

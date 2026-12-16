@@ -5,6 +5,8 @@ hqnn_forge.preprocessing.standardise_features (#615): every column centred and
 scaled by its statistics on the fitting rows, and a column constant there up
 to rounding only centred.  Expected values are written out by hand or come
 from scikit-learn's ``StandardScaler`` fitted on the same rows.
+standardise_with_centred_columns also lists the columns that rule only
+centred, from the mask that divided the features (#692, #749).
 """
 
 from __future__ import annotations
@@ -14,7 +16,11 @@ import math
 import numpy as np
 import pytest
 
-from hqnn_forge.preprocessing import standardise_features
+from hqnn_forge.preprocessing import (
+    StandardisedFeatures,
+    standardise_features,
+    standardise_with_centred_columns,
+)
 
 EPS = 2.0**-52
 #: One unit in the last place of 1.5 (and of every float64 in [1, 2)).
@@ -98,6 +104,79 @@ class TestByHand:
         assert values.var() <= (rows.size * EPS * values.mean()) ** 2
         result = standardise_features(values[:, None], rows)
         np.testing.assert_allclose(result.std(), 1.0, rtol=1e-12)
+
+
+class TestCentredColumns:
+    def test_the_list_is_the_mask_that_divided_the_features(self) -> None:
+        """
+        Four columns on the fitting rows 0 and 1, row 2 outside the fit:
+
+        * 0: ``0.5`` twice, σ = 0: only centred, not listed (any rule centres it);
+        * 1: ``1.5 ± 2⁻⁵²``, variance ``2⁻¹⁰⁴`` at most the bound ``≈ 9 · 2⁻¹⁰⁴``:
+          only centred, listed;
+        * 2: ``0`` and ``4``, μ = 2, σ = 2: scaled, not listed;
+        * 3: ``1.5 ± 4 · 2⁻⁵²``, variance ``16 · 2⁻¹⁰⁴`` above the bound: scaled
+          to ``±1``, not listed.
+
+        So the list is ``[1]``, and column ``j`` of the result is ``F − μ_j``
+        exactly for ``j`` in ``{0, 1}`` and ``(F − μ_j)/σ_j`` otherwise.
+        """
+        features = np.array(
+            [
+                [0.5, 1.5 + ULP, 0.0, 1.5 + 4 * ULP],
+                [0.5, 1.5 - ULP, 4.0, 1.5 - 4 * ULP],
+                [0.75, 2.5, 6.0, 1.5],
+            ]
+        )
+        rows = np.array([0, 1])
+        assert features[rows, 1].var() == ULP**2 <= _bound(2, 1.5, ULP**2)
+        assert features[rows, 3].var() == 16 * ULP**2 > _bound(2, 1.5, 16 * ULP**2)
+        result = standardise_with_centred_columns(features, rows)
+        assert isinstance(result, StandardisedFeatures)
+        assert result.centred_columns == [1]
+        expected = np.array(
+            [
+                [0.0, ULP, -1.0, 1.0],
+                [0.0, -ULP, 1.0, -1.0],
+                [0.25, 1.0, 2.0, 0.0],
+            ]
+        )
+        np.testing.assert_array_equal(result.features, expected)
+        np.testing.assert_array_equal(result.features, standardise_features(features, rows))
+        features_out, centred = result
+        assert features_out is result.features and centred == [1]
+
+    def test_a_variance_only_the_looser_bound_would_call_constant_is_not_listed(self) -> None:
+        """
+        ``1e9 ± 1e-4`` on 5000 rows: its variance ``1e-8`` is at or below
+        scikit-learn's ``(n ε μ)² ≈ 1.2e-8`` but far above this rule's bound, so
+        the column is scaled to ``±1`` and not listed.  A list taken from a mask
+        other than the one that divided the features would name it.
+        """
+        rows = np.arange(5000)
+        values = 1e9 + np.where(rows % 2 == 0, -1e-4, 1e-4)
+        assert values.var() <= (rows.size * EPS * values.mean()) ** 2
+        assert values.var() > _bound(rows.size, values.mean(), values.var())
+        result = standardise_with_centred_columns(values[:, None], rows)
+        assert result.centred_columns == []
+        np.testing.assert_allclose(np.abs(result.features[:, 0]), 1.0, rtol=1e-6)
+
+    def test_several_columns_constant_up_to_rounding_are_listed_in_order(self) -> None:
+        # Columns 3 and 1 are 1e9 or its float64 neighbour (one ulp, 2⁻²³), column 0
+        # is exactly 3.0 (σ = 0) and column 2 varies: the list is [1, 3].
+        rows = np.arange(10)
+        ulp9 = np.spacing(1e9)
+        assert ulp9 == 2.0**-23
+        neighbours = 1e9 + (rows % 2) * ulp9
+        features = np.column_stack([np.full(10, 3.0), neighbours, rows * 1.0, neighbours[::-1]])
+        result = standardise_with_centred_columns(features, rows)
+        assert result.centred_columns == [1, 3]
+        np.testing.assert_array_equal(result.features[:, 0], 0.0)
+        # Only centred, by the computed mean 1e9: the exact mean 1e9 + 2⁻²⁴ is no
+        # float64, and the ulps are lost in the sum (spacing 2⁻¹⁹ at 1e10).
+        np.testing.assert_array_equal(result.features[:, 1], (rows % 2) * ulp9)
+        np.testing.assert_array_equal(result.features[:, 3], (rows[::-1] % 2) * ulp9)
+        np.testing.assert_allclose(result.features[:, 2], (rows - 4.5) / np.sqrt(8.25))
 
 
 class TestAgainstScikitLearn:

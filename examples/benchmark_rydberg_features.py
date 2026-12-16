@@ -1359,7 +1359,14 @@ from hqnn_forge.models import (
     LinearClassifier,
 )
 from hqnn_forge.noise import apply_readout_error, validate_readout_error
-from hqnn_forge.preprocessing import EIGENVALUE_GAP_WARN, PCANormalizer, smote, stratified_kfold
+from hqnn_forge.preprocessing import (
+    EIGENVALUE_GAP_WARN,
+    PCANormalizer,
+    smote,
+    standardise_features,
+    standardise_with_centred_columns,
+    stratified_kfold,
+)
 from hqnn_forge.rydberg import (
     AQUILA_LIMITS,
     DEFAULT_C6,
@@ -2811,10 +2818,11 @@ def _preprocess(
     """
     :func:`fit_inputs`, and the raw columns its standardisation only centred.
 
-    The list is that of :func:`_standardise` for the call that scaled ``X``,
-    so it names the columns of the standardisation actually applied.
+    The list is that of :func:`standardise_with_centred_columns` for the call
+    that scaled ``X``, so it names the columns of the standardisation actually
+    applied.
     """
-    scaled, centred = _standardise(X, fit_rows)
+    scaled, centred = standardise_with_centred_columns(X, fit_rows)
     normalizer = PCANormalizer(n_components=n_components, scale_to_pi=True)
     normalizer.fit(scaled[fit_rows])
     inputs: FloatArray = normalizer.transform(scaled).double().numpy()
@@ -3982,174 +3990,6 @@ def features_of(rep: Representation, split: Split, cache: FeatureCache) -> Cache
     return cache.fetch(split.inputs, split.labels, rep.config, rep.compute)
 
 
-def standardise_features(features: npt.ArrayLike, fit_rows: RowArray) -> FloatArray:
-    """
-    Every column of ``features`` centred and scaled by its statistics on ``fit_rows``.
-
-    Step 4 of the module docstring: :func:`run_dataset` passes each
-    split's real training rows (:attr:`Split.real_train`) unless
-    ``Settings.standardise`` is off.  Step 2 as well: :func:`preprocess`
-    standardises the raw columns with it, on the rows its PCA is fitted on
-    (an outer fold's training part, a tuning fold's fitting rows).
-
-    Definition
-    ----------
-    For the matrix ``F`` (row ``r`` a sample, column ``j`` a feature) and
-    the ``n`` rows ``R = fit_rows``,
-
-    ::
-
-        μ_j  = (1/n) Σ_{r ∈ R} F[r, j]
-        σ_j² = (1/n) Σ_{r ∈ R} (F[r, j] − μ_j)²
-        Z[r, j] = (F[r, j] − μ_j) / σ_j          for every row r
-
-    with the population variance (``1/n``, not ``1/(n − 1)``).  A column
-    that is constant on the fitting rows is only centred (``σ_j`` is
-    replaced by 1; see "Constant columns" below).  ``Z`` is dimensionless
-    whatever the unit of ``F``; on the fitting rows each column of ``Z`` has
-    mean 0 and, unless it is constant there, variance 1.  Rows outside ``R``
-    enter neither ``μ`` nor ``σ``: changing one changes that row of ``Z``
-    and no other.
-
-    What it removes
-    ---------------
-    Replace column ``j`` by ``a_j + ε_j F[·, j]`` with ``ε_j > 0``.  Then
-    ``μ_j → a_j + ε_j μ_j`` and ``σ_j → ε_j σ_j``, so
-
-    ::
-
-        Z[r, j] → (a_j + ε_j F[r, j] − a_j − ε_j μ_j) / (ε_j σ_j) = Z[r, j]
-
-    ``Z`` does not depend on the offset or the scale of a column (a negative
-    ``ε_j`` flips the column's sign).  Features of the form ``½ + ε g``, the
-    shape of excitation probabilities collapsing under strong dephasing
-    (``docs/rydberg-model.md``, "Strong dephasing"), therefore give the
-    standardisation of ``g`` for every ``ε``.
-
-    That holds up to rounding.  The arithmetic is in float64: ``½ + ε g`` is
-    stored with an absolute error of up to ``2⁻⁵³ ≈ 1.1e-16``, which the
-    division turns into ``1.1e-16/(ε σ_g)`` in units of ``Z``.  Done after
-    the float32 cast of :func:`fit_and_score` instead, the error would be
-    ``2⁻²⁵ ≈ 3.0e-8`` at ½, divided by ``ε σ_g`` likewise.
-
-    Errors of the features
-    ----------------------
-    Let the features carry an error ``δ`` (a solver error, say): ``F + δ``.
-    Split it over the fitting rows into its least-squares fit on the
-    feature and a rest,
-
-    ::
-
-        δ[r, j] = c_j + b_j (F[r, j] − μ_j) + e[r, j]
-
-    so that ``e[·, j]`` has mean 0 on ``R`` and no covariance with
-    ``F[·, j]`` there.  Then ``F + δ = (μ_j + c_j) + (1 + b_j)(F − μ_j) + e``:
-    its mean on ``R`` is ``μ_j + c_j`` and its variance
-    ``(1 + b_j)² σ_j² + var_R(e[·, j])`` (no cross term), so for
-    ``1 + b_j > 0``
-
-    ::
-
-        Z'[r, j] = Z[r, j] + e[r, j] / ((1 + b_j) σ_j) + O(e²/σ_j²)
-
-    The part of ``δ`` that is an offset or a scale of the column drops out
-    exactly, as above; only the rest ``e`` reaches the head, magnified by
-    ``1/σ_j``.  On the positive control (fold 0, ``V/Ω = 1``, 200 steps
-    against 6400) the largest ``|δ|/σ_j`` of arm A was ``2.1e-2`` at
-    ``γ = 10 Ω`` and ``1.3e2`` at ``γ = 100 Ω``, but the largest
-    ``|Z' − Z|`` was ``9.3e-5`` and ``6.4e-4``: the stepping error there is
-    almost a scale of ``F − ½`` (#518).
-
-    Constant columns
-    ----------------
-    The fitting columns are copied as rows, so their sums run along a
-    contiguous axis, where NumPy sums pairwise: blocks of at most 128
-    values, each summed with eight interleaved accumulators that are then
-    combined pairwise, plus a remainder of up to 7 values added one at a
-    time; the blocks are combined pairwise.  A value thus enters at most
-    ``k = 24 + max(0, ceil(log2(n/128)))`` additions, each with relative
-    error at most ``ε/2`` (``ε = 2⁻⁵²``), and the division by ``n`` adds
-    one more rounding, so the computed mean is off by at most about
-    ``δ = (k + 1)(ε/2)|μ_j|`` for values near ``μ_j``.  For every
-    ``n ≥ 2`` this is at most
-    ``2 ceil(log2(n)) ε |μ_j|``: up to 128 rows by direct count (closest at
-    ``n = 127``, 25 against 28), and above that because
-    ``k + 1 ≤ ceil(log2(n)) + 18 ≤ 4 ceil(log2(n))``.  A mean off by
-    ``δ`` adds ``δ²`` to the computed variance; the sum of squares keeps
-    the conservative ``n ε σ_j²`` term.  For values this close to the mean,
-    ``x - mean`` is exact by Sterbenz's lemma, so the subtraction adds no
-    rounding term.  A column whose computed variance is at most
-    ``n ε σ_j² + (2 ceil(log2(n)) ε |μ_j|)²`` is treated as constant.
-    This is tighter than the ``(n ε |μ_j|)²`` term of
-    scikit-learn's ``StandardScaler``.  Scaled instead, its rounding noise
-    could become a feature of unit variance.
-
-    Parameters
-    ----------
-    features:
-        Shape ``(n_rows, d)``.
-    fit_rows:
-        Indices of the rows the statistics are taken over, at least one.
-        For a :class:`Split`, the real training rows are
-        :attr:`Split.real_train`.
-
-    Returns
-    -------
-    numpy.ndarray
-        Shape ``(n_rows, d)``, float64; row ``r`` and column ``j`` are those
-        of ``features``.
-
-    Raises
-    ------
-    ValueError
-        If ``features`` is not two-dimensional, ``fit_rows`` is empty, or a
-        fitting row holds a value that is not finite.
-    """
-    return _standardise(features, fit_rows)[0]
-
-
-def _standardise(features: npt.ArrayLike, fit_rows: RowArray) -> tuple[FloatArray, list[int]]:
-    """
-    :func:`standardise_features`, and the columns it only centred despite a nonzero variance.
-
-    The second value lists, in increasing order, the columns ``j`` whose
-    computed variance on ``fit_rows`` is above 0 but at or below the
-    rounding bound of "Constant columns", taken from the same mask the
-    first value was divided with: the ``raw_constant_columns`` (step 2) or
-    ``feature_constant_columns`` (step 4) of a line.  A column with
-    computed variance exactly 0 is only centred as well, by either rule,
-    and is not listed.
-    """
-    matrix = np.asarray(features, dtype=np.float64)
-    if matrix.ndim != 2:
-        raise ValueError(f"features must have shape (n_rows, d); got {matrix.shape}.")
-    rows = np.asarray(fit_rows)
-    if rows.size == 0:
-        raise ValueError("fit_rows must name at least one row.")
-    fitted = matrix[rows]
-    if not np.isfinite(fitted).all():
-        raise ValueError("features are not finite on the fitting rows.")
-    mean, var, constant = _standardisation_stats(fitted)
-    std = np.where(constant, 1.0, np.sqrt(var))
-    result: FloatArray = (matrix - mean) / std
-    return result, np.flatnonzero(constant & (var > 0)).tolist()
-
-
-def _standardisation_stats(
-    fitted: FloatArray,
-) -> tuple[FloatArray, FloatArray, npt.NDArray[np.bool_]]:
-    """Mean, variance and constant mask for fitting rows, summed pairwise by column."""
-    columns = np.ascontiguousarray(fitted.T)
-    n = fitted.shape[0]
-    eps = np.finfo(np.float64).eps
-    mean = columns.mean(axis=1)
-    var = columns.var(axis=1)
-    depth = math.ceil(math.log2(n)) if n > 1 else 0
-    mean_error = 2 * depth * eps * mean
-    constant = var <= n * eps * var + mean_error**2
-    return mean, var, constant
-
-
 def head_features(features: FloatArray, split: Split, standardise: bool) -> FloatArray:
     """
     The matrix a head is trained, stopped and scored on (step 4 of the module docstring).
@@ -4158,7 +3998,7 @@ def head_features(features: FloatArray, split: Split, standardise: bool) -> Floa
     (:func:`standardise_features` with :attr:`Split.real_train`), or
     ``features`` itself if ``standardise`` is false.
     """
-    return _head_features(features, split, standardise)[0]
+    return standardise_features(features, split.real_train) if standardise else features
 
 
 def _head_features(
@@ -4167,13 +4007,13 @@ def _head_features(
     """
     :func:`head_features`, and the feature columns its standardisation only centred.
 
-    The list is that of :func:`_standardise` for the call that produced the
-    matrix, recorded as a line's ``feature_constant_columns``; empty if
-    ``standardise`` is false.
+    The list is that of :func:`standardise_with_centred_columns` for the call
+    that produced the matrix, recorded as a line's ``feature_constant_columns``;
+    empty if ``standardise`` is false.
     """
     if not standardise:
         return features, []
-    return _standardise(features, split.real_train)
+    return standardise_with_centred_columns(features, split.real_train)
 
 
 # ---------------------------------------------------------------------------
