@@ -602,6 +602,11 @@ class TestGrid:
                 dict(inner_folds=2.5, n_trials=0),
                 "inner_folds must be an integer, >= 2 with n_trials >= 1; got 2.5.",
             ),
+            # with tuning, the bound refuses True by itself; without, only the bool check does
+            (
+                dict(inner_folds=True, n_trials=0),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got True.",
+            ),
             (
                 dict(max_separation_rows=math.nan),
                 "max_separation_rows must be an integer >= 3 or None; got nan.",
