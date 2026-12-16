@@ -670,6 +670,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes to Aquila's 1 ns `timeResolution`, the step a device runs. It is the `float` nearest
   a multiple of 0.001 µs, so `step < AQUILA_LIMITS.min_time_step` compares exactly. It needs
   no Braket SDK (#853, #858)
+- `hqnn_forge.preprocessing.standardise_features(features, fit_rows)`: every column centred
+  and scaled by its mean and population standard deviation on the fitting rows, a column
+  constant there up to rounding only centred. The rule, and its bound with the derivation in
+  the docstring, are those of `examples/benchmark_rydberg_features.py` (#580, #682); see
+  *Fixed* for `run_benchmark` (#615, #877)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
@@ -1332,6 +1337,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cache refuses a directory with a message that names `--no-cache`, and `--prune-cache`
   refuses to prune. An edit of the script between Python reading it and the first digest is
   still not seen (#574, #875)
+- `run_benchmark` standardises every fold and every tuning trial with
+  `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
+  to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
+  It used to be divided by that σ, which made its rounding noise a feature of unit variance in
+  both models' training. Results change only on datasets with such a column. On other columns the float64
+  values can differ in the last bits (the column sums are now pairwise), and the float32
+  inputs the models train on were identical on every dataset checked.
+  `examples/does_the_quantum_layer_help.py` imports the function from the library instead of
+  from the Rydberg benchmark script, so it runs on its own (#615, #877)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
