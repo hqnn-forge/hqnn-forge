@@ -1314,7 +1314,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value. `n_atoms=True` ran a one-atom register, a NaN grid value failed only once its grid
   point was reached, and the other counts failed late inside torch, PennyLane or
   scikit-learn. A count whose bound binds only with arm D or with tuning must be an integer
-  without them too; every integer accepted before still is, NumPy integers included (#638)
+  without them too; every integer accepted before still is, NumPy integers included (#638,
+  #872)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
