@@ -23,6 +23,8 @@ import pennylane as qml
 import pytest
 import torch
 from torch.autograd import forward_ad
+from torch.overrides import TorchFunctionMode
+from torch.utils._pytree import tree_flatten
 
 from hqnn_forge.rydberg import DEFAULT_C6, MAX_ATOMS, AtomRegister, rydberg_hamiltonian
 
@@ -941,6 +943,39 @@ def device_refusal(first: str, first_device: str, second: str, second_device: st
     )
 
 
+class OneDevicePerCall(TorchFunctionMode):
+    """
+    Records each torch call given tensors on two devices, a 0-d CPU tensor excepted.
+
+    That is the pair torch refuses on real devices; the meta device does not
+    refuse it in every operation (``matmul`` takes a CPU operand), so a test on
+    meta reads the record instead.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.mixed: list[tuple[str, list[str]]] = []
+
+    def __torch_function__(
+        self,
+        func: Callable[..., Any],
+        types: Any,
+        args: tuple[Any, ...] = (),
+        kwargs: dict[str, Any] | None = None,
+    ) -> Any:
+        kwargs = kwargs or {}
+        leaves, _ = tree_flatten((args, kwargs))
+        devices = {
+            str(leaf.device)
+            for leaf in leaves
+            if isinstance(leaf, torch.Tensor)
+            and not (leaf.ndim == 0 and leaf.device.type == "cpu")
+        }
+        if len(devices) > 1:
+            self.mixed.append((getattr(func, "__name__", repr(func)), sorted(devices)))
+        return func(*args, **kwargs)
+
+
 class TestDevices:
     """
     #528: ``omega``, ``delta`` and ``phase`` follow torch's rule for one computation.
@@ -1101,8 +1136,10 @@ class TestDevices:
         The meta device holds no values, so the finiteness check, which reads
         them, is left out; the rest runs as on a GPU.  A body that kept the
         device of ``delta`` (a CPU list here) fails here on CI, which has no
-        GPU.  Meta's ``matmul`` does not compare devices, so an interaction
-        matrix left on the CPU is caught only by the CUDA test below.
+        GPU.  Meta's ``matmul`` does not compare devices, so every torch call
+        of the body is watched for tensors on two devices, a 0-d CPU tensor
+        excepted as in torch: an interaction matrix left on the CPU fails
+        here too, not only in the CUDA test below.
         """
         import hqnn_forge.rydberg.hamiltonian as hamiltonian
         from hqnn_forge.rydberg.register import _real_tensor
@@ -1111,7 +1148,9 @@ class TestDevices:
             return _real_tensor(value, name, detached=detached)
 
         monkeypatch.setattr(hamiltonian, "_finite_tensor", unchecked)
-        h = rydberg_hamiltonian(self.CHAIN, c6=self.C6, **arguments)
+        with OneDevicePerCall() as calls:
+            h = rydberg_hamiltonian(self.CHAIN, c6=self.C6, **arguments)
+        assert calls.mixed == []
         assert h.device.type == "meta"
         assert h.dtype == C128
         assert tuple(h.shape) == shape
