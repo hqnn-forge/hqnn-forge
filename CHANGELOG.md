@@ -1266,6 +1266,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order of the heads, that has it, as B's are since #861. Only lines put together by hand are
   affected (the runner writes every head of A at every grid point): every committed result
   prints what it printed before (#863, #866)
+- `hqnn_forge.rydberg` names the argument when it refuses input it cannot convert: `None`, text
+  or other objects for `positions`, `omega`, `delta`, `phase` or `X` raise
+  `TypeError: <name> must hold real numbers`, and a ragged list
+  `ValueError: <name> must be rectangular`, where NumPy or torch raised. An `int` beyond the
+  float range (`10**400`) is refused with the documented `ValueError` instead of an
+  `OverflowError`, and one beyond `int64` but in range is read as its float. A NumPy array is
+  copied, so a read-only one no longer warns. `blockade_radius` refuses a `c6/omega` that
+  overflows or underflows (it returned `inf` or 0), `interaction_matrix` reports the distance
+  of a pair too close for `float64` (it printed 0 µm for atoms `1e-200` µm apart), and
+  `RydbergFeatureMap` names `encoding` for a wrong key of an `encoding` dict (#527, #867)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
