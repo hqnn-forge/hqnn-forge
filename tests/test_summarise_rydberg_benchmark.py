@@ -791,12 +791,19 @@ def test_a_measures_are_read_from_the_heads_of_a_in_order_then_its_other_heads()
     (#861), from the first other head of arm A in sorted order: with ``heads`` ``linear``,
     ``mlp`` the row of ``V/Ω = 1`` is ``linear``'s and that of ``V/Ω = 10`` ``mlp``'s;
     with ``mlp`` first both are ``mlp``'s; with ``linear`` alone, ``V/Ω = 10`` falls back
-    to ``mlp``.  Reading every row from ``heads[0]`` raised ``KeyError`` in the first and
-    third case.
+    to ``mlp``, not to ``rf`` (Fisher ratio 0.25 at ``V/Ω = 10`` only, its lines first),
+    which sorts after it.  Reading every row from ``heads[0]`` raised ``KeyError`` in the
+    first and third case.
     """
     a = [r for r in _records() if r["arm"] == "A"]
     mlp_train = {**MEASURES, "fisher_ratio": 0.125}
+    rf_train = {**MEASURES, "fisher_ratio": 0.25}
     records = [
+        *[
+            {**r, "head": "rf", "separation": {"train": rf_train, "test": dict(MEASURES)}}
+            for r in a
+            if r["v_over_omega"] == 10.0
+        ],
         *[r for r in _records() if r["arm"] == "B"],
         *[r for r in a if r["v_over_omega"] == 1.0],
         *[
