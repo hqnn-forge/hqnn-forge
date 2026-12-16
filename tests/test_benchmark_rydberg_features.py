@@ -529,6 +529,116 @@ class TestGrid:
                 dict(search_space={"patience": (2.5,)}),
                 "search_space['patience'] values must be >= 1 or None; got [2.5].",
             ),
+            # #638: every count field, NaN, a float and True
+            (
+                dict(n_atoms=math.nan),
+                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got nan.",
+            ),
+            (
+                dict(n_atoms=2.5),
+                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 2.5.",
+            ),
+            (
+                dict(n_atoms=True),
+                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got True.",
+            ),
+            (dict(shots=math.nan), "shots must be >= 1 or None; got nan."),
+            (dict(shots=2.5), "shots must be >= 1 or None; got 2.5."),
+            (dict(shots=True), "shots must be >= 1 or None; got True."),
+            (dict(shots=0), "shots must be >= 1 or None; got 0."),
+            (dict(hidden=math.nan), "hidden must be >= 1; got nan."),
+            (dict(hidden=2.5), "hidden must be >= 1; got 2.5."),
+            (dict(hidden=True), "hidden must be >= 1; got True."),
+            (dict(hidden=0), "hidden must be >= 1; got 0."),
+            (
+                dict(circuit_layers=math.nan),
+                "circuit_layers must be an integer, >= 1 with arm D; got nan.",
+            ),
+            (
+                dict(circuit_layers=2.5),
+                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+            ),
+            (
+                dict(circuit_layers=True),
+                "circuit_layers must be an integer, >= 1 with arm D; got True.",
+            ),
+            (dict(circuit_layers=0), "circuit_layers must be an integer, >= 1 with arm D; got 0."),
+            (
+                dict(circuit_layers=2.5, arms=("A", "C")),
+                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+            ),
+            (dict(n_splits=math.nan), "n_splits must be >= 2; got nan."),
+            (dict(n_splits=2.5), "n_splits must be >= 2; got 2.5."),
+            (dict(n_splits=True), "n_splits must be >= 2; got True."),
+            (dict(n_splits=1), "n_splits must be >= 2; got 1."),
+            (dict(validation_folds=math.nan), "validation_folds must be >= 2; got nan."),
+            (dict(validation_folds=2.5), "validation_folds must be >= 2; got 2.5."),
+            (dict(validation_folds=True), "validation_folds must be >= 2; got True."),
+            (dict(validation_folds=1), "validation_folds must be >= 2; got 1."),
+            (dict(max_folds=math.nan), "max_folds must lie in [1, 10] or be None; got nan."),
+            (dict(max_folds=2.5), "max_folds must lie in [1, 10] or be None; got 2.5."),
+            (dict(max_folds=True), "max_folds must lie in [1, 10] or be None; got True."),
+            (dict(max_folds=11), "max_folds must lie in [1, 10] or be None; got 11."),
+            (dict(n_trials=math.nan), "n_trials must be >= 0; got nan."),
+            (dict(n_trials=2.5), "n_trials must be >= 0; got 2.5."),
+            (dict(n_trials=True), "n_trials must be >= 0; got True."),
+            (
+                dict(inner_folds=math.nan),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got nan.",
+            ),
+            (
+                dict(inner_folds=2.5),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got 2.5.",
+            ),
+            (
+                dict(inner_folds=True),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got True.",
+            ),
+            (
+                dict(inner_folds=1),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got 1.",
+            ),
+            (
+                dict(inner_folds=2.5, n_trials=0),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got 2.5.",
+            ),
+            (
+                dict(max_separation_rows=math.nan),
+                "max_separation_rows must be an integer >= 3 or None; got nan.",
+            ),
+            (
+                dict(max_separation_rows=2.5),
+                "max_separation_rows must be an integer >= 3 or None; got 2.5.",
+            ),
+            (
+                dict(max_separation_rows=True),
+                "max_separation_rows must be an integer >= 3 or None; got True.",
+            ),
+            # #638: NaN and inf in each grid list
+            (
+                dict(v_over_omega=(math.nan,)),
+                "v_over_omega needs finite values > 0; got (nan,).",
+            ),
+            (
+                dict(v_over_omega=(1.0, math.inf)),
+                "v_over_omega needs finite values > 0; got (1.0, inf).",
+            ),
+            (
+                dict(gamma_over_omega=(0.1, math.nan)),
+                "gamma_over_omega needs finite values >= 0; got (0.1, nan).",
+            ),
+            (
+                dict(gamma_over_omega=(math.inf,)),
+                "gamma_over_omega needs finite values >= 0; got (inf,).",
+            ),
+            (
+                dict(v_over_omega=(1.0, 0.0)),
+                "v_over_omega needs finite values > 0; got (1.0, 0.0).",
+            ),
+            (
+                dict(gamma_over_omega=(-0.1,)),
+                "gamma_over_omega needs finite values >= 0; got (-0.1,).",
+            ),
         ],
     )
     def test_refused_settings_name_the_setting_and_the_value(
@@ -536,7 +646,9 @@ class TestGrid:
     ) -> None:
         """
         #540, #605: values ``train_model`` or Adam would take late, or not at all, are refused
-        here.
+        here.  #638: so are counts that torch, PennyLane or scikit-learn would refuse late, a
+        ``bool`` taken as a count, and grid values that the feature map refuses only once
+        their grid point is reached.
         """
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             bench.Settings(**changes)
@@ -585,6 +697,29 @@ class TestGrid:
         assert bench.Settings(n_atoms=10).n_atoms == 10
         assert bench.Settings(circuit_layers=0, arms=("A", "C")).circuit_layers == 0
         assert bench.Settings(shots=1, patience=None, max_epochs=1).shots == 1
+        assert bench.Settings(n_trials=0, inner_folds=1).inner_folds == 1
+        assert bench.Settings(n_trials=0, inner_folds=0).inner_folds == 0
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("n_atoms", np.int64(5)),
+            ("shots", np.int64(50)),
+            ("hidden", np.int64(6)),
+            ("circuit_layers", np.int64(3)),
+            ("n_splits", np.int64(6)),
+            ("validation_folds", np.int64(3)),
+            ("max_folds", np.int64(2)),
+            ("n_trials", np.int64(1)),
+            ("inner_folds", np.int64(2)),
+            ("max_separation_rows", np.int64(500)),
+        ],
+    )
+    def test_numpy_integer_counts_are_accepted(self, key: str, value: np.int64) -> None:
+        """#638: a NumPy integer is a valid count, stored as given."""
+        stored = getattr(bench.Settings(**{key: value}), key)
+        assert type(stored) is np.int64
+        assert stored == value
 
 
 # ---------------------------------------------------------------------------

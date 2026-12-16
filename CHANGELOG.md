@@ -1307,6 +1307,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hqnn_forge.rydberg` refuses a tensor on MPS for `positions`, `omega`, `delta`, `phase` or `X`
   with `TypeError: <name> must be on a device with float64 …`, naming `.cpu()`, where torch's
   own `TypeError` for the conversion to `float64`, which MPS lacks, named no argument (#528, #869)
+- `Settings` of `examples/benchmark_rydberg_features.py` refuses NaN, a float or a `bool` as
+  `n_atoms`, `shots`, `hidden`, `circuit_layers`, `n_splits`, `validation_folds`,
+  `max_folds`, `n_trials` or `inner_folds`, and NaN or `inf` in `v_over_omega` or
+  `gamma_over_omega` (`--v-over-omega nan`), with a `ValueError` naming the setting and the
+  value. `n_atoms=True` ran a one-atom register, a NaN grid value failed only once its grid
+  point was reached, and the other counts failed late inside torch, PennyLane or
+  scikit-learn. A count whose bound binds only with arm D or with tuning must be an integer
+  without them too; every integer accepted before still is, NumPy integers included (#638)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

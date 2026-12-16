@@ -1426,10 +1426,18 @@ class Settings:
     """
     Every setting of a run; recorded in each line as ``settings``.
 
+    The counts (``n_atoms``, ``shots``, ``hidden``, ``circuit_layers``,
+    ``n_splits``, ``max_folds``, ``validation_folds``, ``max_epochs``,
+    ``batch_size``, ``patience``, ``n_trials``, ``inner_folds`` and
+    ``max_separation_rows``) are each a :class:`numbers.Integral` other than
+    ``bool`` (a NumPy integer is stored as given), or ``None`` where stated,
+    within the bound given below.  A count whose bound binds only with an arm
+    or with tuning must still be an integer without it (#638).
+
     Attributes
     ----------
     n_atoms:
-        Atoms ``N`` of the array: the number of PCA components, of inputs
+        Atoms ``N >= 1`` of the array: the number of PCA components, of inputs
         and of qubits of arm D.  At most :data:`~hqnn_forge.rydberg.MAX_ATOMS`
         (10) with arm A or B, the Rydberg maps' limit, and at most
         :data:`~hqnn_forge.encoding.AUTO_BACKPROP_MAX_QUBITS` (12) with arm
@@ -1456,7 +1464,8 @@ class Settings:
     c6:
         ``C6`` in rad/µs · µm⁶.
     v_over_omega, gamma_over_omega:
-        The values whose product is the grid; ``V/Ω > 0``, ``γ/Ω >= 0``.
+        The values whose product is the grid, each finite; ``V/Ω > 0``,
+        ``γ/Ω >= 0``.
     geometries:
         A non-empty tuple of distinct :data:`GEOMETRIES`, each run over the
         whole grid.  Default ``("chain",)``.  With arm A or B, ``"ring"``
@@ -1472,8 +1481,8 @@ class Settings:
         docstring).  Not scaled with ``omega_t``: ``200 · omega_t/π`` keeps
         the step of the default (#810).
     shots:
-        ``None`` for exact features, or the bitstrings per sample, each
-        feature matrix drawn from a stream of its own ("Measurement" in the
+        ``None`` for exact features, or the bitstrings per sample (``>= 1``),
+        each feature matrix drawn from a stream of its own ("Measurement" in the
         module docstring).
     readout_error:
         ``None`` (default) for a readout without error, or the detection
@@ -1537,17 +1546,19 @@ class Settings:
     arms:
         A subset of :data:`ARMS`.
     hidden:
-        Hidden width of the MLP head.
+        Hidden width of the MLP head, ``>= 1``.
     standardise:
         Whether every head except ``D-hybrid``'s sees its features
         standardised on the fold's real training rows (step 4 of the
         module docstring) or as the map returns them.  Default ``True``.
     circuit_layers:
-        Variational layers of arm D's circuit.
+        Variational layers of arm D's circuit, ``>= 1`` with arm D.
     n_splits, max_folds:
-        Outer folds, and how many of them are run (``None``: all).
+        Outer folds, ``>= 2``, and how many of them are run, in
+        ``[1, n_splits]`` (``None``: all).
     validation_folds:
-        One ``validation_folds``-th of a training part is the validation split.
+        One ``validation_folds``-th of a training part is the validation
+        split, ``>= 2``.
     loss:
         A key of :data:`LOSSES`.
     lr, max_epochs, batch_size, patience:
@@ -1558,8 +1569,9 @@ class Settings:
         (``--patience 0``, recorded as ``null``; a negative ``--patience`` is a
         command-line error).
     n_trials, inner_folds, search_space:
-        The tuning budget (0 trials: no tuning) and its search space; its
-        values are held to the bounds above.
+        The tuning budget, ``>= 0`` (0 trials: no tuning), its inner folds,
+        ``>= 2`` with ``n_trials >= 1``, and its search space; its values are
+        held to the bounds above.
     n_samples:
         Samples of the positive control.
     drop_duplicates:
@@ -1633,30 +1645,41 @@ class Settings:
         bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
         if "D" in self.arms:
             bounds.append(AUTO_BACKPROP_MAX_QUBITS)
-        if self.n_atoms < 1 or (bounds and self.n_atoms > min(bounds)):
+        # A count is a numbers.Integral, not a bool (#638): NaN and floats fail the type check,
+        # where a comparison with the bound would let NaN through.  A bound that binds only with
+        # an arm or with tuning leaves the type check in place.
+        if not _positive_integer(self.n_atoms) or (bounds and self.n_atoms > min(bounds)):
             raise ValueError(
                 f"n_atoms must be >= 1, <= {MAX_ATOMS} with arm A or B and "
-                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms}."
+                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms!r}."
             )
-        if self.shots is not None and self.shots < 1:
-            raise ValueError(f"shots must be None or >= 1; got {self.shots}.")
+        if self.shots is not None and not _positive_integer(self.shots):
+            raise ValueError(f"shots must be >= 1 or None; got {self.shots!r}.")
         if not isinstance(self.correlations, bool):
             # A TypeError, as the map raises it; named before any dataset is loaded.
             raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
-        if self.hidden < 1:
-            raise ValueError(f"hidden must be >= 1; got {self.hidden}.")
-        if "D" in self.arms and self.circuit_layers < 1:
-            raise ValueError(f"circuit_layers must be >= 1; got {self.circuit_layers}.")
+        if not _positive_integer(self.hidden):
+            raise ValueError(f"hidden must be >= 1; got {self.hidden!r}.")
+        layers = self.circuit_layers
+        if not _integer(layers) or ("D" in self.arms and layers < 1):
+            raise ValueError(
+                f"circuit_layers must be an integer, >= 1 with arm D; got {layers!r}."
+            )
         # Also where tuning overrides them: a refused default should not depend on --trials.
         defaults = self.defaults
         for key, (predicate, bound) in TRAINING_SETTING_RULES.items():
             value = defaults[key]
             if not predicate(value):
                 raise ValueError(f"{key} must be {bound}; got {value!r}.")
-        if not self.v_over_omega or min(self.v_over_omega) <= 0:
-            raise ValueError(f"v_over_omega needs values > 0; got {self.v_over_omega}.")
-        if not self.gamma_over_omega or min(self.gamma_over_omega) < 0:
-            raise ValueError(f"gamma_over_omega needs values >= 0; got {self.gamma_over_omega}.")
+        # isfinite first: a comparison with NaN is false, so NaN would pass either bound.
+        if not self.v_over_omega or not all(math.isfinite(v) and v > 0 for v in self.v_over_omega):
+            raise ValueError(f"v_over_omega needs finite values > 0; got {self.v_over_omega}.")
+        if not self.gamma_over_omega or not all(
+            math.isfinite(g) and g >= 0 for g in self.gamma_over_omega
+        ):
+            raise ValueError(
+                f"gamma_over_omega needs finite values >= 0; got {self.gamma_over_omega}."
+            )
         unknown = sorted(set(self.arms) - set(ARMS))
         if unknown or not self.arms:
             raise ValueError(f"arms must be a non-empty subset of {list(ARMS)}; got {self.arms}.")
@@ -1686,14 +1709,26 @@ class Settings:
                 grid_shape(self.n_atoms, self.grid_cols)
         if self.loss not in LOSSES:
             raise ValueError(f"loss must be one of {sorted(LOSSES)}; got {self.loss!r}.")
-        if self.n_splits < 2 or self.validation_folds < 2:
-            raise ValueError("n_splits and validation_folds must be >= 2.")
-        if self.max_folds is not None and not 1 <= self.max_folds <= self.n_splits:
-            raise ValueError(f"max_folds must lie in [1, {self.n_splits}]; got {self.max_folds}.")
-        if self.n_trials < 0:
-            raise ValueError(f"n_trials must be >= 0; got {self.n_trials}.")
-        if self.n_trials and self.inner_folds < 2:
-            raise ValueError(f"inner_folds must be >= 2; got {self.inner_folds}.")
+        for name, folds in (
+            ("n_splits", self.n_splits),
+            ("validation_folds", self.validation_folds),
+        ):
+            if not (_integer(folds) and folds >= 2):
+                raise ValueError(f"{name} must be >= 2; got {folds!r}.")
+        max_folds = self.max_folds
+        if max_folds is not None and not (
+            _positive_integer(max_folds) and max_folds <= self.n_splits
+        ):
+            raise ValueError(
+                f"max_folds must lie in [1, {self.n_splits}] or be None; got {max_folds!r}."
+            )
+        if not (_integer(self.n_trials) and self.n_trials >= 0):
+            raise ValueError(f"n_trials must be >= 0; got {self.n_trials!r}.")
+        inner = self.inner_folds
+        if not _integer(inner) or (self.n_trials and inner < 2):
+            raise ValueError(
+                f"inner_folds must be an integer, >= 2 with n_trials >= 1; got {inner!r}."
+            )
         untunable = sorted(set(self.search_space) - TUNABLE)
         if untunable:
             raise ValueError(f"{untunable} cannot be tuned; choose from {sorted(TUNABLE)}.")
