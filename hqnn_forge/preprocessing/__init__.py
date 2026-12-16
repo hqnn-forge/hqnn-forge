@@ -13,6 +13,7 @@ smote             SMOTE oversampling of a binary minority class.
 oversample_fold   SMOTE one fold's training rows only; validation rows untouched.
 iter_folds        Stratified folds with fold-safe oversampling.
 Fold, SmoteResult  Result types of the above.
+standardise_features  Columns standardised on fitting rows; constant up to rounding only centred.
 """
 
 from hqnn_forge.preprocessing.cv import (
@@ -24,6 +25,7 @@ from hqnn_forge.preprocessing.cv import (
     stratified_kfold,
 )
 from hqnn_forge.preprocessing.pca_normalizer import EIGENVALUE_GAP_WARN, PCANormalizer
+from hqnn_forge.preprocessing.standardise import standardise_features
 
 __all__: list[str] = [
     "EIGENVALUE_GAP_WARN",
@@ -33,5 +35,6 @@ __all__: list[str] = [
     "iter_folds",
     "oversample_fold",
     "smote",
+    "standardise_features",
     "stratified_kfold",
 ]

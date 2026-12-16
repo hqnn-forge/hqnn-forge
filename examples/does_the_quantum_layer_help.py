@@ -17,10 +17,6 @@ Requires the scikit-learn extra:
 
     pip install "hqnn-forge[sklearn]"
 
-This script imports ``standardise_features`` from
-``benchmark_rydberg_features.py`` in the same folder, so run it from
-the repository or copy it together with that file.
-
 Usage
 -----
     python examples/does_the_quantum_layer_help.py
@@ -32,7 +28,6 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from benchmark_rydberg_features import standardise_features
 
 from hqnn_forge.evaluation import (
     find_optimal_threshold,
@@ -41,7 +36,7 @@ from hqnn_forge.evaluation import (
     rank_biserial_correlation,
     wilcoxon_signed_rank,
 )
-from hqnn_forge.preprocessing import smote, stratified_kfold
+from hqnn_forge.preprocessing import smote, standardise_features, stratified_kfold
 from hqnn_forge.sklearn import HybridClassifierEstimator
 from hqnn_forge.training import train_model
 from hqnn_forge.utils import FocalLoss, classical_baseline
@@ -80,9 +75,9 @@ def standardise(
     """Standardise rows using only the fitting rows' statistics.
 
     Statistics computed over test rows would leak them into training,
-    making the test score optimistic. Reuses ``standardise_features``,
-    including its rounding-aware constant-column rule, so near-constant
-    columns are only centred.
+    making the test score optimistic. Uses the library's
+    ``standardise_features``, the standardisation ``run_benchmark`` applies,
+    so a column constant on the fitting rows up to rounding is only centred.
     """
     scaled = standardise_features(features, fit_rows)
     return [scaled[rows] for rows in (fit_rows, *other_rows)]

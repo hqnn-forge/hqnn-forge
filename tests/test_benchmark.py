@@ -28,6 +28,7 @@ from hqnn_forge.evaluation import (
     wilcoxon_signed_rank,
 )
 from hqnn_forge.models import HybridBinaryClassifier, LinearClassifier
+from hqnn_forge.preprocessing import standardise_features
 
 N_SPLITS = 4
 
@@ -165,7 +166,7 @@ class TestSameFoldsForBoth:
         differs_at_half = False
         for fold, call in zip(result.folds, captured):
             train_part = np.sort(np.concatenate([fold.train_idx, fold.val_idx]))
-            X_fold = benchmark._standardise(X, train_part)
+            X_fold = standardise_features(X, train_part)
             prob = call["module"].predict_proba(
                 torch.from_numpy(X_fold[fold.test_idx].astype(np.float32))
             )
@@ -203,9 +204,22 @@ class TestNoLeakage:
 
     def test_scaling_uses_the_training_part_only(self) -> None:
         X = np.array([[0.0, 5.0], [2.0, 5.0], [100.0, 7.0]])
-        scaled = benchmark._standardise(X, np.array([0, 1]))
+        scaled = standardise_features(X, np.array([0, 1]))
         np.testing.assert_allclose(scaled[:2, 0], [-1.0, 1.0])
         np.testing.assert_allclose(scaled[2], [99.0, 2.0])  # constant column only centred
+
+    def test_scaling_is_standardise_features_on_the_training_part(
+        self, captured: list[dict[str, Any]]
+    ) -> None:
+        # The library's one standardisation (#615), fitted on the training part.
+        X, y = _data()
+        result = _run({"a": (X, y)}, oversample=False)
+        for fold, call in zip(result.folds, captured):
+            train_part = np.concatenate([fold.train_idx, fold.val_idx])
+            scaled = standardise_features(X, train_part).astype(np.float32)
+            X_train, _, X_val, _ = call["tensors"]
+            torch.testing.assert_close(X_train, torch.from_numpy(scaled[fold.train_idx]))
+            torch.testing.assert_close(X_val, torch.from_numpy(scaled[fold.val_idx]))
 
     def test_oversampling_adds_only_training_rows(self, captured: list[dict[str, Any]]) -> None:
         result = _run({"a": _data()})
@@ -220,6 +234,87 @@ class TestNoLeakage:
         for fold, call in zip(result.folds, captured):
             assert fold.n_synthetic == 0
             assert call["tensors"][0].shape[0] == fold.train_idx.size
+
+
+#: One unit in the last place of 1.5 (and of every float64 in [1, 2)).
+ULP = 2.0**-52
+
+
+def _near_constant_data(seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """``_data`` with a column 0 of ``1.5`` and ``1.5 ± 2⁻⁵²`` in front (#615)."""
+    X, y = _data(seed)
+    steps = np.random.default_rng(615 + seed).integers(-1, 2, size=y.size)
+    return np.column_stack([1.5 + steps * ULP, X]), y
+
+
+class TestNearConstantColumn:
+    """
+    A column constant on the fitting rows up to rounding is only centred (#615).
+
+    Column 0 is ``1.5`` and ``1.5 ± 2⁻⁵²``.  On ``n ≤ 128`` fitting rows its
+    computed variance is at most ``(2⁻⁵²)²``, far below the rounding bound
+    ``(2 ceil(log2 n) ε · 1.5)² ≥ (2 · 6 · 1.5)² ε²`` of
+    :func:`~hqnn_forge.preprocessing.standardise_features`, so every row ``r``
+    the models see becomes ``X[r, 0] − c`` for one ``c`` per standardisation.
+    The trainer gets float32, which holds ``X[r, 0] − c`` (a small multiple of
+    ``2⁻⁵²``) exactly, so ``X[r, 0] − z_r`` recovers ``c`` without rounding.
+    By the docstring's derivation the computed mean is within
+    ``δ = 25 (ε/2) · 1.5`` of the exact mean for ``n ≤ 128``.  Under the
+    ``σ == 0`` rule the column is divided by its ``σ`` (a fraction of
+    ``2⁻⁵²``) instead and its rounding noise becomes values of order 1, so no
+    single ``c`` fits.
+    """
+
+    @staticmethod
+    def _check(
+        X: np.ndarray,
+        fit_rows: np.ndarray,
+        seen: list[tuple[np.ndarray, torch.Tensor]],
+    ) -> None:
+        from sklearn.preprocessing import StandardScaler
+
+        assert 0 < X[fit_rows, 0].var() and fit_rows.size <= 128
+        exact_mean = math.fsum(X[fit_rows, 0]) / fit_rows.size
+        rows = np.concatenate([r for r, _ in seen])
+        got = torch.cat([t for _, t in seen]).double().numpy()
+        offsets = np.unique(X[rows, 0] - got[:, 0])
+        assert offsets.size == 1, offsets
+        assert abs(offsets[0] - exact_mean) <= 25 * (ULP / 2) * 1.5 + ULP
+        np.testing.assert_array_equal(got[:, 0], X[rows, 0] - offsets[0])
+        # The other columns are scaled as StandardScaler fitted on the same rows
+        # scales them: equal up to one float32 rounding step (relative 2⁻²³).
+        expected = StandardScaler().fit(X[fit_rows]).transform(X[rows])[:, 1:]
+        np.testing.assert_allclose(got[:, 1:], expected.astype(np.float32), rtol=2.0**-23, atol=0)
+
+    def test_every_fold_only_centres_it(self, captured: list[dict[str, Any]]) -> None:
+        X, y = _near_constant_data()
+        result = _run({"a": (X, y)}, oversample=False)
+        assert len(captured) == len(result.folds) == 2 * N_SPLITS
+        for fold, call in zip(result.folds, captured):
+            train_part = np.concatenate([fold.train_idx, fold.val_idx])
+            X_train, _, X_val, _ = call["tensors"]
+            self._check(X, train_part, [(fold.train_idx, X_train), (fold.val_idx, X_val)])
+
+    def test_every_tuning_trial_only_centres_it(
+        self, monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]]
+    ) -> None:
+        trials: list[tuple[int, np.ndarray, np.ndarray]] = []
+        real = benchmark._evaluate_config
+
+        def spy(
+            model_name: str, hybrid: Any, X: Any, y: Any, fit: Any, val: Any, *a: Any, **k: Any
+        ) -> float:
+            trials.append((len(captured), np.asarray(fit), np.asarray(val)))
+            return real(model_name, hybrid, X, y, fit, val, *a, **k)
+
+        monkeypatch.setattr(benchmark, "_evaluate_config", spy)
+        X, y = _near_constant_data()
+        tuning = benchmark.Tuning(n_trials=2, search_spaces=SPACES, inner_folds=2)
+        _run({"a": (X, y)}, n_splits=2, max_epochs=1, tuning=tuning, oversample=False)
+        assert len(trials) == 2 * (2 * 2 * 2)  # folds x models x trials x inner folds
+        for index, fit, val in trials:
+            X_fit, _, X_val, _ = captured[index]["tensors"]
+            self._check(X, fit, [(fit, X_fit), (val, X_val)])
 
 
 class TestReportedStatistics:

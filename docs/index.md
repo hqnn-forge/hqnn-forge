@@ -37,7 +37,7 @@ reference, generated from the docstrings.
 | [`hqnn_forge.evaluation`](api/evaluation.md) | Metrics, threshold search, statistical tests, [plots](api/evaluation.plots.md) |
 | [`hqnn_forge.training`](api/training.md) | The training loop |
 | [`hqnn_forge.data`](api/data.md) | Dataset loaders |
-| [`hqnn_forge.preprocessing`](api/preprocessing.md) | PCA, cross-validation and fold-safe SMOTE |
+| [`hqnn_forge.preprocessing`](api/preprocessing.md) | PCA, standardisation, cross-validation and fold-safe SMOTE |
 | [`hqnn_forge.sklearn`](api/sklearn.md) | The scikit-learn estimator |
 | [`hqnn_forge.utils`](api/utils.md) | Losses, checkpoints, ablation, evaluation-mode helper |
 | [`hqnn_forge.circuits`](api/circuits.md) | Ansatz primitives |

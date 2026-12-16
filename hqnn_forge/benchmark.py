@@ -15,7 +15,9 @@ every fold the hybrid model and its control (:func:`classical_baseline`,
 matched to the hybrid's live parameter count) get exactly the same:
 
 * **Scaling.**  Features are standardised with the mean and standard deviation
-  of the fold's training part only, then applied to every row of the fold.
+  of the fold's training part only, then applied to every row of the fold
+  (:func:`~hqnn_forge.preprocessing.standardise_features`, so a column
+  constant there up to rounding is only centred).
 * **Validation split.**  The training part is split once more, stratified: one
   ``validation_folds``-th is held out for early stopping and threshold tuning.
   It holds only real rows.
@@ -108,7 +110,7 @@ from hqnn_forge.evaluation import (
 )
 from hqnn_forge.models import BinaryClassifierBase, HybridBinaryClassifier
 from hqnn_forge.noise import Position, apply_depolarizing_noise, validate_noise
-from hqnn_forge.preprocessing import oversample_fold, stratified_kfold
+from hqnn_forge.preprocessing import oversample_fold, standardise_features, stratified_kfold
 from hqnn_forge.training import train_model
 from hqnn_forge.utils import FocalLoss, classical_baseline
 
@@ -350,16 +352,6 @@ def _device_name(model: nn.Module) -> str | None:
 
 def _import_path(obj: object) -> str:
     return f"{getattr(obj, '__module__', '?')}.{getattr(obj, '__qualname__', repr(obj))}"
-
-
-def _standardise(
-    X: npt.NDArray[np.float64], rows: npt.NDArray[np.intp]
-) -> npt.NDArray[np.float64]:
-    """``X`` scaled by the mean and std of ``X[rows]``; constant columns only centred."""
-    mean = X[rows].mean(axis=0)
-    std = X[rows].std(axis=0)
-    std[std == 0] = 1.0
-    return (X - mean) / std
 
 
 def _seeds(root: np.random.SeedSequence, n: int) -> list[int]:
@@ -729,7 +721,7 @@ def _evaluate_config(
     row indices, so what it sees can be checked.  Early stopping and the
     threshold use ``val_rows`` too; that favours neither model.
     """
-    X_fold = _standardise(X, fit_rows)
+    X_fold = standardise_features(X, fit_rows)
     if oversample:
         fold = oversample_fold(X_fold, y, fit_rows, val_rows, random_state=seed, **smote_options)
         X_fit, y_fit = fold.X_train, np.asarray(fold.y_train, dtype=np.int64)
@@ -1044,7 +1036,7 @@ def run_benchmark(
                 y[train_part], validation_folds, random_state=inner_seed
             )[0]
             train_idx, val_idx = train_part[inner_tr], train_part[inner_va]
-            X_fold = _standardise(X, train_part)
+            X_fold = standardise_features(X, train_part)
             if oversample:
                 fold = oversample_fold(
                     X_fold, y, train_idx, val_idx, random_state=smote_seed, **smote_options
