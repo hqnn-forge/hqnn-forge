@@ -914,14 +914,15 @@ torch and ``hqnn_forge``, which follow the standard-library ones
 datasets load or the features are computed does not rename the entries of
 the code the run has loaded.  One saved while the imports run (the package
 is read while PennyLane is imported) makes the two digests differ, and a
-directory is refused with a message that names ``--no-cache`` (#574).  What
-is left is an edit of this script between Python reading it and the first
-digest: both digests then hash the new script while the process runs the
-old one.  In a process that imported ``hqnn_forge`` before this script (as
-the tests do), the package was read before either digest too.  A package
-without source files, or with a module that is not source, cannot be
-fingerprinted and is refused; ``--no-cache`` runs there.  Entries of other
-versions or code stay in the directory under their own names until pruned.  ``--prune-cache``
+directory is refused with a message that names ``--no-cache``;
+``--prune-cache`` stops with one that says why (#574).  What is left is an
+edit of this script between Python reading it and the first digest: both
+digests then hash the new script while the process runs the old one.  In a
+process that imported ``hqnn_forge`` before this script (as the tests do),
+the package was read before either digest too.  A package without source
+files, or with a module that is not source, cannot be fingerprinted and is
+refused; ``--no-cache`` runs there.  Entries of other versions or code stay
+in the directory under their own names until pruned.  ``--prune-cache``
 (:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``,
 key environment or distributions differ from the running process (and entries
 from before #542, which store none), reports the files and
@@ -1297,10 +1298,9 @@ def code_fingerprint(files: Mapping[str, Path] | None = None) -> str:
     with ``json`` the canonical form of :func:`cache_key` (keys sorted, so
     the files enter in the order of their names, whatever order they are
     read in) and the names those of :func:`code_files`, the default for
-    ``files``.  A
-    changed byte, a new, removed, renamed or moved file each give another
-    digest.  No attempt is made to find the modules a feature map really
-    uses; the whole package and the script enter.
+    ``files``.  A changed byte, a new, removed, renamed or moved file each
+    give another digest.  No attempt is made to find the modules a feature
+    map really uses; the whole package and the script enter.
     """
     files = code_files() if files is None else files
     hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
