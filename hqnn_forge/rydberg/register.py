@@ -91,9 +91,9 @@ def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
     ``value`` as a float, or a ``ValueError`` naming the argument.
 
     A Python or NumPy real number (``numbers.Real``), not a ``bool``.  An
-    ``int`` beyond the ``float64`` range (``|value| >= 2^1024``, where
-    ``float()`` raises ``OverflowError``) is not a finite number and is refused
-    as an infinity is.  A tensor or a NumPy array is not a number, whatever
+    ``int`` beyond the ``float64`` range (``|value| >= 2^1024 − 2^970``, which
+    rounds to ``2^1024``, so ``float()`` raises ``OverflowError``) is not a
+    finite number and is refused as an infinity is.  A tensor or a NumPy array is not a number, whatever
     its shape: it is refused saying so, with ``.item()`` named for a single
     acceptable element (:func:`_refuse_tensor_or_array`).
     """
