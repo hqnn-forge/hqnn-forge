@@ -195,6 +195,7 @@ import numpy as np
 import torch
 
 from hqnn_forge.rydberg.hamiltonian import MAX_ATOMS, _bits
+from hqnn_forge.rydberg.register import _positive_integer
 
 # torch 2.3 imports torch._dynamo the first time an autograd.Function runs
 # under a torch.func transform, and that import fails there (a circular
@@ -279,13 +280,6 @@ def _non_negative_number(value: Any, name: str) -> float:
     if not math.isfinite(number) or number < 0:
         raise ValueError(f"{name} must be a finite number >= 0; got {value!r}.")
     return number
-
-
-def _step_count(n_steps: Any) -> int:
-    """``n_steps`` as an ``int >= 1``, or a ``ValueError``; :func:`step_count` chooses one."""
-    if isinstance(n_steps, bool) or not isinstance(n_steps, numbers.Integral) or n_steps < 1:
-        raise ValueError(f"n_steps must be an integer >= 1; got {n_steps!r}.")
-    return int(n_steps)
 
 
 def _atom_count(matrix: Any, name: str, *, batch_axes: bool = False) -> int:
@@ -751,7 +745,7 @@ def evolve(
     start = None if rho0 is None else _initial_state(rho0, hamiltonian.shape)
     t = _non_negative_number(t, "t")
     gamma = _non_negative_number(gamma, "gamma")
-    steps = None if n_steps is None else _step_count(n_steps)
+    steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
     h = _hermitian(hamiltonian)
     # Asked for before the eigendecomposition, the expensive part of a call.
     if gamma > 0 and steps is None:

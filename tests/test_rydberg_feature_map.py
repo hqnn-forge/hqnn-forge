@@ -223,12 +223,31 @@ class TestPulseEncoding:
         with pytest.raises(TypeError, match="X must hold real numbers"):
             PulseEncoding(1, omega=1.0).detunings(torch.zeros(1, 1, dtype=C128))
 
+    @pytest.mark.parametrize(
+        ("X", "what"),
+        [
+            (None, "NoneType"),
+            ([["0.5"]], "text"),
+            ([[0.5], [None]], "an element of type NoneType"),
+        ],
+    )
+    def test_rejects_inputs_that_are_not_numbers(self, X: Any, what: str) -> None:
+        """#527: these failed inside NumPy or torch, without the argument's name."""
+        with pytest.raises(TypeError, match=re.escape(f"X must hold real numbers; got {what}.")):
+            PulseEncoding(1, omega=1.0).detunings(X)
+
+    def test_rejects_ragged_inputs(self) -> None:
+        with pytest.raises(ValueError, match="^X must be rectangular"):
+            PulseEncoding(2, omega=1.0).detunings([[0.0, 1.0], [2.0]])
+
     @pytest.mark.parametrize("n_features", [0, -1, 2.0, True, "3", None])
     def test_rejects_a_bad_width(self, n_features: Any) -> None:
         with pytest.raises(ValueError, match="n_features must be an integer >= 1"):
             PulseEncoding(n_features, omega=1.0)
 
-    @pytest.mark.parametrize("omega", [0.0, -1.0, math.nan, math.inf, "1", True])
+    @pytest.mark.parametrize(
+        "omega", [0.0, -1.0, math.nan, math.inf, "1", True, pytest.param(10**400, id="1e400")]
+    )
     def test_rejects_a_bad_omega(self, omega: Any) -> None:
         with pytest.raises(ValueError, match="omega must be a finite number > 0"):
             PulseEncoding(2, omega=omega)
@@ -1206,16 +1225,44 @@ class TestValidation:
         [
             (
                 {"n_features": 2, "omega": OMEGA, "scale": 2.0},
-                "'scale'",
+                (
+                    "encoding has the key 'scale', which PulseEncoding does not take; its keys "
+                    "are n_features, omega, t, delta_max."
+                ),
             ),
-            ({"n_features": 2}, "'omega'"),
-            ({"omega": OMEGA}, "'n_features'"),
+            (
+                {"n_features": 2, "omega": OMEGA, "levels": 4},
+                (
+                    "encoding has the key 'levels', which PulseEncoding does not take; its keys "
+                    "are n_features, omega, t, delta_max."
+                ),
+            ),
+            (
+                {"n_features": 2, "omega": OMEGA, "levels": None, "t_ramp": 0.1, "dt": 1},
+                (
+                    "encoding has the key 'dt', which GlobalDrivePulseEncoding does not take; its "
+                    "keys are n_features, omega, levels, t_ramp, n_ramp_segments, t, delta_local."
+                ),
+            ),
+            (
+                {"n_features": 2},
+                "encoding lacks the key 'omega', which PulseEncoding requires.",
+            ),
+            (
+                {"omega": OMEGA},
+                "encoding lacks the key 'n_features', which PulseEncoding requires.",
+            ),
+            (
+                {"n_features": 2, "omega": OMEGA, "t_ramp": 0.1},
+                "encoding lacks the key 'levels', which GlobalDrivePulseEncoding requires.",
+            ),
         ],
     )
     def test_an_encoding_dict_with_a_wrong_key_is_a_type_error(
         self, encoding: dict[str, Any], message: str
     ) -> None:
-        with pytest.raises(TypeError, match=message):
+        """#527: the message names the ``encoding`` argument, not ``__init__``."""
+        with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
             RydbergFeatureMap(chain(2), encoding, c6=DEFAULT_C6, gamma=0.0)
 
     def test_positions_in_place_of_a_register_are_validated_as_a_register(self) -> None:

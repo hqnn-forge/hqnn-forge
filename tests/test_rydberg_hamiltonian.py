@@ -14,8 +14,10 @@ by ``qml.matrix`` for the same operator written in PennyLane.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
+import numpy as np
 import pennylane as qml
 import pytest
 import torch
@@ -556,6 +558,62 @@ class TestValidation:
             rydberg_hamiltonian(
                 self.REGISTER, 1.0, [0.0, 0.0, 0.0], c6=math.nan, interactions=interactions
             )
+
+    @pytest.mark.parametrize("name", ["omega", "delta", "phase"])
+    @pytest.mark.parametrize(
+        ("value", "what"),
+        [
+            (None, "NoneType"),
+            ("abc", "text"),
+            ([0.0, "1", 0.0], "text"),
+            ([0.0, None, 0.0], "an element of type NoneType"),
+            ([0.0, object(), 0.0], "an element of type object"),
+        ],
+    )
+    def test_rejects_values_that_are_not_numbers_naming_the_argument(
+        self, name: str, value: object, what: str
+    ) -> None:
+        """#527: ``None`` and text failed inside NumPy or torch, without the argument's name."""
+        arguments: dict[str, Any] = {"omega": 1.0, "delta": [0.0, 0.0, 0.0], name: value}
+        with pytest.raises(
+            TypeError, match=re.escape(f"{name} must hold real numbers; got {what}.")
+        ):
+            rydberg_hamiltonian(self.REGISTER, c6=DEFAULT_C6, **arguments)
+
+    @pytest.mark.parametrize("name", ["omega", "delta", "phase"])
+    def test_rejects_a_ragged_value_naming_the_argument(self, name: str) -> None:
+        arguments: dict[str, Any] = {
+            "omega": 1.0,
+            "delta": [0.0, 0.0, 0.0],
+            name: [[0.0, 0.0, 0.0], [0.0, 0.0]],
+        }
+        with pytest.raises(ValueError, match=f"^{name} must be rectangular"):
+            rydberg_hamiltonian(self.REGISTER, c6=DEFAULT_C6, **arguments)
+
+    @pytest.mark.parametrize("name", ["omega", "delta"])
+    @pytest.mark.parametrize(
+        "huge", [pytest.param(10**400, id="1e400"), pytest.param(-(10**400), id="-1e400")]
+    )
+    def test_an_integer_beyond_the_float_range_is_not_finite(self, name: str, huge: int) -> None:
+        arguments: dict[str, Any] = {"omega": 1.0, "delta": [0.0, 0.0, 0.0]}
+        arguments[name] = [0.0, huge, 0.0]
+        with pytest.raises(ValueError, match=f"{name} must be finite"):
+            rydberg_hamiltonian(self.REGISTER, c6=DEFAULT_C6, **arguments)
+
+    def test_integers_beyond_int64_are_their_floats(self) -> None:
+        """``[[0, Ω/2], [Ω/2, −Δ]]`` with ``Ω = 2^71`` and ``Δ = −2^70``, exact in ``float64``."""
+        one = AtomRegister([[0.0, 0.0]])
+        h = rydberg_hamiltonian(one, 2**71, [-(2**70)], c6=DEFAULT_C6)
+        assert h.real.tolist() == [[0.0, 2.0**70], [2.0**70, 2.0**70]]
+
+    def test_a_read_only_array_gives_the_matrix_of_a_writable_one(self) -> None:
+        values = np.array([0.5, 0.25, 1.0])
+        frozen = np.broadcast_to(values, (2, 3))
+        assert not frozen.flags.writeable
+        expected = rydberg_hamiltonian(
+            self.REGISTER, 1.0, torch.tensor(np.stack([values, values])), c6=1e3
+        )
+        assert torch.equal(rydberg_hamiltonian(self.REGISTER, 1.0, frozen, c6=1e3), expected)
 
     def test_c6_and_interactions_are_keyword_only(self) -> None:
         with pytest.raises(TypeError, match="positional"):

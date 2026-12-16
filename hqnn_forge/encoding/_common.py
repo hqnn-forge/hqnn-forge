@@ -387,8 +387,8 @@ def resolve_neutral_atom_options(
     Raises
     ------
     TypeError
-        If ``atom_register`` holds complex or boolean values, or ``ccz`` is
-        not a ``bool``.
+        If ``atom_register`` holds complex or boolean values or something
+        other than real numbers, or ``ccz`` is not a ``bool``.
     ValueError
         For any other check above that fails, and for positions
         :class:`~hqnn_forge.rydberg.AtomRegister` refuses.

@@ -39,7 +39,7 @@ from __future__ import annotations
 import itertools
 import math
 import numbers
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import torch
@@ -53,31 +53,111 @@ __all__ = ["AtomRegister"]
 
 
 def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
-    """``value`` as a float, or a ``ValueError`` naming the argument."""
-    number = (
-        float(value)
-        if isinstance(value, numbers.Real) and not isinstance(value, bool)
-        else math.nan
-    )
+    """
+    ``value`` as a float, or a ``ValueError`` naming the argument.
+
+    A Python or NumPy real number (``numbers.Real``), not a ``bool``.  An
+    ``int`` beyond the ``float64`` range (``|value| >= 2^1024``, where
+    ``float()`` raises ``OverflowError``) is not a finite number and is refused
+    as an infinity is.
+    """
+    number = math.nan
+    if isinstance(value, numbers.Real) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:  # an int beyond the float range
+            number = math.inf
     if not math.isfinite(number) or (positive and number <= 0):
         requirement = "a finite number > 0" if positive else "a finite number"
         raise ValueError(f"{name} must be {requirement}; got {value!r}.")
     return number
 
 
+def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
+    """
+    ``value`` as an ``int >= 1``, or a ``ValueError`` naming the argument.
+
+    A Python or NumPy integer (``numbers.Integral``), not a ``bool``.  The one
+    rule for every count of the package (atoms, rows, solver steps, features,
+    shots, chunk sizes); ``or_none`` only adds "or None" to the message, for a
+    count whose caller takes ``None`` before calling this.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
+        suffix = " or None" if or_none else ""
+        raise ValueError(f"{name} must be an integer >= 1{suffix}; got {value!r}.")
+    return int(value)
+
+
 def _real_tensor(value: Any, name: str) -> torch.Tensor:
     """
-    ``value`` as a ``float64`` tensor, or a ``TypeError`` for complex or boolean data.
+    ``value`` as a ``float64`` tensor, or an error naming the argument.
 
     A tensor keeps its device and its graph.  Anything else goes through NumPy
     first: ``torch.as_tensor`` reads Python floats as ``float32``, which would
     round a position or a detuning to 7 digits before the conversion to
-    ``float64``; NumPy reads them as ``float64``.
+    ``float64``; NumPy reads them as ``float64``.  The result is a fresh
+    ``float64`` copy that shares no memory with the argument, so a read-only
+    array (from ``np.broadcast_to``, for example) is converted without torch's
+    warning about non-writable arrays, and is never written through.
+
+    NumPy holds an ``int`` beyond ``int64`` and ``uint64`` as a Python object.
+    An ``object`` array is converted element by element when every element is
+    a real number (``numbers.Real``, not a ``bool``), an ``int`` beyond the
+    ``float64`` range to an infinity of its sign, which the caller's
+    finiteness check then refuses.
+
+    Raises ``TypeError`` for complex, boolean or other data that is not real
+    numbers (``None``, text, other objects), and ``ValueError`` for a ragged
+    nesting of sequences, of which NumPy builds no array.
     """
-    tensor = value if isinstance(value, torch.Tensor) else torch.as_tensor(np.asarray(value))
-    if tensor.is_complex() or tensor.dtype == torch.bool:
-        raise TypeError(f"{name} must hold real numbers; got dtype {tensor.dtype}.")
-    return tensor.to(torch.float64)
+    if not isinstance(value, torch.Tensor):
+        try:
+            array = np.asarray(value)
+        except ValueError as error:
+            raise ValueError(
+                f"{name} must be rectangular, with the same length along each axis; NumPy "
+                f"builds no array from it: {error}"
+            ) from error
+        kind = array.dtype.kind
+        if kind in "US":
+            raise TypeError(f"{name} must hold real numbers; got text.")
+        if kind not in "iufO":  # b(ool), c(omplex), datetimes, structured
+            raise TypeError(f"{name} must hold real numbers; got dtype {array.dtype}.")
+        floats = (
+            _real_elements(array, name)
+            if kind == "O"
+            else np.array(array, dtype=np.float64, order="C")  # a copy
+        )
+        return torch.from_numpy(floats)
+    if value.is_complex() or value.dtype == torch.bool:
+        raise TypeError(f"{name} must hold real numbers; got dtype {value.dtype}.")
+    return value.to(torch.float64)
+
+
+def _real_elements(array: np.ndarray, name: str) -> np.ndarray:
+    """
+    The ``float64`` values of an ``object`` array of real numbers, or a ``TypeError``.
+
+    ``float()`` of each element; an ``int`` (or another real) too large for
+    ``float64`` becomes ``±inf`` by its sign, so that it is refused as not
+    finite rather than as not a number.
+    """
+    values = []
+    for item in array.flat:
+        if isinstance(item, (bool, np.bool_)) or not isinstance(item, numbers.Real):
+            what = (
+                type(item).__name__
+                if array.ndim == 0
+                else f"an element of type {type(item).__name__}"
+            )
+            raise TypeError(f"{name} must hold real numbers; got {what}.")
+        try:
+            values.append(float(item))
+        except OverflowError:  # an int beyond the float range
+            # numbers.Real declares no comparison with int to mypy; an int or a
+            # Fraction has one.
+            values.append(math.inf if cast(Any, item) > 0 else -math.inf)
+    return np.array(values, dtype=np.float64).reshape(array.shape)  # C order, as .flat
 
 
 def _carries_derivative(value: Any) -> bool:
@@ -99,13 +179,6 @@ def _carries_derivative(value: Any) -> bool:
     if isinstance(value, (list, tuple)):
         return any(_carries_derivative(item) for item in value)
     return False
-
-
-def _atom_count(n_atoms: Any, name: str = "n_atoms") -> int:
-    """``n_atoms`` as an ``int``, or a ``ValueError`` naming the argument unless it is ``>= 1``."""
-    if isinstance(n_atoms, bool) or not isinstance(n_atoms, numbers.Integral) or n_atoms < 1:
-        raise ValueError(f"{name} must be an integer >= 1; got {n_atoms!r}.")
-    return int(n_atoms)
 
 
 class AtomRegister:
@@ -131,14 +204,15 @@ class AtomRegister:
     Raises
     ------
     TypeError
-        If ``positions`` is complex or boolean.
+        If ``positions`` is complex or boolean, or holds something other
+        than real numbers (``None``, text, other objects).
     ValueError
-        If ``positions`` does not have shape ``(n_atoms, 2)`` with at least
-        one atom, carries a derivative (a tensor, or a list or tuple of
-        tensors, that requires grad or has a forward-mode tangent), holds a
-        NaN or an infinity,
-        or places two atoms at the same point (their coupling ``C6 / 0``
-        would be infinite).
+        If ``positions`` is ragged (rows of different lengths), does not have
+        shape ``(n_atoms, 2)`` with at least one atom, carries a derivative
+        (a tensor, or a list or tuple of tensors, that requires grad or has a
+        forward-mode tangent), holds a NaN or an infinity (an ``int`` beyond
+        the ``float64`` range counts as one), or places two atoms at the same
+        point (their coupling ``C6 / 0`` would be infinite).
 
     Notes
     -----
@@ -218,7 +292,7 @@ class AtomRegister:
             If ``n_atoms`` is not an integer ``>= 1`` or ``spacing`` is not a
             finite number ``> 0``.
         """
-        n = _atom_count(n_atoms)
+        n = _positive_integer(n_atoms, "n_atoms")
         a = _finite_number(spacing, "spacing", positive=True)
         x = torch.arange(n, dtype=torch.float64) * a
         return cls(torch.stack([x, torch.zeros_like(x)], dim=1))
@@ -255,7 +329,7 @@ class AtomRegister:
             If ``n_atoms`` is not an integer ``>= 1`` or ``spacing`` is not a
             finite number ``> 0``.
         """
-        n = _atom_count(n_atoms)
+        n = _positive_integer(n_atoms, "n_atoms")
         a = _finite_number(spacing, "spacing", positive=True)
         if n == 1:
             return cls(torch.zeros(1, 2, dtype=torch.float64))
@@ -308,8 +382,8 @@ class AtomRegister:
         >>> AtomRegister.grid(2, 2, spacing=5.0).positions.tolist()
         [[0.0, 0.0], [5.0, 0.0], [0.0, 5.0], [5.0, 5.0]]
         """
-        n_rows = _atom_count(rows, "rows")
-        n_cols = _atom_count(cols, "cols")
+        n_rows = _positive_integer(rows, "rows")
+        n_cols = _positive_integer(cols, "cols")
         a = _finite_number(spacing, "spacing", positive=True)
         k = torch.arange(n_rows * n_cols)
         x = (k % n_cols).to(torch.float64) * a
@@ -364,9 +438,12 @@ class AtomRegister:
         v = (c6 / squared.masked_fill(diagonal, 1.0) ** 3).masked_fill(diagonal, 0.0)
         if not bool(torch.isfinite(v).all()):
             i, j = (int(k) for k in (~torch.isfinite(v)).nonzero()[0])
+            # The distance of the rows themselves: the squared distance can have
+            # underflowed to 0 (1e-200 µm apart), and math.dist scales instead.
+            distance = math.dist(self._positions[i].tolist(), self._positions[j].tolist())
             raise ValueError(
                 f"the interaction c6 / r^6 is not finite for atoms {i} and {j}, "
-                f"{math.sqrt(float(squared[i, j])):.3g} µm apart (c6={c6!r})."
+                f"{distance:.3g} µm apart (c6={c6!r})."
             )
         return v
 
@@ -399,11 +476,21 @@ class AtomRegister:
         Raises
         ------
         ValueError
-            If ``c6`` or ``omega`` is not a finite number ``> 0``.
+            If ``c6`` or ``omega`` is not a finite number ``> 0``, or the
+            quotient ``c6/omega`` is not one in ``float64``: it overflows to
+            ``inf`` (``1e308 / 1e-308``) or underflows to 0 (``1e-308 /
+            1e308``), where ``R_b`` would be infinite or 0.
         """
         c6 = _finite_number(c6, "c6", positive=True)
         omega = _finite_number(omega, "omega", positive=True)
-        return (c6 / omega) ** (1 / 6)
+        quotient = c6 / omega
+        # (c6/omega)^(1/6) is finite and > 0 exactly when the quotient is.
+        if not (math.isfinite(quotient) and quotient > 0):
+            raise ValueError(
+                f"the blockade radius (c6/omega)^(1/6) is not a finite number > 0 for "
+                f"c6={c6!r} and omega={omega!r}: c6/omega rounds to {quotient!r} in float64."
+            )
+        return quotient ** (1 / 6)
 
     def _blockaded(self, blockade_radius: float) -> torch.Tensor:
         """

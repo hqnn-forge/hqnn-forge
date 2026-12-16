@@ -17,6 +17,10 @@ import inspect
 import itertools
 import math
 import re
+import subprocess
+import sys
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pennylane as qml
@@ -24,7 +28,20 @@ import pytest
 import scipy.spatial
 import torch
 
-from hqnn_forge.rydberg import AQUILA_LIMITS, DEFAULT_C6, AtomRegister, DeviceLimits
+import hqnn_forge.encoding.analog_rydberg as analog_rydberg
+import hqnn_forge.rydberg.feature_map as feature_map
+import hqnn_forge.rydberg.lindblad as lindblad
+import hqnn_forge.rydberg.register as register_module
+from hqnn_forge.encoding import AnalogRydbergLayer
+from hqnn_forge.rydberg import (
+    AQUILA_LIMITS,
+    DEFAULT_C6,
+    AtomRegister,
+    DeviceLimits,
+    PulseEncoding,
+    RydbergFeatureMap,
+)
+from hqnn_forge.rydberg.register import _real_tensor
 
 #: The reference Rabi frequency of ``docs/rydberg-model.md``, in rad/µs.
 OMEGA_REF = 4 * math.pi
@@ -94,6 +111,88 @@ class TestPositions:
             AtomRegister(torch.zeros(2, 2, dtype=torch.complex128))
         with pytest.raises(TypeError, match="real numbers"):
             AtomRegister(torch.zeros(2, 2, dtype=torch.bool))
+
+    @pytest.mark.parametrize(
+        ("positions", "what"),
+        [
+            (None, "NoneType"),
+            ("ab", "text"),
+            ([["a", "b"], ["c", "d"]], "text"),
+            ([[0.0, 0.0], [None, 1.0]], "an element of type NoneType"),
+            ([[0.0, 0.0], [1j, 1.0]], "dtype complex128"),
+            ([[0, 0], [True, 10**400]], "an element of type bool"),  # an object array
+            ({"x": 1.0}, "dict"),
+            (np.zeros((2, 2), dtype="datetime64[s]"), "dtype datetime64[s]"),
+        ],
+    )
+    def test_rejects_positions_that_are_not_numbers_naming_the_argument(
+        self, positions: object, what: str
+    ) -> None:
+        """#527: these failed inside NumPy or torch, with a message that did not name them."""
+        with pytest.raises(
+            TypeError, match=re.escape(f"positions must hold real numbers; got {what}.")
+        ):
+            AtomRegister(positions)
+
+    @pytest.mark.parametrize("positions", [[[0, 0], [1]], [[0.0, 0.0], 1.0], [[0.0, [0.0]]]])
+    def test_rejects_ragged_positions_naming_the_argument(self, positions: object) -> None:
+        with pytest.raises(ValueError, match=r"^positions must be rectangular"):
+            AtomRegister(positions)
+
+    def test_integers_beyond_int64_are_real_numbers(self) -> None:
+        """NumPy holds them as Python objects; ``2^70`` is exact in ``float64``."""
+        register = AtomRegister([[0, 0], [2**70, 0]])
+        assert register.positions.tolist() == [[0.0, 0.0], [2.0**70, 0.0]]
+
+    @pytest.mark.parametrize(
+        "huge", [pytest.param(10**400, id="1e400"), pytest.param(-(10**400), id="-1e400")]
+    )
+    def test_an_integer_beyond_the_float_range_is_not_finite(self, huge: int) -> None:
+        with pytest.raises(ValueError, match=r"positions must be finite; atom 1 is at \(0\.0, "):
+            AtomRegister([[0, 0], [0, huge]])
+
+    def test_a_read_only_array_is_copied(self) -> None:
+        """#527: the tensor shares no memory with the argument, which is never written through."""
+        rows = np.broadcast_to(np.array([[0.0, 0.0], [5.0, 0.0]]), (2, 2))
+        assert not rows.flags.writeable
+        tensor = _real_tensor(rows, "positions")
+        assert not np.shares_memory(tensor.numpy(), rows)
+        tensor[1, 0] = 9.0
+        assert rows.tolist() == [[0.0, 0.0], [5.0, 0.0]]
+        assert AtomRegister(rows).positions.tolist() == [[0.0, 0.0], [5.0, 0.0]]
+
+    def test_a_writable_float64_array_is_copied_too(self) -> None:
+        source = np.array([1.0, 2.0])
+        tensor = _real_tensor(source, "delta")
+        source[0] = 7.0
+        assert tensor.tolist() == [1.0, 2.0]
+
+    @pytest.mark.slow  # a fresh interpreter importing torch: about 1.2 s
+    def test_a_read_only_array_raises_no_warning(self) -> None:
+        """
+        Torch warns about a non-writable array once per process, so the check needs its own.
+
+        Under ``-W error`` the warning would end the process with a ``UserWarning``.
+        """
+        script = (
+            "import numpy as np\n"
+            "from hqnn_forge.rydberg import AtomRegister, rydberg_hamiltonian\n"
+            "d = np.array([0.5, 0.25, 1.0])\n"
+            "d.setflags(write=False)\n"
+            "h = rydberg_hamiltonian(AtomRegister.chain(3, 5.0), 1.0, d, c6=1e6)\n"
+            "r = AtomRegister(np.broadcast_to(np.array([[0.0, 0.0], [5.0, 0.0]]), (2, 2)))\n"
+            "print(h.real.diagonal()[:2].tolist(), r.positions.tolist())\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-W", "error", "-c", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert result.returncode == 0, result.stderr
+        # Atom 2 is the last bit: |ggr⟩ is index 1, at −Δ_2.
+        assert result.stdout.strip() == "[0.0, -1.0] [[0.0, 0.0], [5.0, 0.0]]"
 
     def test_rejects_positions_that_require_grad(self) -> None:
         """Storing a detached copy would drop the gradient without a word."""
@@ -183,7 +282,9 @@ class TestChain:
         with pytest.raises(ValueError, match="n_atoms must be an integer >= 1"):
             AtomRegister.chain(n_atoms, 5.0)  # type: ignore[arg-type]
 
-    @pytest.mark.parametrize("spacing", [0.0, -5.0, math.nan, math.inf, True, "5"])
+    @pytest.mark.parametrize(
+        "spacing", [0.0, -5.0, math.nan, math.inf, True, "5", pytest.param(10**400, id="1e400")]
+    )
     def test_rejects_a_bad_spacing(self, spacing: object) -> None:
         with pytest.raises(ValueError, match="spacing must be a finite number > 0"):
             AtomRegister.chain(3, spacing)  # type: ignore[arg-type]
@@ -231,6 +332,55 @@ class TestRing:
             AtomRegister.ring(0, 5.0)
         with pytest.raises(ValueError, match="spacing must be a finite number > 0"):
             AtomRegister.ring(4, 0.0)
+
+
+#: Every count of the package that goes through ``_positive_integer``, as a call
+#: returning the count it was given.
+COUNTS: dict[str, Callable[[Any], int | None]] = {
+    "n_atoms": lambda n: AtomRegister.chain(n, 5.0).n_atoms,
+    "rows": lambda n: AtomRegister.grid(n, 1, 5.0).n_atoms,
+    "cols": lambda n: AtomRegister.grid(1, n, 5.0).n_atoms,
+    "n_features": lambda n: PulseEncoding(n, omega=1.0).n_features,
+    "n_qubits": lambda n: AnalogRydbergLayer(n, n_segments=1).n_qubits,
+    "n_segments": lambda n: AnalogRydbergLayer(1, n_segments=n).n_segments,
+    "n_steps": lambda n: (
+        RydbergFeatureMap(
+            AtomRegister.chain(1, 5.0),
+            PulseEncoding(1, omega=1.0),
+            c6=DEFAULT_C6,
+            gamma=0.1,
+            n_steps=n,
+        ).n_steps
+    ),
+}
+
+
+class TestPositiveInteger:
+    """#527: one rule for the counts of the rydberg modules and the analog layer."""
+
+    def test_the_modules_share_one_helper(self) -> None:
+        for module in (lindblad, feature_map, analog_rydberg):
+            assert module._positive_integer is register_module._positive_integer
+        # The copies it replaces; lindblad._atom_count is another check, of a matrix's shape.
+        assert not hasattr(register_module, "_atom_count")
+        assert not hasattr(lindblad, "_step_count")
+
+    @pytest.mark.parametrize("name", list(COUNTS))
+    @pytest.mark.parametrize("value", [1, 3, np.int64(3), np.uint8(2)])
+    def test_an_integer_is_accepted_as_an_int(self, name: str, value: Any) -> None:
+        count = COUNTS[name](value)
+        assert count == int(value)
+        assert type(count) is int
+
+    @pytest.mark.parametrize("name", list(COUNTS))
+    @pytest.mark.parametrize(
+        "value", [0, -1, np.int64(0), 2.0, np.float64(3.0), True, np.True_, "3", [3]]
+    )
+    def test_anything_else_is_refused_with_the_same_message(self, name: str, value: Any) -> None:
+        with pytest.raises(
+            ValueError, match=f"^{re.escape(f'{name} must be an integer >= 1; got {value!r}.')}$"
+        ):
+            COUNTS[name](value)
 
 
 class TestGrid:
@@ -345,10 +495,42 @@ class TestInteractionMatrix:
         with pytest.raises(ValueError, match="c6 must be a finite number"):
             AtomRegister.chain(2, 5.0).interaction_matrix(c6)  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize(
+        "c6", [pytest.param(10**400, id="1e400"), pytest.param(-(10**400), id="-1e400")]
+    )
+    def test_an_integer_c6_beyond_the_float_range_is_not_finite(self, c6: int) -> None:
+        """#527: ``float(10**400)`` raised a bare ``OverflowError``."""
+        with pytest.raises(ValueError, match=re.escape(f"c6 must be a finite number; got {c6}.")):
+            AtomRegister.chain(2, 5.0).interaction_matrix(c6)
+
+    def test_an_integer_c6_inside_the_float_range_is_its_float(self) -> None:
+        """``2^1000`` is exact in ``float64``: ``V = 2^1000 / 2^6`` at a spacing of 2."""
+        v = AtomRegister.chain(2, 2.0).interaction_matrix(2**1000)
+        assert v[0, 1].item() == 2.0**994
+
     def test_refuses_an_interaction_that_overflows(self) -> None:
         register = AtomRegister([[0.0, 0.0], [1e-60, 0.0]])
         with pytest.raises(ValueError, match=r"not finite.*atoms 0 and 1"):
             register.interaction_matrix(DEFAULT_C6)
+
+    @pytest.mark.parametrize(
+        ("second", "distance"),
+        [
+            ((1e-200, 0.0), "1e-200"),  # the squared distance 1e-400 underflows to 0
+            ((3e-200, 4e-200), "5e-200"),  # a 3-4-5 triangle off the axes
+            ((3e-60, 4e-60), "5e-60"),  # squared 2.5e-119, then cubed 1.6e-357: 0
+        ],
+    )
+    def test_the_refusal_names_the_distance_of_the_pair(
+        self, second: tuple[float, float], distance: str
+    ) -> None:
+        """#527: the message took the square root of a squared distance that had underflowed."""
+        register = AtomRegister([[0.0, 0.0], [1.0, 1.0], list(second)])
+        with pytest.raises(
+            ValueError,
+            match=re.escape(f"for atoms 0 and 2, {distance} µm apart (c6=1.0)."),
+        ):
+            register.interaction_matrix(1.0)
 
 
 class TestDefaultC6:
@@ -418,6 +600,42 @@ class TestBlockadeRadius:
     def test_rejects_non_positive_arguments(self, c6: float, omega: float, name: str) -> None:
         with pytest.raises(ValueError, match=f"{name} must be a finite number > 0"):
             AtomRegister.blockade_radius(c6, omega)
+
+    @pytest.mark.parametrize(
+        ("c6", "omega", "name"),
+        [
+            pytest.param(10**400, 1.0, "c6", id="c6"),
+            pytest.param(64.0, 10**400, "omega", id="omega"),
+        ],
+    )
+    def test_rejects_an_integer_beyond_the_float_range(
+        self, c6: float, omega: float, name: str
+    ) -> None:
+        """#527: ``float(10**400)`` raised a bare ``OverflowError``."""
+        with pytest.raises(ValueError, match=f"{name} must be a finite number > 0; got 1000"):
+            AtomRegister.blockade_radius(c6, omega)
+
+    @pytest.mark.parametrize(
+        ("c6", "omega", "quotient"),
+        [(1e308, 1e-308, "inf"), (1e-308, 1e308, "0.0"), (DEFAULT_C6, 5e-324, "inf")],
+    )
+    def test_rejects_a_quotient_outside_the_float_range(
+        self, c6: float, omega: float, quotient: str
+    ) -> None:
+        """#527: ``(1e308 / 1e-308)^(1/6)`` was returned as ``inf``, and the reverse as 0."""
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                f"the blockade radius (c6/omega)^(1/6) is not a finite number > 0 for "
+                f"c6={c6!r} and omega={omega!r}: c6/omega rounds to {quotient} in float64."
+            ),
+        ):
+            AtomRegister.blockade_radius(c6, omega)
+
+    def test_a_quotient_near_the_ends_of_the_float_range(self) -> None:
+        """``(1e300 / 1e-6)^(1/6) = 1e51`` and ``(1e-300 / 1e6)^(1/6) = 1e-51``."""
+        assert AtomRegister.blockade_radius(1e300, 1e-6) == pytest.approx(1e51, rel=1e-14)
+        assert AtomRegister.blockade_radius(1e-300, 1e6) == pytest.approx(1e-51, rel=1e-14)
 
 
 def _names(violations: list[str]) -> list[str]:

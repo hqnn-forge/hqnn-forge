@@ -182,13 +182,15 @@ def rydberg_hamiltonian(
     ------
     TypeError
         If ``register`` is not an :class:`~hqnn_forge.rydberg.AtomRegister`,
-        or ``omega``, ``delta`` or ``phase`` is complex or boolean.
+        or ``omega``, ``delta`` or ``phase`` is complex or boolean, or holds
+        something other than real numbers (``None``, text, other objects).
     ValueError
         If the register has more than :data:`MAX_ATOMS` atoms; if ``delta``,
-        ``omega`` or ``phase`` has another shape than those above or their
-        batch sizes differ (a batch of 1 is not broadcast to another batch
-        size); if any of them holds a NaN or an infinity; or if ``c6`` is not
-        a finite number.
+        ``omega`` or ``phase`` is ragged, has another shape than those above
+        or their batch sizes differ (a batch of 1 is not broadcast to another
+        batch size); if any of them holds a NaN or an infinity (an ``int``
+        beyond the ``float64`` range counts as one); or if ``c6`` is not a
+        finite number.
 
     Notes
     -----

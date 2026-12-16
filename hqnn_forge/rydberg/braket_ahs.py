@@ -813,10 +813,11 @@ def to_braket_ahs(
         If the Braket SDK (the ``braket`` extra) is not installed.
     TypeError
         If ``feature_map`` is not a ``RydbergFeatureMap``, its encoding is a
-        ``PulseEncoding``, or ``X`` is complex or boolean.
+        ``PulseEncoding``, or ``X`` is complex or boolean or holds something
+        other than real numbers.
     ValueError
-        If the encoding has ``t_ramp = 0``, or ``X`` has the wrong shape or a
-        non-finite entry.
+        If the encoding has ``t_ramp = 0``, or ``X`` is ragged, has the wrong
+        shape or a non-finite entry.
 
     Warns
     -----

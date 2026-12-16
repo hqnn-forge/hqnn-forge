@@ -453,6 +453,7 @@ carry no gradient.
 
 from __future__ import annotations
 
+import inspect
 import math
 import numbers
 from collections.abc import Mapping
@@ -476,13 +477,12 @@ from hqnn_forge.rydberg.lindblad import (
     _populations_to_features,
     _spread,
     _starting_count,
-    _step_count,
     _target,
     _tolerance,
     evolve,
     readout,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _positive_integer
 
 __all__ = [
     "AQUILA_LIMITS",
@@ -504,11 +504,29 @@ _Read = tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]
 _CHUNK_ENTRIES = 2**20
 
 
-def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        suffix = " or None" if or_none else ""
-        raise ValueError(f"{name} must be an integer >= 1{suffix}; got {value!r}.")
-    return int(value)
+def _check_encoding_keys(
+    encoding: Mapping[Any, Any], kind: type[PulseEncoding | GlobalDrivePulseEncoding]
+) -> None:
+    """
+    A ``TypeError`` naming ``encoding`` for a key ``kind`` does not take or a missing one it requires.
+
+    The keys are the parameters of ``kind``'s constructor, in their order;
+    those without a default are required.  Checked before the call, whose own
+    ``TypeError`` names ``__init__`` and not the argument.
+    """
+    parameters = inspect.signature(kind).parameters.values()
+    names = [parameter.name for parameter in parameters]
+    for key in encoding:
+        if key not in names:
+            raise TypeError(
+                f"encoding has the key {key!r}, which {kind.__name__} does not take; its keys "
+                f"are {', '.join(names)}."
+            )
+    for parameter in parameters:
+        if parameter.default is inspect.Parameter.empty and parameter.name not in encoding:
+            raise TypeError(
+                f"encoding lacks the key {parameter.name!r}, which {kind.__name__} requires."
+            )
 
 
 def _seed(value: Any, name: str) -> int:
@@ -723,10 +741,12 @@ class PulseEncoding:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, or holds something other than
+            real numbers (``None``, text, other objects).
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features)``, or
-            holds a NaN or an infinity (a non-finite input is an error, not a
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features)``, or holds a NaN or an infinity (a
+            non-finite input is an error, not a
             value to squash).
 
         Notes
@@ -1192,10 +1212,11 @@ class GlobalDrivePulseEncoding:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, or holds something other than
+            real numbers (``None``, text, other objects).
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features)`` or holds
-            a NaN or an infinity.
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features)`` or holds a NaN or an infinity.
         """
         return self._delta_local * self._pattern(X)
 
@@ -1577,10 +1598,9 @@ class RydbergFeatureMap:
             register = AtomRegister(register)
         if isinstance(encoding, Mapping):
             # Only GlobalDrivePulseEncoding has (and requires) t_ramp.
-            if "t_ramp" in encoding:
-                encoding = GlobalDrivePulseEncoding(**encoding)
-            else:
-                encoding = PulseEncoding(**encoding)
+            kind = GlobalDrivePulseEncoding if "t_ramp" in encoding else PulseEncoding
+            _check_encoding_keys(encoding, kind)
+            encoding = kind(**encoding)
         elif not isinstance(encoding, (PulseEncoding, GlobalDrivePulseEncoding)):
             raise TypeError(
                 f"encoding must be a PulseEncoding, a GlobalDrivePulseEncoding or the "
@@ -1601,7 +1621,7 @@ class RydbergFeatureMap:
         self._encoding = encoding
         self._c6 = _finite_number(c6, "c6")
         self._gamma = _non_negative_number(gamma, "gamma")
-        self._n_steps = None if n_steps is None else _step_count(n_steps)
+        self._n_steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
         if self._gamma > 0 and self._n_steps is None:
             raise ValueError(
                 "n_steps is required when gamma > 0: the solver's splitting has an error of "
@@ -2106,11 +2126,13 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean, or ``generator`` is not a
-            ``torch.Generator``.
+            If ``X`` is complex or boolean or holds something other than
+            real numbers (``None``, text, other objects), or ``generator`` is
+            not a ``torch.Generator``.
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features_in)`` or
-            holds a NaN or an infinity; if ``shots`` or ``chunk_size`` is not
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features_in)`` or holds a NaN or an infinity; if
+            ``shots`` or ``chunk_size`` is not
             an integer ``>= 1`` or ``None``; or if ``shots`` is given without
             a ``generator``.
 
@@ -2242,10 +2264,12 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, or holds something other than
+            real numbers (``None``, text, other objects).
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features_in)`` or
-            holds a NaN or an infinity, or ``chunk_size`` is not an integer
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features_in)`` or holds a NaN or an infinity, or
+            ``chunk_size`` is not an integer
             ``>= 1`` or ``None``.
         """
         delta = self._encoding.detunings(X)
@@ -2603,10 +2627,12 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, or holds something other than
+            real numbers (``None``, text, other objects).
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features_in)``,
-            holds a NaN or an infinity, or holds no sample; if ``chunk_size``
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features_in)``, holds a NaN or an infinity, or
+            holds no sample; if ``chunk_size``
             is not an integer ``>= 1`` or ``None``; if ``tol`` is not a
             finite number ``>= 1e-9``; if ``target`` is neither
             ``"features"`` nor ``"state"``.
