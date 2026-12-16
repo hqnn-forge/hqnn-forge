@@ -73,7 +73,7 @@ from typing import Any
 
 import torch
 
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _real_tensor
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _real_tensor, _refuse_mps
 
 __all__ = ["DEFAULT_C6", "MAX_ATOMS", "rydberg_hamiltonian"]
 
@@ -104,6 +104,38 @@ def _finite_tensor(value: Any, name: str, *, detached: bool = False) -> torch.Te
     if not bool(torch.isfinite(tensor).all()):
         raise ValueError(f"{name} must be finite; got a NaN or an infinity.")
     return tensor
+
+
+def _pulse_device(**arguments: Any) -> torch.device:
+    """
+    The device of the tensor ``arguments``, or a ``ValueError`` naming two that differ (#528).
+
+    Torch's rule for one computation: tensors on different devices are
+    refused, except a 0-d CPU tensor, which torch treats as a number.  So such
+    a tensor, a Python or NumPy number, a list and a NumPy array follow the
+    other tensors, and with no other tensor the device is the CPU.  Only
+    ``.device`` and ``.ndim`` are read, before any value: a call on
+    mismatched devices fails here without a copy or a synchronisation.  A
+    tensor on MPS is refused first, as the conversion would refuse it, so
+    that the error names the fix that works (``.cpu()``), not a move to MPS.
+    """
+    tensors = {name: value for name, value in arguments.items() if isinstance(value, torch.Tensor)}
+    for name, value in tensors.items():
+        _refuse_mps(value, name)
+    first: tuple[str, torch.device] | None = None
+    for name, value in tensors.items():
+        if value.ndim == 0 and value.device.type == "cpu":
+            continue
+        if first is None:
+            first = (name, value.device)
+        elif value.device != first[1]:
+            raise ValueError(
+                f"{first[0]} and {name} must be on one device, as torch requires of the "
+                f"tensors of one computation; got {first[0]} on {first[1]} and {name} on "
+                f"{value.device}. Move one with .to(...); a Python number, list or NumPy "
+                f"array, or a 0-d CPU tensor, follows the other arguments' device."
+            )
+    return torch.device("cpu") if first is None else first[1]
 
 
 def _bits(n: int, device: torch.device) -> torch.Tensor:
@@ -183,7 +215,9 @@ def rydberg_hamiltonian(
     Returns
     -------
     torch.Tensor
-        ``complex128``, on the device of ``delta``.  Shape ``(2^N, 2^N)`` if
+        ``complex128``, on the device of the tensor arguments (see "Devices"
+        in the Notes): that of ``delta`` when it is a tensor, and the CPU
+        when none of the three is a tensor.  Shape ``(2^N, 2^N)`` if
         neither ``omega`` nor ``delta`` has a batch axis, else
         ``(batch, 2^N, 2^N)`` with sample ``b`` built from ``omega[b]`` and
         ``delta[b]``; an argument without a batch axis is shared by all
@@ -203,8 +237,10 @@ def rydberg_hamiltonian(
         ``omega`` or ``phase`` is ragged, has another shape than those above
         or their batch sizes differ (a batch of 1 is not broadcast to another
         batch size); if any of them holds a NaN or an infinity (an ``int``
-        beyond the ``float64`` range counts as one); or if ``c6`` is not a
-        finite number (a tensor or NumPy array is not a number).
+        beyond the ``float64`` range counts as one); if two of them are
+        tensors on different devices, a 0-d CPU tensor excepted (see
+        "Devices" in the Notes); or if ``c6`` is not a finite number (a
+        tensor or NumPy array is not a number).
 
     Notes
     -----
@@ -212,6 +248,18 @@ def rydberg_hamiltonian(
       ``float64`` whatever their dtype, and the result is ``complex128``.
       MPS has neither, so a tensor on it is refused, naming the argument and
       ``.cpu()`` (#528).
+    * **Devices.**  ``omega``, ``delta`` and ``phase`` follow torch's rule for
+      one computation (#528): tensors on different devices are refused with
+      a ``ValueError`` naming both, where torch's own error would name
+      neither, and nothing is moved between them unasked.  A 0-d CPU tensor
+      counts as a number, as in torch, so a Python or NumPy number, a list,
+      a NumPy array or a 0-d CPU tensor is moved to the device of the other
+      arguments: ``omega=2.0`` or ``omega=torch.tensor(2.0)`` with a CUDA
+      ``delta`` gives a CUDA matrix, and so does a CUDA ``omega`` with a list
+      ``delta``.  The register's positions are constants on the CPU, so its
+      interaction matrix is copied to that device on every call.  The values
+      do not depend on the device beyond the rounding of its arithmetic,
+      and a derivative reaches each argument on its own device.
     * **Gradients.**  The matrix is linear in ``omega`` and ``delta`` and
       built with differentiable operations: ``∂H/∂Δ_i = −n_i``,
       ``∂H/∂Ω_i = (cos φ_i X_i − sin φ_i Y_i)/2`` and
@@ -264,6 +312,7 @@ def rydberg_hamiltonian(
             f"{MAX_ATOMS} atoms; got {n} (2^{n} states, 4^{n} matrix entries per sample)."
         )
     c6 = _finite_number(c6, "c6")
+    device = _pulse_device(delta=delta, omega=omega, phase=phase)
     delta = _finite_tensor(delta, "delta")
     omega = _finite_tensor(omega, "omega")
     phase = _finite_tensor(phase, "phase")
@@ -291,21 +340,23 @@ def rydberg_hamiltonian(
             )
     # All now (*batch, n) with the atoms last; *batch is () or (batch,).
     shape = (*batch, n)
-    omega = omega.to(delta.device).expand(shape)
-    phase = phase.to(delta.device).expand(shape)
-    delta = delta.expand(shape)
+    # .to() is differentiable: a derivative reaches each argument on its own device.
+    omega = omega.to(device).expand(shape)
+    phase = phase.to(device).expand(shape)
+    delta = delta.to(device).expand(shape)
 
     dim = 2**n
-    index = torch.arange(dim, device=delta.device)
-    bits = _bits(n, delta.device)
+    index = torch.arange(dim, device=device)
+    bits = _bits(n, device)
 
     # Detuning: -Σ_i Δ_i b_i(k), accumulated atom by atom.
-    diagonal = torch.zeros(*shape[:-1], dim, dtype=torch.float64, device=delta.device)
+    diagonal = torch.zeros(*shape[:-1], dim, dtype=torch.float64, device=device)
     for i in range(n):
         diagonal = diagonal - delta[..., i, None] * bits[:, i]
     if interactions:
         # Interaction: +Σ_{i<j} V_ij b_i(k) b_j(k); the strict upper triangle is i < j.
-        v = torch.triu(register.interaction_matrix(c6), diagonal=1).to(delta.device)
+        # The register keeps its positions on the CPU; V is copied on every call.
+        v = torch.triu(register.interaction_matrix(c6), diagonal=1).to(device)
         diagonal = diagonal + ((bits @ v) * bits).sum(dim=-1)
 
     h = torch.diag_embed(diagonal.to(torch.complex128))

@@ -242,14 +242,23 @@ def _real_tensor(value: Any, name: str, *, detached: bool = False) -> torch.Tens
         return torch.from_numpy(floats)
     if value.is_complex() or value.dtype == torch.bool:
         raise TypeError(f"{name} must hold real numbers; got dtype {value.dtype}.")
+    _refuse_mps(value, name)
+    return value.to(torch.float64)
+
+
+def _refuse_mps(value: torch.Tensor, name: str) -> None:
+    """
+    A ``TypeError`` naming ``name``, ``float64`` and ``.cpu()`` for a tensor on MPS (#528).
+
+    torch's own ``TypeError`` for the conversion to ``float64``, which MPS
+    lacks, names no argument.
+    """
     if value.device.type == "mps":
-        # torch's own TypeError for this conversion names no argument (#528).
         raise TypeError(
             f"{name} must be on a device with float64, in which the Rydberg model is "
             f"computed; got a tensor on {value.device}, and MPS has no float64. Pass "
             f"{name}.cpu() to compute on the CPU."
         )
-    return value.to(torch.float64)
 
 
 def _real_elements(array: np.ndarray, name: str) -> np.ndarray:

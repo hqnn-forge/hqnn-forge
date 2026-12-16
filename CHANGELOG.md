@@ -922,6 +922,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a `torch.func` transform, which NumPy cannot read, raises a `TypeError` naming
   `torch.stack(...)`. `interactions` and `correlations` of `RydbergFeatureMap` still refuse a
   NumPy bool, now naming `bool(...)` (#527, #867)
+- `rydberg_hamiltonian` follows torch's device rule for `omega`, `delta` and `phase`: tensors
+  on different devices raise a `ValueError` naming both, where `omega` and `phase` were moved
+  to the device of `delta` without notice, and a Python or NumPy number, list, NumPy array or
+  0-d CPU tensor follows the device of the other arguments. A CUDA `omega` with a list `delta`
+  now gives a CUDA matrix, not a CPU one; when `delta` is a tensor the matrix stays on its
+  device (#528, #869)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
