@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import pennylane as qml
 import pytest
 import torch
+from torch.autograd import forward_ad
 
 from hqnn_forge.rydberg import DEFAULT_C6, MAX_ATOMS, AtomRegister, rydberg_hamiltonian
 
@@ -370,6 +372,116 @@ class TestGradients:
         # X_0 + X_1 has ones at (0,1),(0,2),(1,3),(2,3) and transposes: probe sums to 60
         assert omega.grad.item() == pytest.approx(0.5 * 60.0, rel=1e-14)
 
+    REGISTER = AtomRegister.chain(3, 5.0)
+
+    @staticmethod
+    def _list_refusal(name: str, container: str) -> str:
+        return (
+            f"{name} must be one tensor to keep a derivative, such as torch.stack(...) of its "
+            f"elements; got a {container} holding a tensor that requires grad or has a "
+            f"forward-mode tangent, which NumPy would convert without its derivative."
+        )
+
+    @pytest.mark.parametrize("name", ["omega", "delta", "phase"])
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(lambda p: [p, 2 * p, 3 * p], id="list"),
+            pytest.param(lambda p: (p, 2 * p, 3 * p), id="tuple"),
+            pytest.param(lambda p: [0.0, p, 0.0], id="one tensor among floats"),
+            pytest.param(lambda p: [[0.0, 0.0, 0.0], [p, 0.0, 0.0]], id="nested batch"),
+        ],
+    )
+    def test_a_list_of_tensors_that_require_grad_is_refused_naming_torch_stack(
+        self, name: str, build: Callable[[torch.Tensor], Any]
+    ) -> None:
+        """#527 (D1): torch raised "Can't call numpy() on Tensor that requires grad"."""
+        p = torch.tensor(0.5, dtype=torch.float64, requires_grad=True)
+        value = build(p)
+        arguments: dict[str, Any] = {"omega": 1.0, "delta": [0.0, 0.0, 0.0], name: value}
+        if name != "delta" and isinstance(value[0], list):
+            arguments["delta"] = [[0.0, 0.0, 0.0]] * 2
+        message = self._list_refusal(name, type(value).__name__)
+        with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
+            rydberg_hamiltonian(self.REGISTER, c6=DEFAULT_C6, **arguments)
+
+    @pytest.mark.parametrize("name", ["omega", "delta"])
+    def test_a_list_of_dual_tensors_is_refused_not_stripped_of_its_tangent(
+        self, name: str
+    ) -> None:
+        """
+        #527 (D1): a list of forward-mode dual tensors went through NumPy and lost its tangent.
+
+        On the parent of this change ``rydberg_hamiltonian`` returned a matrix
+        without a tangent for ``[dual, dual, dual]``, so ``jvp`` saw a zero
+        derivative.  Both ways of making one are refused now.
+        """
+        message = f"^{re.escape(self._list_refusal(name, 'list'))}$"
+        base: dict[str, Any] = {"omega": 1.0, "delta": [0.0, 0.0, 0.0]}
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(
+                torch.tensor(0.5, dtype=torch.float64), torch.tensor(1.0, dtype=torch.float64)
+            )
+            assert not dual.requires_grad  # what a requires_grad check alone would miss
+            with pytest.raises(TypeError, match=message):
+                rydberg_hamiltonian(
+                    self.REGISTER, c6=DEFAULT_C6, **{**base, name: [dual, 2 * dual, 3 * dual]}
+                )
+
+        def trace(p: torch.Tensor) -> torch.Tensor:
+            arguments: dict[str, Any] = {**base, name: [p, 2 * p, 3 * p]}
+            return rydberg_hamiltonian(self.REGISTER, c6=DEFAULT_C6, **arguments).real.sum()
+
+        one = torch.tensor(1.0, dtype=torch.float64)
+        with pytest.raises(TypeError, match=message):
+            torch.func.jvp(trace, (one,), (one,))
+
+    def test_the_stacked_list_keeps_the_derivatives_of_both_modes(self) -> None:
+        """
+        ``torch.stack`` of the refused list: derivatives counted from the matrix elements.
+
+        For ``N = 3``, ``Δ = (p, 2p, 3p)``: ``Tr H = −Σ_i Δ_i 2^(N−1) + const``,
+        since atom ``i`` is ``|r⟩`` in half of the ``2^N`` basis states, so
+        ``d Tr H / dp = −(1 + 2 + 3) · 4 = −24``.  For ``Ω = (p, 2p, 3p)``, the
+        sum of all entries holds ``Ω_i/2`` once per row for each atom,
+        ``Σ_i Ω_i/2 · 2^N``, so its derivative is ``(1 + 2 + 3) · 4 = 24``.
+        """
+        p = torch.tensor(0.5, dtype=torch.float64, requires_grad=True)
+        delta = torch.stack([p, 2 * p, 3 * p])
+        trace = rydberg_hamiltonian(self.REGISTER, 1.0, delta, c6=DEFAULT_C6).real.trace()
+        (grad,) = torch.autograd.grad(trace, p)
+        assert grad.item() == -24.0
+        omega = torch.stack([p, 2 * p, 3 * p])
+        total = rydberg_hamiltonian(self.REGISTER, omega, [0.0] * 3, c6=DEFAULT_C6).real.sum()
+        (grad,) = torch.autograd.grad(total, p)
+        assert grad.item() == 24.0
+
+        def stacked_trace(q: torch.Tensor) -> torch.Tensor:
+            h = rydberg_hamiltonian(self.REGISTER, 1.0, torch.stack([q, 2 * q, 3 * q]), c6=1.0)
+            return h.real.trace()
+
+        one = torch.tensor(1.0, dtype=torch.float64)
+        tangent = torch.func.jvp(stacked_trace, (one,), (one,))[1]
+        assert tangent.item() == -24.0
+
+    def test_constant_tensors_in_a_list_convert_as_their_numbers(self) -> None:
+        """``[q, 2q, 3q]`` without grad works as on the parent of #527, and so does
+        a list of tensors that require grad under ``torch.no_grad()``, where no
+        derivative is recorded either way."""
+        q = torch.tensor(0.5)  # float32 values, exact in float64
+        expected = rydberg_hamiltonian(self.REGISTER, 1.0, [0.5, 1.0, 1.5], c6=DEFAULT_C6)
+        assert torch.equal(
+            rydberg_hamiltonian(self.REGISTER, 1.0, [q, 2 * q, 3 * q], c6=DEFAULT_C6), expected
+        )
+        p = torch.tensor(0.5, dtype=torch.float64, requires_grad=True)
+        with torch.no_grad():
+            h = rydberg_hamiltonian(self.REGISTER, 1.0, [p, 2 * p, 3 * p], c6=DEFAULT_C6)
+        assert torch.equal(h, expected)
+        assert not h.requires_grad
+        # the hand value of one entry: |rrr⟩ has −ΣΔ + V01 + V12 + V02 = −3 + 2·C6/5^6 + C6/10^6
+        rrr = -3.0 + 2 * DEFAULT_C6 / 5**6 + DEFAULT_C6 / 10**6
+        assert h[7, 7].real.item() == pytest.approx(rrr, rel=1e-14)
+
 
 class TestAtomCount:
     def test_the_cap_is_the_documented_ten_atoms(self) -> None:
@@ -558,6 +670,24 @@ class TestValidation:
             rydberg_hamiltonian(
                 self.REGISTER, 1.0, [0.0, 0.0, 0.0], c6=math.nan, interactions=interactions
             )
+
+    def test_a_tensor_c6_is_refused_naming_item(self) -> None:
+        """
+        #527 (D2): ``c6`` is a number, as the scalar arguments of #770.
+
+        Following the hint gives the matrix of the float: ``|rrg⟩`` (index 6)
+        holds ``V_01 = 1e6 / 5^6 = 64`` at ``Δ = 0``.
+        """
+        c6 = torch.tensor(1e6, dtype=torch.float64)
+        message = (
+            f"c6 must be a finite number, not a tensor; got {c6!r}. Pass c6.item() to use "
+            f"its value: no derivative with respect to c6 is taken."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            rydberg_hamiltonian(self.REGISTER, 1.0, [0.0, 0.0, 0.0], c6=c6)  # type: ignore[arg-type]
+        h = rydberg_hamiltonian(self.REGISTER, 1.0, [0.0, 0.0, 0.0], c6=c6.item())
+        assert h[6, 6].real.item() == 64.0
+        assert torch.equal(h, rydberg_hamiltonian(self.REGISTER, 1.0, [0.0] * 3, c6=1e6))
 
     @pytest.mark.parametrize("name", ["omega", "delta", "phase"])
     @pytest.mark.parametrize(

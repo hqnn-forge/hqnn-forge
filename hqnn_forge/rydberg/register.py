@@ -39,6 +39,7 @@ from __future__ import annotations
 import itertools
 import math
 import numbers
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -52,6 +53,39 @@ if TYPE_CHECKING:
 __all__ = ["AtomRegister"]
 
 
+def _refuse_tensor_or_array(
+    value: Any, name: str, requirement: str, check: Callable[[Any, str], float]
+) -> None:
+    """
+    A ``ValueError`` naming the argument if ``value`` is a tensor or NumPy array.
+
+    The scalar arguments of the package take numbers only (#530, #527): a
+    Python or NumPy scalar, never a tensor or an array.  ``float()`` would
+    read a one-element tensor and drop its graph without a word, so one is
+    refused whatever its shape.  For one element the message names
+    ``.item()``, but only when the value ``.item()`` returns passes ``check``,
+    so that a ``tensor(nan)`` is not sent on to a second refusal; for more
+    than one it names the shape.  ``requirement`` is what ``check`` asks
+    for, without its article (``"finite number > 0"``).
+    """
+    if not isinstance(value, (torch.Tensor, np.ndarray)):
+        return
+    kind = "tensor" if isinstance(value, torch.Tensor) else "NumPy array"
+    if math.prod(value.shape) == 1:
+        message = f"{name} must be a {requirement}, not a {kind}; got {value!r}."
+        try:
+            check(value.item(), name)
+        except (ValueError, RuntimeError):  # RuntimeError: a meta tensor has no value
+            raise ValueError(message) from None
+        raise ValueError(
+            f"{message} Pass {name}.item() to use its value: no derivative with "
+            f"respect to {name} is taken."
+        )
+    raise ValueError(
+        f"{name} must be a single {requirement}, not a {kind} of shape {tuple(value.shape)}."
+    )
+
+
 def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
     """
     ``value`` as a float, or a ``ValueError`` naming the argument.
@@ -59,8 +93,17 @@ def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
     A Python or NumPy real number (``numbers.Real``), not a ``bool``.  An
     ``int`` beyond the ``float64`` range (``|value| >= 2^1024``, where
     ``float()`` raises ``OverflowError``) is not a finite number and is refused
-    as an infinity is.
+    as an infinity is.  A tensor or a NumPy array is not a number, whatever
+    its shape: it is refused saying so, with ``.item()`` named for a single
+    acceptable element (:func:`_refuse_tensor_or_array`).
     """
+    requirement = "finite number > 0" if positive else "finite number"
+    _refuse_tensor_or_array(
+        value,
+        name,
+        requirement,
+        lambda item, label: _finite_number(item, label, positive=positive),
+    )
     number = math.nan
     if isinstance(value, numbers.Real) and not isinstance(value, bool):
         try:
@@ -68,8 +111,7 @@ def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
         except OverflowError:  # an int beyond the float range
             number = math.inf
     if not math.isfinite(number) or (positive and number <= 0):
-        requirement = "a finite number > 0" if positive else "a finite number"
-        raise ValueError(f"{name} must be {requirement}; got {value!r}.")
+        raise ValueError(f"{name} must be a {requirement}; got {value!r}.")
     return number
 
 
@@ -109,8 +151,22 @@ def _real_tensor(value: Any, name: str) -> torch.Tensor:
     Raises ``TypeError`` for complex, boolean or other data that is not real
     numbers (``None``, text, other objects), and ``ValueError`` for a ragged
     nesting of sequences, of which NumPy builds no array.
+
+    A list or tuple holding a tensor that would take a derivative along (one
+    that requires grad while grad mode is on, or a dual tensor of forward
+    mode) raises ``TypeError`` naming ``torch.stack(...)`` (#527): NumPy
+    cannot convert the first and drops the tangent of the second without a
+    word.  A list of constant tensors converts as any list does; under
+    ``torch.no_grad()`` a tensor that requires grad is a constant.
     """
     if not isinstance(value, torch.Tensor):
+        if isinstance(value, (list, tuple)) and _carries_derivative(value, grad_mode=True):
+            raise TypeError(
+                f"{name} must be one tensor to keep a derivative, such as torch.stack(...) "
+                f"of its elements; got a {type(value).__name__} holding a tensor that "
+                f"requires grad or has a forward-mode tangent, which NumPy would convert "
+                f"without its derivative."
+            )
         try:
             array = np.asarray(value)
         except ValueError as error:
@@ -160,14 +216,17 @@ def _real_elements(array: np.ndarray, name: str) -> np.ndarray:
     return np.array(values, dtype=np.float64).reshape(array.shape)  # C order, as .flat
 
 
-def _carries_derivative(value: Any) -> bool:
+def _carries_derivative(value: Any, *, grad_mode: bool = False) -> bool:
     """
     Whether ``value``, or a tensor in a list or tuple of it, would take a derivative along.
 
     A tensor that requires grad does for reverse mode (``backward``,
     ``torch.func.grad``, ``jacrev``), whatever the grad mode the register is
-    built under.  A dual tensor of forward mode does not require grad, and
-    ``.detach()`` strips its tangent, so it is recognised by its tangent:
+    built under; with ``grad_mode=True`` only while grad mode is on, where an
+    operation on it would record a graph (for a value used at once, not
+    stored, like ``omega`` and ``delta``).  A dual tensor of forward mode does
+    not require grad, and ``.detach()`` strips its tangent, so it is
+    recognised by its tangent:
     ``unpack_dual`` returns one for a ``torch.autograd.forward_ad.make_dual``
     tensor and for the inputs of ``torch.func.jvp`` and ``jacfwd``, and ``None``
     for any other tensor, also outside a dual level.  Lists and tuples are
@@ -175,9 +234,10 @@ def _carries_derivative(value: Any) -> bool:
     without a graph under ``torch.no_grad()`` or ``torch.inference_mode()``.
     """
     if isinstance(value, torch.Tensor):
-        return value.requires_grad or forward_ad.unpack_dual(value).tangent is not None
+        reverse = value.requires_grad and (torch.is_grad_enabled() or not grad_mode)
+        return reverse or forward_ad.unpack_dual(value).tangent is not None
     if isinstance(value, (list, tuple)):
-        return any(_carries_derivative(item) for item in value)
+        return any(_carries_derivative(item, grad_mode=grad_mode) for item in value)
     return False
 
 
@@ -290,7 +350,7 @@ class AtomRegister:
         ------
         ValueError
             If ``n_atoms`` is not an integer ``>= 1`` or ``spacing`` is not a
-            finite number ``> 0``.
+            finite number ``> 0`` (a tensor or NumPy array is not a number).
         """
         n = _positive_integer(n_atoms, "n_atoms")
         a = _finite_number(spacing, "spacing", positive=True)
@@ -327,7 +387,7 @@ class AtomRegister:
         ------
         ValueError
             If ``n_atoms`` is not an integer ``>= 1`` or ``spacing`` is not a
-            finite number ``> 0``.
+            finite number ``> 0`` (a tensor or NumPy array is not a number).
         """
         n = _positive_integer(n_atoms, "n_atoms")
         a = _finite_number(spacing, "spacing", positive=True)
@@ -375,7 +435,8 @@ class AtomRegister:
         ------
         ValueError
             If ``rows`` or ``cols`` is not an integer ``>= 1`` or ``spacing``
-            is not a finite number ``> 0``.
+            is not a finite number ``> 0`` (a tensor or NumPy array is not a
+            number).
 
         Examples
         --------
@@ -427,8 +488,10 @@ class AtomRegister:
         Raises
         ------
         ValueError
-            If ``c6`` is not a finite number, or a coupling is not finite
-            because two atoms are too close for ``float64``.
+            If ``c6`` is not a finite number (a tensor or NumPy array is not
+            one: a number is expected, ``c6.item()`` for one element), or a
+            coupling is not finite because two atoms are too close for
+            ``float64``.
         """
         c6 = _finite_number(c6, "c6")
         difference = self._positions[:, None, :] - self._positions[None, :, :]
@@ -466,7 +529,10 @@ class AtomRegister:
             The ``C6`` coefficient in rad/µs · µm⁶, positive.
         omega:
             The Rabi frequency Ω in rad/µs, positive (the coefficient of
-            ``X`` in the Hamiltonian is ``Ω/2``).
+            ``X`` in the Hamiltonian is ``Ω/2``).  Both are Python or NumPy
+            numbers.  A tensor or a NumPy array, also a 0-d one, is refused,
+            naming ``.item()`` for one element: the radius is a ``float``, so
+            no derivative would reach it (#527).
 
         Returns
         -------
@@ -476,7 +542,8 @@ class AtomRegister:
         Raises
         ------
         ValueError
-            If ``c6`` or ``omega`` is not a finite number ``> 0``, or the
+            If ``c6`` or ``omega`` is not a finite number ``> 0`` (a tensor
+            or NumPy array is not a number), or the
             quotient ``c6/omega`` is not one in ``float64``: it overflows to
             ``inf`` (``1e308 / 1e-308``) or underflows to 0 (``1e-308 /
             1e308``), where ``R_b`` would be infinite or 0.

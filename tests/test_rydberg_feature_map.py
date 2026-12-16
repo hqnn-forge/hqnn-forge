@@ -252,6 +252,19 @@ class TestPulseEncoding:
         with pytest.raises(ValueError, match="omega must be a finite number > 0"):
             PulseEncoding(2, omega=omega)
 
+    def test_a_tensor_omega_is_refused_naming_item(self) -> None:
+        """#527 (D2), through the shared helper; ``.item()`` gives ``ΩT = π`` and ``Δ_max = √3 Ω``."""
+        omega = torch.tensor(OMEGA, dtype=torch.float64)
+        message = (
+            f"omega must be a finite number > 0, not a tensor; got {omega!r}. Pass "
+            f"omega.item() to use its value: no derivative with respect to omega is taken."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            PulseEncoding(2, omega=omega)  # type: ignore[arg-type]
+        encoding = PulseEncoding(2, omega=omega.item())
+        assert encoding.omega * encoding.t == pytest.approx(math.pi, rel=1e-15)
+        assert encoding.delta_max / encoding.omega == pytest.approx(math.sqrt(3), rel=1e-15)
+
     @pytest.mark.parametrize("omega", [1e-320, 1.1e308])
     def test_rejects_an_omega_whose_default_pulse_is_not_finite(self, omega: float) -> None:
         """``π/Ω`` overflows at ``Ω = 1e-320``, ``√3 Ω`` at ``Ω = 1.1e308``."""
@@ -1214,6 +1227,30 @@ class TestValidation:
             RydbergFeatureMap(
                 chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0, **{name: value}
             )
+
+    @pytest.mark.parametrize("name", ["interactions", "correlations"])
+    @pytest.mark.parametrize("value", [np.True_, np.False_, np.array([True, False])[0]])
+    def test_a_numpy_bool_is_refused_naming_bool(self, name: str, value: Any) -> None:
+        """
+        #527 (D3): a Python ``bool`` only, as ``ccz`` of the encoding layers.
+
+        The message names ``bool(...)``, and the map built with it records
+        the plain ``bool`` that a map built with the literal records.
+        """
+        message = f"{name} must be a bool; got {value!r}. Pass bool({name}) for a NumPy bool."
+        arguments: dict[str, Any] = {"c6": DEFAULT_C6, "gamma": 0.0}
+        with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
+            RydbergFeatureMap(
+                chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: value}
+            )
+        built = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: bool(value)}
+        )
+        literal = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: value.item()}
+        )
+        assert type(built.get_config()[name]) is bool
+        assert json.dumps(built.get_config()) == json.dumps(literal.get_config())
 
     @pytest.mark.parametrize("encoding", [None, 4, "logistic", [2, 1.0]])
     def test_rejects_another_kind_of_encoding(self, encoding: Any) -> None:

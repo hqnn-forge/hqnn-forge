@@ -460,6 +460,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import numpy as np
 import torch
 
 from hqnn_forge.rydberg.hamiltonian import (
@@ -541,8 +542,15 @@ def _seed(value: Any, name: str) -> int:
 
 
 def _flag(value: Any, name: str) -> bool:
+    """
+    ``value`` if it is a Python ``bool``, else a ``TypeError`` naming the argument.
+
+    A NumPy bool is refused too (#527), as ``ccz`` of the encoding layers and
+    the classifier trunk refuses it; the message names ``bool(...)`` for it.
+    """
     if not isinstance(value, bool):
-        raise TypeError(f"{name} must be a bool; got {value!r}.")
+        hint = f" Pass bool({name}) for a NumPy bool." if isinstance(value, np.bool_) else ""
+        raise TypeError(f"{name} must be a bool; got {value!r}.{hint}")
     return value
 
 
@@ -1428,10 +1436,13 @@ class RydbergFeatureMap:
     interactions:
         ``False`` drops the term ``Σ_{i<j} V_ij n_i n_j`` and nothing else:
         the non-interacting control, in which feature ``i`` depends on input
-        ``i`` alone.
+        ``i`` alone.  A Python ``bool``; a NumPy bool (``np.True_``, an
+        element of a boolean array) is refused, as by ``ccz`` of the encoding
+        layers; pass ``bool(value)`` instead.
     correlations:
         Append the pair correlations ``⟨n_i n_j⟩``, ``i < j``, in the order
-        ``(0,1), (0,2), …, (N−2,N−1)``.
+        ``(0,1), (0,2), …, (N−2,N−1)``.  A Python ``bool``, as
+        ``interactions``.
     readout_error:
         ``None`` (default): every atom is read without error.  A pair
         ``(p01, p10)`` of probabilities in ``[0, 1]``: ``p01`` = P(read ``r``
@@ -1504,8 +1515,8 @@ class RydbergFeatureMap:
         :class:`GlobalDrivePulseEncoding` nor a mapping, is a mapping with a
         key the encoding it builds does not take or without one it requires
         (``n_features``, ``omega``; also ``levels`` with ``t_ramp``), or
-        ``interactions`` or
-        ``correlations`` is not a ``bool``, or ``readout_times`` is neither
+        ``interactions`` or ``correlations`` is not a Python ``bool`` (a
+        NumPy bool is refused too), or ``readout_times`` is neither
         ``None``, a tuple nor a list.
     ValueError
         If the register has more than

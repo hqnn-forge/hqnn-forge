@@ -637,6 +637,135 @@ class TestBlockadeRadius:
         assert AtomRegister.blockade_radius(1e300, 1e-6) == pytest.approx(1e51, rel=1e-14)
         assert AtomRegister.blockade_radius(1e-300, 1e6) == pytest.approx(1e-51, rel=1e-14)
 
+    @pytest.mark.parametrize("name", ["c6", "omega"])
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            pytest.param(lambda v: torch.tensor(v, dtype=torch.float64), id="tensor ()"),
+            pytest.param(
+                lambda v: torch.tensor(v, dtype=torch.float64, requires_grad=True),
+                id="tensor () requiring grad",
+            ),
+            pytest.param(lambda v: torch.tensor([v], dtype=torch.float64), id="tensor (1,)"),
+            pytest.param(np.array, id="ndarray ()"),
+        ],
+    )
+    def test_a_one_element_tensor_or_array_is_refused_naming_item(
+        self, name: str, wrap: Callable[[float], Any]
+    ) -> None:
+        """
+        #527 (D2): numbers only, as #770 decided for ``t`` and ``gamma``.
+
+        The value was reported as "not a finite number > 0".  Following the
+        hint gives the radius of the page, 8.69 µm at ``Ω = 4π rad/µs``.
+        """
+        values: dict[str, Any] = {"c6": DEFAULT_C6, "omega": OMEGA_REF}
+        value = wrap(values[name])
+        kind = "tensor" if isinstance(value, torch.Tensor) else "NumPy array"
+        message = (
+            f"{name} must be a finite number > 0, not a {kind}; got {value!r}. Pass "
+            f"{name}.item() to use its value: no derivative with respect to {name} is taken."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.blockade_radius(**{**values, name: value})
+        radius = AtomRegister.blockade_radius(**{**values, name: value.item()})
+        assert radius == AtomRegister.blockade_radius(DEFAULT_C6, OMEGA_REF)
+        assert radius == pytest.approx(8.69, abs=5e-3)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(torch.tensor(math.nan), id="tensor nan"),
+            pytest.param(torch.tensor(-1.0), id="tensor -1"),
+            pytest.param(torch.tensor(0.0), id="tensor 0"),
+            pytest.param(torch.tensor(1 + 1j), id="complex"),
+            pytest.param(torch.tensor(True), id="bool"),
+            pytest.param(torch.empty((), device="meta"), id="meta"),
+            pytest.param(np.array(math.inf), id="ndarray inf"),
+        ],
+    )
+    def test_a_one_element_tensor_of_a_bad_value_is_refused_without_item(self, value: Any) -> None:
+        """Its ``.item()`` would be refused too, so the hint is left out."""
+        kind = "tensor" if isinstance(value, torch.Tensor) else "NumPy array"
+        message = f"omega must be a finite number > 0, not a {kind}; got {value!r}."
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.blockade_radius(DEFAULT_C6, value)
+
+    @pytest.mark.parametrize(
+        "value",
+        [torch.tensor([1.0, 2.0]), torch.ones(2, 1), np.array([1.0, 2.0])],
+        ids=["tensor (2,)", "tensor (2, 1)", "ndarray (2,)"],
+    )
+    def test_a_tensor_or_array_of_more_elements_is_refused_naming_its_shape(
+        self, value: Any
+    ) -> None:
+        kind = "tensor" if isinstance(value, torch.Tensor) else "NumPy array"
+        message = (
+            f"c6 must be a single finite number > 0, not a {kind} of shape {tuple(value.shape)}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.blockade_radius(value, OMEGA_REF)
+
+    @pytest.mark.parametrize(
+        "value", [np.float64(OMEGA_REF), np.float32(OMEGA_REF), np.int64(12)], ids=repr
+    )
+    def test_numpy_scalars_are_numbers(self, value: Any) -> None:
+        """``(C6/Ω)^(1/6)`` of the float the scalar holds."""
+        expected = (DEFAULT_C6 / float(value)) ** (1 / 6)
+        assert AtomRegister.blockade_radius(DEFAULT_C6, value) == pytest.approx(
+            expected, rel=1e-15
+        )
+
+
+class TestScalarArgumentsAreNumbers:
+    """#527 (D2): every ``_finite_number`` argument refuses a 0-d tensor, naming ``.item()``."""
+
+    FIVE = torch.tensor(5.0, dtype=torch.float64)
+
+    @staticmethod
+    def _refusal(name: str, requirement: str, value: Any) -> str:
+        return re.escape(
+            f"{name} must be a {requirement}, not a tensor; got {value!r}. Pass "
+            f"{name}.item() to use its value: no derivative with respect to {name} is taken."
+        )
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(lambda a: AtomRegister.chain(3, a), id="chain"),
+            pytest.param(lambda a: AtomRegister.ring(3, a), id="ring"),
+            pytest.param(lambda a: AtomRegister.grid(1, 3, a), id="grid"),
+        ],
+    )
+    def test_spacing(self, build: Callable[[Any], AtomRegister]) -> None:
+        """With ``.item()``: atom 1 one spacing from atom 0, ``V_01 = C6/5^6 = 1`` for ``C6 = 5^6``."""
+        with pytest.raises(
+            ValueError, match=f"^{self._refusal('spacing', 'finite number > 0', self.FIVE)}$"
+        ):
+            build(self.FIVE)
+        register = build(self.FIVE.item())
+        positions = register.positions.tolist()
+        assert math.dist(positions[0], positions[1]) == pytest.approx(5.0, rel=1e-14)
+        assert register.interaction_matrix(5.0**6)[0, 1].item() == pytest.approx(1.0, rel=1e-14)
+
+    def test_c6_of_interaction_matrix(self) -> None:
+        """With ``.item()``: ``V_01 = 15625 / 5^6 = 1``, ``V_02 = 1/64``, as in the class docstring."""
+        c6 = torch.tensor(15625.0, dtype=torch.float64)
+        register = AtomRegister.chain(3, 5.0)
+        with pytest.raises(ValueError, match=f"^{self._refusal('c6', 'finite number', c6)}$"):
+            register.interaction_matrix(c6)  # type: ignore[arg-type]
+        v = register.interaction_matrix(c6.item())
+        assert (v[0, 1].item(), v[0, 2].item()) == (1.0, 1 / 64)
+
+    def test_blockade_radius_of_the_graph(self) -> None:
+        """With ``.item()``: a chain at 5 µm has its neighbours, not atoms 10 µm apart, inside 6 µm."""
+        radius = torch.tensor(6.0)
+        register = AtomRegister.chain(3, 5.0)
+        message = self._refusal("blockade_radius", "finite number > 0", radius)
+        with pytest.raises(ValueError, match=f"^{message}$"):
+            register.interaction_graph(radius)  # type: ignore[arg-type]
+        assert register.interaction_graph(radius.item()) == [(0, 1), (1, 2)]
+
 
 def _names(violations: list[str]) -> list[str]:
     """The field each message starts with."""

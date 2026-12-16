@@ -151,11 +151,17 @@ def rydberg_hamiltonian(
         sign is not restricted; a negative Ω is a drive of phase π.
     delta:
         Detuning Δ_i in rad/µs, one per atom: shape ``(N,)``, or
-        ``(batch, N)`` for a batch.
+        ``(batch, N)`` for a batch.  ``omega``, ``delta`` and ``phase`` are
+        tensors or any real-valued array-like; a list or tuple is converted
+        through NumPy, so one holding a tensor that requires grad or has a
+        forward-mode tangent is refused: pass ``torch.stack(...)`` of its
+        elements to keep the derivative (see "Gradients" in the Notes).
     c6:
         The ``C6`` coefficient in rad/µs · µm⁶, e.g. :data:`DEFAULT_C6`.
         Required, and checked, also with ``interactions=False``, so that the
-        control is the same call with one flag changed.
+        control is the same call with one flag changed.  A Python or NumPy
+        number: a tensor or NumPy array, also a 0-d one, is refused, naming
+        ``c6.item()`` for one element (``c6`` is a constant, see the Notes).
     interactions:
         ``False`` drops the term ``Σ_{i<j} V_ij n_i n_j`` and nothing else.
         The result is then the Kronecker sum of the single-atom Hamiltonians
@@ -182,15 +188,17 @@ def rydberg_hamiltonian(
     ------
     TypeError
         If ``register`` is not an :class:`~hqnn_forge.rydberg.AtomRegister`,
-        or ``omega``, ``delta`` or ``phase`` is complex or boolean, or holds
-        something other than real numbers (``None``, text, other objects).
+        or ``omega``, ``delta`` or ``phase`` is complex or boolean, holds
+        something other than real numbers (``None``, text, other objects), or
+        is a list or tuple holding a tensor that requires grad (while grad
+        mode is on) or has a forward-mode tangent.
     ValueError
         If the register has more than :data:`MAX_ATOMS` atoms; if ``delta``,
         ``omega`` or ``phase`` is ragged, has another shape than those above
         or their batch sizes differ (a batch of 1 is not broadcast to another
         batch size); if any of them holds a NaN or an infinity (an ``int``
         beyond the ``float64`` range counts as one); or if ``c6`` is not a
-        finite number.
+        finite number (a tensor or NumPy array is not a number).
 
     Notes
     -----
@@ -200,7 +208,12 @@ def rydberg_hamiltonian(
       built with differentiable operations: ``∂H/∂Δ_i = −n_i``,
       ``∂H/∂Ω_i = (cos φ_i X_i − sin φ_i Y_i)/2`` and
       ``∂H/∂φ_i = −Ω_i/2 · (sin φ_i X_i + cos φ_i Y_i)`` reach tensors that
-      require them.  The positions and ``c6`` are constants.
+      require them, when each argument is one tensor.  A list of tensors
+      is converted through NumPy, which keeps no derivative: one that would
+      take a derivative along is refused rather than losing it unnoticed
+      (#527), and under ``torch.no_grad()``, where none is recorded, it
+      converts as a list of numbers does.  The positions and ``c6`` are
+      constants.
     * **Batched and unbatched calls agree bit for bit.**  Each diagonal entry
       is accumulated atom by atom in the same order either way, so sample
       ``b`` of a batched call equals the unbatched call on ``omega[b]`` and

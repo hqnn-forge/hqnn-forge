@@ -902,6 +902,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs on other data, folds or labels with "`--against` is paired by fold index, …", where it
   said "Device − ideal is paired by fold index, …" whatever the two files were. What each
   refusal checks and names before that is unchanged (#845, #856)
+- The scalar arguments of `hqnn_forge.rydberg` validated as finite numbers take numbers only,
+  as `t` and `gamma` of `evolve` do since #770: a tensor or array, also 0-d, is refused with a
+  message that says so and names `.item()` for one element whose value would be accepted, or
+  the shape for more, instead of calling a valid value "not a finite number". This covers
+  `c6` of `rydberg_hamiltonian`, `interaction_matrix`, `blockade_radius` and
+  `RydbergFeatureMap`, `omega` of `blockade_radius`, `PulseEncoding` and
+  `GlobalDrivePulseEncoding`, `spacing` of `chain`, `ring` and `grid`, `blockade_radius` of the
+  register's graph methods, the encoding layers and the classifier trunk, `delta_max`,
+  `delta_local`, and `omega_max`, `c6`, `detuning_max`, `local_detuning_max` and
+  `segment_duration` of `AnalogRydbergLayer`. A list or tuple holding a tensor that requires
+  grad, or a forward-mode dual tensor, for `omega`, `delta` or `phase` of
+  `rydberg_hamiltonian` raises a `TypeError` naming `torch.stack(...)`: torch raised for the
+  first, and the second lost its tangent without an error (`jvp` saw a zero derivative). A
+  list of constant tensors converts as before. `interactions` and `correlations` of
+  `RydbergFeatureMap` still refuse a NumPy bool, now naming `bool(...)` (#527, #867)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same

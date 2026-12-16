@@ -191,11 +191,10 @@ import numbers
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
-import numpy as np
 import torch
 
 from hqnn_forge.rydberg.hamiltonian import MAX_ATOMS, _bits
-from hqnn_forge.rydberg.register import _positive_integer
+from hqnn_forge.rydberg.register import _positive_integer, _refuse_tensor_or_array
 
 # torch 2.3 imports torch._dynamo the first time an autograd.Function runs
 # under a torch.func transform, and that import fails there (a circular
@@ -252,25 +251,11 @@ def _non_negative_number(value: Any, name: str) -> float:
     word, so a tensor or array is refused whatever its shape, with a message
     naming the shape for more than one element.  For one element it names
     ``.item()`` only when the value ``.item()`` returns would be accepted, so
-    a ``tensor(nan)`` or ``tensor(-1.)`` is not sent to a second refusal.
+    a ``tensor(nan)`` or ``tensor(-1.)`` is not sent to a second refusal.  The
+    rule is that of every scalar argument of the package
+    (:func:`~hqnn_forge.rydberg.register._refuse_tensor_or_array`, #527).
     """
-    if isinstance(value, (torch.Tensor, np.ndarray)):
-        kind = "tensor" if isinstance(value, torch.Tensor) else "NumPy array"
-        if math.prod(value.shape) == 1:
-            message = f"{name} must be a finite number >= 0, not a {kind}; got {value!r}."
-            try:
-                _non_negative_number(value.item(), name)
-            except (ValueError, RuntimeError):  # RuntimeError: a meta tensor has no value
-                raise ValueError(message) from None
-            raise ValueError(
-                f"{message} Pass {name}.item() to use its value: no derivative with "
-                f"respect to {name} is taken."
-            )
-        # ValueError, as for any other value that is not a finite number >= 0
-        raise ValueError(  # noqa: TRY004
-            f"{name} must be a single finite number >= 0, not a {kind} of shape "
-            f"{tuple(value.shape)}."
-        )
+    _refuse_tensor_or_array(value, name, "finite number >= 0", _non_negative_number)
     number = math.nan
     if isinstance(value, numbers.Real) and not isinstance(value, bool):
         try:
