@@ -1300,7 +1300,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RydbergFeatureMap` names `encoding` for a wrong key of an `encoding` dict (#527, #867)
 - `hqnn_forge.rydberg` refuses a tensor on MPS for `positions`, `omega`, `delta`, `phase` or `X`
   with `TypeError: <name> must be on a device with float64 …`, naming `.cpu()`, where torch's
-  own `TypeError` for the conversion to `float64`, which MPS lacks, named no argument (#528)
+  own `TypeError` for the conversion to `float64`, which MPS lacks, named no argument (#528, #869)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
