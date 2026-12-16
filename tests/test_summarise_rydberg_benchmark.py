@@ -603,6 +603,153 @@ def test_a_file_with_arm_b_still_prints_its_b_columns_and_correlation_rows() -> 
         assert NO_B_CORRELATION_LINE not in text
 
 
+# ---------------------------------------------------------------------------
+# Separation measures of a head of arm A without a B row at its grid points (#861)
+# ---------------------------------------------------------------------------
+
+#: The header of the table of A's and B's measures.
+AB_HEADER = (
+    "| V/Ω | γ/Ω | distance_ratio A | distance_ratio B | fisher_ratio A | fisher_ratio B | "
+    "effective_rank A | effective_rank B | kernel_alignment A | kernel_alignment B |\n"
+    "|---|---|---|---|---|---|---|---|---|---|\n"
+)
+#: Arm A's measures of :func:`_records` per ``V/Ω``, in the order of ``MEASURES``: the
+#: ``MEASURES`` of every line, but a Fisher ratio of 2 at ``V/Ω = 1``.
+A_ROWS = (
+    ("1", ("1.000", "2.000", "3.000", "0.100")),
+    ("10", ("1.000", "0.500", "3.000", "0.100")),
+)
+#: Arm B's measures of :func:`_records` (the plain ``MEASURES``), and none.
+B_PLAIN = ("1.000", "0.500", "3.000", "0.100")
+B_NONE = ("–", "–", "–", "–")
+#: The header of the table of rank correlations.
+CORRELATION_HEADER = (
+    "| head | measure | Spearman ρ (Δmeasure, ΔMCC) | n grid points | permutation p |\n"
+    "|---|---|---|---|---|\n"
+)
+
+
+def _ab_measures(b: tuple[str, ...]) -> str:
+    """The table of A's measures of :func:`_records` beside ``b`` as B's at both ``V/Ω``."""
+    return AB_HEADER + "".join(
+        f"| {v} | 0 | " + " | ".join(x for pair in zip(a, b, strict=True) for x in pair) + " |\n"
+        for v, a in A_ROWS
+    )
+
+
+def _correlations(head: str) -> str:
+    """The four rows of ``head`` over the 2 grid points of :func:`_records`, too few for ρ."""
+    return "".join(
+        f"| {head} | {m} | – | 2 | – |\n"
+        for m in ("distance_ratio", "fisher_ratio", "effective_rank", "kernel_alignment")
+    )
+
+
+def _no_b_line(head: str) -> str:
+    """The line in place of the correlation rows of a head without a B row at its grid points."""
+    return (
+        f"(no arm B lines of head {head} at its grid points, so no A − B difference is correlated)"
+    )
+
+
+def _b_for_mlp_only() -> list[dict[str, Any]]:
+    """:func:`_records` with arm A for the heads ``linear`` and ``mlp``, and B for ``mlp`` only."""
+    records: list[dict[str, Any]] = []
+    for r in _records():
+        if r["arm"] == "A":
+            records += [r, {**r, "head": "mlp"}]
+        else:
+            records.append({**r, "head": "mlp"} if r["arm"] == "B" else r)
+    return records
+
+
+def test_a_head_without_b_gets_one_line_and_b_measures_come_from_a_head_that_has_them() -> None:
+    """
+    #861, B for one head only: arm A has ``linear`` and ``mlp``, arm B ``mlp`` only.  B's
+    measures at ``γ/Ω = 0`` are read from its ``mlp`` lines (the plain ``MEASURES``), not
+    ``–`` for want of a ``linear`` line; ``mlp`` keeps its correlation rows over its 2 grid
+    points, and ``linear``, with no B line of its own at either, gets one line in place of
+    its rows, which read ``| – | 0 | – |``.  ``--long`` does not change the section.
+    """
+    for long in (False, True):
+        text = summary.summarise(_b_for_mlp_only(), permutations=99, long=long)
+        assert _section(text, SEPARATION) == (
+            f"{_ab_measures(B_PLAIN)}\n{CORRELATION_HEADER}{_correlations('mlp')}\n"
+            f"{_no_b_line('linear')}\n"
+        )
+        assert "| 0 | – |" not in text
+        assert _empty_tables(text) == []
+
+
+def test_b_at_no_grid_point_of_arm_a_prints_dashes_for_b_and_one_line_per_head() -> None:
+    """
+    #861, B at a ``γ/Ω`` where arm A has no grid point (5 against A's 0): no head of B has
+    A's grid points, so B's columns stay ``–``, and with no head left to correlate no table
+    of rank correlations is printed, only one line per head of arm A, in its order.
+    """
+    b_elsewhere = [{**r, "gamma_over_omega": 5.0} if r["arm"] == "B" else r for r in _records()]
+    two_heads = b_elsewhere + [{**r, "head": "mlp"} for r in b_elsewhere if r["arm"] == "A"]
+    for records, heads in ((b_elsewhere, ["linear"]), (two_heads, ["linear", "mlp"])):
+        text = summary.summarise(records, permutations=99)
+        lines = "\n\n".join(_no_b_line(head) for head in heads)
+        assert _section(text, SEPARATION) == f"{_ab_measures(B_NONE)}\n{lines}\n"
+        assert "Spearman" not in text
+        assert _empty_tables(text) == []
+
+
+def test_b_measures_are_read_from_the_heads_of_a_in_order_then_the_other_heads_of_b() -> None:
+    """
+    #861: every head of a B line carries the same measures in a run of the runner, so which
+    head they are read from matters only for lines put together by hand.  The order is
+    stated in :func:`mechanism_tables`: the heads of arm A in their order (``linear``, then
+    ``mlp``), then B's other heads sorted.  Each head here gets its own Fisher ratio.
+    """
+    a_lines = [x for r in _records() if r["arm"] == "A" for x in (r, {**r, "head": "mlp"})]
+
+    def b(head: str, fisher: float) -> list[dict[str, Any]]:
+        train = {**MEASURES, "fisher_ratio": fisher}
+        return [
+            {**r, "head": head, "separation": {"train": train, "test": dict(MEASURES)}}
+            for r in _records()
+            if r["arm"] == "B"
+        ]
+
+    for b_lines, fisher in (
+        (b("mlp", 0.25) + b("linear", 0.5), "0.500"),
+        (b("zeta", 0.125) + b("mlp", 0.25), "0.250"),
+        (b("zeta", 0.125) + b("hybrid", 0.75), "0.750"),
+    ):
+        text = summary.mechanism_tables(
+            summary._rows(a_lines + b_lines),
+            part="train",
+            permutations=99,
+            seed=0,
+            heads=["linear", "mlp"],
+        )
+        assert text.startswith(_ab_measures(("1.000", fisher, "3.000", "0.100")))
+
+
+def test_a_head_missing_from_one_geometry_has_no_correlation_rows_there() -> None:
+    """
+    #861: a head that arm A has in the chain only (``mlp``) has no grid point on the 2 × 2
+    grid, so there it gets neither correlation rows (which read ``| – | 0 | – |``) nor the
+    line, as #843 leaves out its A − B grid there; in the chain it keeps its rows.
+    """
+    records = _two_geometries() + [
+        {**r, "head": "mlp"} for r in _records() if r["arm"] in ("A", "B")
+    ]
+    text = summary.summarise(records, permutations=99)
+    bodies = (
+        ("chain", f"{_correlations('linear')}{_correlations('mlp')}"),
+        ("grid-2x2", _correlations("linear")),
+    )
+    assert _section(text, SEPARATION) == "".join(
+        f"Geometry `{shape}`:\n\n{_ab_measures(B_PLAIN)}\n{CORRELATION_HEADER}{rows}\n"
+        for shape, rows in bodies
+    ).removesuffix("\n")
+    assert "| 0 | – |" not in text
+
+
 def _two_geometries() -> list[dict[str, Any]]:
     """
     :func:`_records` (chain lines without the field, as before #733) and arm A on a 2 × 2

@@ -1245,6 +1245,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a rank correlation over 0 grid points (`| – | 0 | – |`) per head and measure, which read as
   if the correlations had been computed. Every committed result prints what it printed before
   (#854, #860)
+- The Aquila preset of `examples/benchmark_rydberg_features.py` (`--device aquila`) refuses a
+  pulse that, as `to_braket_ahs` exports it and the SDK's `discretize` rounds it to 1 ns, has
+  two points of Ω less than 0.05 µs apart, naming Ω and the rounded step, as it refuses such a
+  readout time (#853). It checked the pulse before the rounding only, so an Ω that puts
+  `T = π/Ω` half way between two ns could pass and give a pulse Aquila refuses:
+  `Ω = π/0.2035` rad/µs, a 49 ns falling edge. The reference Ω (a pulse of 0.3 µs) and every
+  `T` in whole ns are not affected (#857, #862)
+- `examples/summarise_rydberg_benchmark.py` prints, under *Separation measures* of a group with
+  arm B, one line for a head of arm A that has no B line of its own at any of its grid points,
+  saying that no A − B difference is correlated, in place of its rank correlations over 0 grid
+  points (`| – | 0 | – |`); a head that arm A lacks in one geometry gets neither there. B's
+  measures at a grid point are read from any head of B that has it, not only from arm A's first
+  head, whose lack printed `–`. Only lines put together by hand are affected (the runner writes
+  B for every head and `γ/Ω` of A): every committed result prints what it printed before (#861,
+  #864)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

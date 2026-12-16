@@ -506,8 +506,15 @@ realisations, a numerical choice like ``levels`` is a resolution nobody
 verified, not a value of the device.  The pulse is the same at every grid
 point (Ω, T and ``t_ramp`` are settings of the run), so a pulse that breaks
 the device's limits is refused before any dataset is loaded, naming each
-bound broken.  The register changes with the geometry and ``V/Ω``, so the
-preset checks each of those grid points (with arm A or B) and refuses the
+bound broken.  A pulse that keeps them is also checked as the SDK's
+``discretize`` rounds its exported times to Aquila's 1 ns
+``timeResolution`` (#857, as the readout programs are, #853), and refused,
+naming Ω and the step, when two points of Ω are then less than 0.05 µs
+apart: at ``Ω = π/0.2035`` rad/µs, ``T = 0.2035`` µs, the falling edge
+has both ends half way between two ns and becomes 49 ns, while at the
+reference Ω (``T + t_ramp = 0.3`` µs) every point is on the grid.  The
+register changes with the geometry and ``V/Ω``, so the preset checks each
+of those grid points (with arm A or B) and refuses the
 run, also before any dataset is loaded, if a register breaks a bound,
 naming every such grid point and its bounds.
 
@@ -753,8 +760,9 @@ per sample of its own.
   step (decided in #853, ``Settings._check_programs``): a time whose
   falling edge has both ends half way between two ns can lose 1 ns there,
   0.1505 µs among them (49 ns), while 0.151 µs, on the grid, is kept.  Other
-  times off the grid are not refused for being off it.  A line's
-  ``device_violations`` stay the pulse's.
+  times off the grid are not refused for being off it.  The pulse itself
+  is checked so too, whatever the readout times (#857, *The Aquila
+  preset*).  A line's ``device_violations`` stay the pulse's.
 * *Steps and cost.*  With dephasing each piece between two times takes
   ``ceil(n_steps / 2^p)`` steps, ``p`` measured against ``T``, so no step is
   longer than ``T / n_steps`` at any time, as with one readout (#804).  The
@@ -1506,7 +1514,7 @@ class Settings:
         with its grid point, is refused too.  So must every program of
         ``readout_times`` (:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`),
         also once the SDK's ``discretize`` has rounded its times to Aquila's
-        1 ns ``timeResolution`` (#853).
+        1 ns ``timeResolution`` (#853), and so must the pulse (#857).
     readout_times:
         ``None`` (default): every map of arms A and B reads once, at the
         end of its pulse.  Or ``n_t >= 1`` strictly increasing times in µs
@@ -1900,6 +1908,25 @@ class Settings:
 
         On the pulse, and with arm A or B on the programs of the readout
         times (:meth:`_check_programs`) and on the register of every grid point.
+
+        The pulse is checked with its own
+        :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`,
+        and, when it passes, also as the device runs it (#857), as
+        :meth:`_check_programs` checks a program (#853): Ω's points as
+        :func:`~hqnn_forge.rydberg.to_braket_ahs` exports them, each time
+        rounded as the SDK's ``discretize`` rounds it to Aquila's 1 ns
+        ``timeResolution``, :func:`~hqnn_forge.rydberg.shortest_drive_step`
+        (in µs, compared with ``min_time_step`` exactly, as its docstring
+        derives).  The run is refused when two points of Ω are then less than
+        ``min_time_step`` apart, naming Ω, exact, and that step.  The preset's
+        edge is 0.05 µs, so the pulse's points are on the grid when ``T`` is
+        (``T + t_ramp = 0.3`` µs at the reference Ω), but ``T = ΩT/Ω`` is
+        another duration at every Ω: at ``Ω = π/0.2035`` rad/µs (``ΩT = π``,
+        ``T = 0.2035`` µs) the falling edge, from ``0.051 + 0.2035`` to
+        ``0.051 + 0.2535`` µs, has both ends half way between two ns and
+        becomes 49 ns.  This is checked whatever the readout times and arms,
+        as the pulse's other bounds are; it is the pulse a run without
+        readout times reads.
         """
         device = self.device
         if device not in DEVICES:
@@ -1911,7 +1938,16 @@ class Settings:
                 )
         encoding = pulse_encoding(self)
         assert isinstance(encoding, GlobalDrivePulseEncoding)
-        violations = encoding.device_violations(DEVICES[device])
+        limits = DEVICES[device]
+        violations = encoding.device_violations(limits)
+        if not violations and (step := shortest_drive_step(encoding)) < limits.min_time_step:
+            violations = [
+                (
+                    f"min_time_step: at Ω = {self.omega!r} rad/µs, two points of Ω are {step:g} "
+                    "µs apart once the SDK's discretize rounds the exported pulse's times to "
+                    f"Aquila's 1 ns timeResolution, below {limits.min_time_step:.6g} µs"
+                )
+            ]
         if violations:
             raise ValueError(
                 f"device={device!r} refuses the pulse of every grid point (Ω, T and t_ramp are "
