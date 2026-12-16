@@ -32,6 +32,7 @@ import ast
 import dataclasses
 import errno
 import hashlib
+import importlib.metadata
 import importlib.util
 import itertools
 import json
@@ -2462,6 +2463,34 @@ def _code_by_hand() -> str:
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
 
+def _distributions_by_hand(path: Sequence[str] | None = None) -> dict[str, str]:
+    """
+    The ``distributions`` part of the cache key without ``importlib.metadata``: the
+    ``Name:`` and ``Version:`` lines of every ``*.dist-info/METADATA`` on the path,
+    the first of a name winning, names lowercased with runs of ``-_.`` as one ``-``.
+    """
+    found: dict[str, str] = {}
+    for entry in sys.path if path is None else path:
+        directory = Path(entry or ".")
+        if not directory.is_dir():
+            continue
+        for info in sorted(directory.glob("*.dist-info")):
+            fields: dict[str, str] = {}
+            metadata = info / "METADATA"
+            if not metadata.is_file():
+                continue
+            for line in metadata.read_text(encoding="utf-8").splitlines():
+                if not line:
+                    break  # the headers end at the first empty line
+                key, sep, value = line.partition(": ")
+                if sep and key in ("Name", "Version"):
+                    fields.setdefault(key, value.strip())
+            if "Name" in fields:
+                name = re.sub(r"[-_.]+", "-", fields["Name"]).lower()
+                found.setdefault(name, fields["Version"])
+    return dict(sorted(found.items()))
+
+
 def _change_id(change: dict[str, Any]) -> str:
     packages = change.get("packages", {})
     names = [*(k for k in change if k != "packages"), *packages]
@@ -2835,6 +2864,7 @@ class TestCache:
             seconds=np.float64(1.0),
             environment=np.array(json.dumps(cache.environment, sort_keys=True)),
             code_sha256=np.array(cache.code_sha256),
+            distributions=np.array(json.dumps(cache.distributions, sort_keys=True)),
         )
         with np.load(path, allow_pickle=False) as stored:
             np.testing.assert_array_equal(stored["features"], bad)
@@ -2889,6 +2919,7 @@ class TestCache:
             seconds=np.float64(1.0),
             environment=np.array(json.dumps(cache.environment, sort_keys=True)),
             code_sha256=np.array(cache.code_sha256),
+            distributions=np.array(json.dumps(cache.distributions, sort_keys=True)),
         )
         with warnings.catch_warnings():
             warnings.simplefilter("error")
@@ -3032,30 +3063,139 @@ class TestCache:
     def test_the_key_is_the_hash_of_the_data_the_config_the_versions_and_the_code(
         self, tmp_path: Path
     ) -> None:
-        """The key by hand: canonical JSON of the four parts, hashed."""
+        """
+        The key by hand: canonical JSON of the five parts, hashed; without
+        ``distributions`` the four parts of the key from before #542.
+        """
         config = {"config": _map_by_hand(4, 1.0, 0.5, 50).get_config()}
         env = environment()
-        text = json.dumps(
-            {
-                "data": fingerprint(self.inputs, self.labels),
-                "config": config,
-                "environment": {
-                    "python": env["python"],
-                    "implementation": env["implementation"],
-                    "hqnn_forge": env["hqnn_forge"],
-                    "packages": env["packages"],
-                },
-                "code": _code_by_hand(),
+        four = {
+            "data": fingerprint(self.inputs, self.labels),
+            "config": config,
+            "environment": {
+                "python": env["python"],
+                "implementation": env["implementation"],
+                "hqnn_forge": env["hqnn_forge"],
+                "packages": env["packages"],
             },
-            sort_keys=True,
-        )
+            "code": _code_by_hand(),
+        }
+        distributions = _distributions_by_hand()
+        assert distributions["autoray"] == importlib.metadata.version("autoray")
+        text = json.dumps({**four, "distributions": distributions}, sort_keys=True)
         expected = hashlib.sha256(text.encode()).hexdigest()
         path = bench.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
         assert path == tmp_path / f"{expected}.npz"
-        assert (
-            bench.cache_key(fingerprint(self.inputs, self.labels), config, env, _code_by_hand())
-            == expected
+        data = fingerprint(self.inputs, self.labels)
+        assert bench.cache_key(data, config, env, _code_by_hand(), distributions) == expected
+        before = hashlib.sha256(json.dumps(four, sort_keys=True).encode()).hexdigest()
+        assert bench.cache_key(data, config, env, _code_by_hand()) == before != expected
+
+    def test_the_installed_distributions_by_hand(self, tmp_path: Path) -> None:
+        """
+        Every distribution on the path by normalised name, the first of a name
+        winning, sorted; in this process the same as a scan of the ``METADATA``
+        files and as ``importlib.metadata.version`` of each recorded package.
+        """
+
+        def dist(where: Path, folder: str, metadata: str) -> None:
+            (where / folder).mkdir(parents=True)
+            (where / folder / "METADATA").write_text(metadata, encoding="utf-8")
+
+        first, second = tmp_path / "first", tmp_path / "second"
+        dist(
+            first, "Foo_Bar-1.0.dist-info", "Metadata-Version: 2.1\nName: Foo_Bar\nVersion: 1.0\n"
         )
+        dist(first, "zeta-2.0.dist-info", "Metadata-Version: 2.1\nName: zeta\nVersion: 2.0\n")
+        dist(
+            second, "foo.bar-3.0.dist-info", "Metadata-Version: 2.1\nName: foo.bar\nVersion: 3.0\n"
+        )
+        dist(second, "Alpha-0.1.dist-info", "Metadata-Version: 2.1\nName: Alpha\nVersion: 0.1\n")
+        dist(second, "nameless-9.dist-info", "Metadata-Version: 2.1\nVersion: 9\n")
+        found = bench.installed_distributions([str(first), str(second)])
+        assert list(found.items()) == [("alpha", "0.1"), ("foo-bar", "1.0"), ("zeta", "2.0")]
+        assert bench.installed_distributions([str(second), str(first)]) == {
+            "alpha": "0.1",
+            "foo-bar": "3.0",
+            "zeta": "2.0",
+        }
+        assert found == _distributions_by_hand([str(first), str(second)])
+
+        here = bench.installed_distributions()
+        assert here == _distributions_by_hand()
+        assert list(here) == sorted(here)
+        for name, version in environment()["packages"].items():
+            assert here.get(name) == version, name
+        # distributions environment() does not record, a dependency of PennyLane among them
+        assert {"autoray", "autograd", "rustworkx"} <= set(here) - set(RECORDED_PACKAGES)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"autoray": "0.0.0+other"},  # a dependency PennyLane computes arm D with
+            {"autoray": None},  # absent
+            {"ruff": "0.0.0+other"},  # one that computes nothing
+            {"zz-new-distribution": "1.0"},  # one more installed
+        ],
+        ids=["autoray", "autoray-absent", "ruff", "added"],
+    )
+    def test_an_entry_written_under_another_version_of_an_unrecorded_distribution_is_a_miss(
+        self, tmp_path: Path, change: dict[str, str | None]
+    ) -> None:
+        """
+        #542: a distribution ``environment()`` does not record, related to the
+        features or not, is in the key: features stored under another version
+        of it are not served, and stay the entry of that version.  No record
+        sees the change: the key environment, and so ``compare_environment``,
+        are those of the running process.
+        """
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        here_dists = bench.installed_distributions()
+        other_dists = {
+            name: version
+            for name, version in {**here_dists, **change}.items()
+            if version is not None
+        }
+        assert other_dists != here_dists
+
+        def other() -> Any:
+            return bench.FeatureCache(tmp_path, distributions=other_dists)
+
+        assert other().environment == bench.FeatureCache(tmp_path).environment == environment()
+        assert compare_environment(other().environment) == {}
+        assert other().path(self.inputs, self.labels, config) != bench.FeatureCache(tmp_path).path(
+            self.inputs, self.labels, config
+        )
+
+        marked = np.full((12, 4), 7.0)
+        assert other().fetch(self.inputs, self.labels, config, lambda x: marked).hit is False
+        here = bench.FeatureCache(tmp_path).fetch(self.inputs, self.labels, config, compute)
+        assert (here.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(
+            here.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        again = other().fetch(self.inputs, self.labels, config, compute)
+        assert (again.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(again.features, marked)
+        assert len(list(tmp_path.glob("*.npz"))) == 2
+        # each entry stores the distributions it was computed under
+        for cache in (other(), bench.FeatureCache(tmp_path)):
+            path = cache.path(self.inputs, self.labels, config)
+            assert path is not None
+            with np.load(path, allow_pickle=False) as stored:
+                assert json.loads(str(stored["distributions"])) == cache.distributions
+
+    def test_the_same_distributions_rebuilt_are_a_hit(self, tmp_path: Path) -> None:
+        """Distributions handed in, in another order, are the entry of the running process."""
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        bench.FeatureCache(tmp_path).fetch(self.inputs, self.labels, config, compute)
+        shuffled = dict(reversed(list(bench.installed_distributions().items())))
+        again = bench.FeatureCache(tmp_path, distributions=shuffled).fetch(
+            self.inputs, self.labels, config, compute
+        )
+        assert (again.hit, calls) == (True, [12])
 
     @pytest.mark.parametrize(
         "change",
@@ -3261,7 +3401,11 @@ class TestCache:
         assert cache.code_sha256 == at_import
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         key = fresh.cache_key(
-            fingerprint(self.inputs, self.labels), config, environment(), at_import
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            at_import,
+            _distributions_by_hand(),
         )
         assert cache.path(self.inputs, self.labels, config) == tmp_path / "cache" / f"{key}.npz"
 
@@ -3394,6 +3538,43 @@ class TestCache:
             assert record["environment"] == moved
             assert record["feature_environment"] == (None if record["arm"] == "C" else env)
             assert line["feature_environment"] == record["feature_environment"]
+        for before, after in zip(first, third, strict=True):
+            assert (after["mcc"], after["pr_auc"]) == (before["mcc"], before["pr_auc"])
+
+    def test_a_run_after_an_upgrade_of_an_unrecorded_distribution_computes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #542 through ``run``: after an autoray upgrade alone no line is a hit,
+        and no line shows the upgrade (``environment`` and
+        ``feature_environment`` are unchanged); back on the first versions
+        every line of A and B is a hit on the first entries.
+        """
+        settings = _replace(QUICK, arms=FAST, n_trials=0)
+        data = {"positive-control": bench.load_dataset("positive-control", settings)}
+        cache = tmp_path / "cache"
+        env = environment()
+        here = bench.installed_distributions()
+        first = bench.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 2  # arms A and B, no tuning folds
+
+        upgraded = {**here, "autoray": "0.0.0+other"}
+        monkeypatch.setattr(bench, "installed_distributions", lambda: upgraded)
+        second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 4
+        lines = bench.read_records(tmp_path / "b.jsonl")
+        for before, record, line in zip(first, second, lines, strict=True):
+            assert record["feature_cache_hit"] is False
+            assert record["environment"] == line["environment"] == env
+            assert record["feature_environment"] == (None if record["arm"] == "C" else env)
+            assert line["feature_environment"] == record["feature_environment"]
+            assert set(line) == set(record) == set(before)
+
+        monkeypatch.setattr(bench, "installed_distributions", lambda: here)
+        third = bench.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 4
+        for record in third:
+            assert record["feature_cache_hit"] is (record["arm"] != "C")
         for before, after in zip(first, third, strict=True):
             assert (after["mcc"], after["pr_auc"]) == (before["mcc"], before["pr_auc"])
 
@@ -3591,6 +3772,7 @@ class TestCache:
                 seconds=np.float64(1.0),
                 environment=np.array(json.dumps(cache.environment, sort_keys=True)),
                 code_sha256=np.array(cache.code_sha256),
+                distributions=np.array(json.dumps(cache.distributions, sort_keys=True)),
             )
         current_bytes = current_path.read_bytes()
         stale_size = stale_path.stat().st_size
@@ -3638,6 +3820,49 @@ class TestCache:
 
         hit = cache_current.fetch(self.inputs, self.labels, config2, compute)
         assert hit.hit is True
+
+    def test_prune_removes_entries_under_other_distributions_and_from_before_them(
+        self, tmp_path: Path
+    ) -> None:
+        """
+        #542: an entry whose stored distributions differ (an autoray upgrade) is
+        stale, and so is one with the current code and environment but no
+        ``distributions`` (written before #542, under a key no request builds);
+        the current entry stays a hit.
+        """
+        compute, _ = self._counting()
+        configs = [{"config": _map_by_hand(4, s, 0.0, 1).get_config()} for s in (1.0, 2.0, 3.0)]
+        current = bench.FeatureCache(tmp_path)
+        upgraded = {**current.distributions, "autoray": "0.0.0+other"}
+        other = bench.FeatureCache(tmp_path, distributions=upgraded)
+        other.fetch(self.inputs, self.labels, configs[0], compute)
+        current.fetch(self.inputs, self.labels, configs[1], compute)
+        old = tmp_path / (
+            bench.cache_key(
+                fingerprint(self.inputs, self.labels),
+                configs[2],
+                current.environment,
+                str(current.code_sha256),
+            )
+            + ".npz"
+        )
+        np.savez(
+            old,
+            features=np.full((12, 4), 7.0),
+            seconds=np.float64(1.0),
+            environment=np.array(json.dumps(current.environment, sort_keys=True)),
+            code_sha256=np.array(current.code_sha256),
+        )
+        path_other = other.path(self.inputs, self.labels, configs[0])
+        path_current = current.path(self.inputs, self.labels, configs[1])
+        assert path_other is not None and path_current is not None
+        assert old != current.path(self.inputs, self.labels, configs[2])
+        sizes = path_other.stat().st_size + old.stat().st_size
+
+        report = current.prune()
+        assert report == bench.PruneReport(files=2, bytes=sizes, unreadable=(), not_removed=())
+        assert list(tmp_path.iterdir()) == [path_current]
+        assert current.fetch(self.inputs, self.labels, configs[1], compute).hit is True
 
     def test_prune_preserves_entries_whose_platform_alone_differs(self, tmp_path: Path) -> None:
         """Entries from another platform share key_environment and are preserved (#575)."""

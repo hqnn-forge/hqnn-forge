@@ -202,6 +202,10 @@ per-fold scores exactly.
 installed distribution is not reported, and neither is a change of a library that is not
 installed as a distribution at all, such as a system BLAS that a NumPy or torch built from
 source links against. Either can change the results while the record shows no difference.
+The feature cache of `examples/benchmark_rydberg_features.py` is stricter than the records:
+it keys its entries by the name and version of every installed distribution, so an upgrade of
+any of them computes the features anew (the script's docstring, "Feature cache"); a library
+that is not a distribution is not seen there either.
 
 ## References
 

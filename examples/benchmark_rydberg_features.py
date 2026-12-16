@@ -871,7 +871,7 @@ Feature cache
 A fixed map has nothing to fit, so its features are a function of the input
 matrix, the map's settings and the code that computes them.  They are
 computed once and stored under ``--cache-dir``, keyed by the SHA-256
-(:func:`cache_key`) of four parts:
+(:func:`cache_key`) of five parts:
 
 * ``data``: the data fingerprint, :func:`hqnn_forge.benchmark.fingerprint`
   of the input matrix handed to the map and its labels;
@@ -889,7 +889,10 @@ computed once and stored under ``--cache-dir``, keyed by the SHA-256
   (:func:`key_environment`);
 * ``code``: a SHA-256 over the name and content of every ``*.py`` file of
   the installed ``hqnn_forge`` package and of this script
-  (:func:`code_fingerprint`).
+  (:func:`code_fingerprint`);
+* ``distributions``: the name and version of every installed distribution
+  (:func:`installed_distributions`, #542), read when the cache is built, as
+  the environment is.
 
 A later request with the same inputs and settings under the same versions
 and code (another head, another tuning trial, a repeated run) reads the
@@ -898,7 +901,11 @@ file; a change in any part of the key is a miss.  A fix in
 therefore compute anew, also between two commits of one development
 version, in a working tree with uncommitted edits and without git.  The
 digest does not tell which module a feature depends on: an edit anywhere in
-the package or in this script, a comment included, is a miss.  The files
+the package or in this script, a comment included, is a miss.  Nor do the
+distributions tell which of them a feature is computed with: an upgrade of
+any of them is a miss, of a dependency of PennyLane that ``environment()``
+does not record (autoray, through which ``default.qubit`` computes for arm
+D) as of one that computes nothing (ruff, say).  The files
 are read once, when this script is imported (:data:`CODE_SHA256`): an edit
 made while the datasets load or the features are computed does not rename
 the entries of the code the run has loaded.  The digest is taken after the
@@ -908,8 +915,9 @@ code's features under the new code's key (#574).  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
-(:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``
-or key environment differs from the running process, reports the files and
+(:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``,
+key environment or distributions differ from the running process (and entries
+from before #542, which store none), reports the files and
 bytes removed, and exits without running the benchmark; files it cannot read as
 an entry (such as ``*.part`` files or entries from before #543) are listed and
 left untouched (#575).  A ``--cache-dir`` that is not an existing directory is
@@ -947,15 +955,22 @@ number of rows stops the run instead of leaving an entry that every later
 request rejects and computes again (#799).  It does so with ``--no-cache``
 too, so the heads never see such features, standardised or not.
 
-What the key does not see: the platform string (as ``compare_environment``),
-the packages ``environment()`` does not record, such as a dependency of
-PennyLane or the BLAS behind NumPy, and a change of a recorded package that
-keeps its version string (an editable or git install of a development
-version).  Every entry therefore also stores the
-full ``environment()`` it was computed in, and each line of an arm with a
-fixed map records it as ``feature_environment``, beside the ``environment``
-of the run that wrote the line.  The two differ only on a hit from another
-platform.
+What the key does not see: the platform string (as ``compare_environment``);
+a library that is not installed as a distribution, such as a system BLAS
+that a NumPy or torch built from source links against (the wheels bundle
+theirs, which therefore changes with their versions); a change of a
+distribution that keeps its version string (an editable or git install of a
+development version); and an upgrade between the import of this script and
+the moment the cache is built, whose versions are read then while the
+process computes with the modules it has already imported (#874).  Every entry
+therefore also stores the full ``environment()`` it was computed in, and
+each line of an arm with a fixed map records it as ``feature_environment``,
+beside the ``environment`` of the run that wrote the line.  The two differ
+only on a hit from another platform.  The distributions are not on the
+line: those of a hit are the running process's, since they are in the key.
+The experiment records of ``run_benchmark`` do not hold them either
+(``load_record`` compares the versions ``environment()`` records and no
+others; ``docs/methodology.md``, "Reproducibility").
 
 The inputs are fitted per fold (step 2), so each fold has its own entries:
 "once" is once per grid point and input matrix.  An entry holds the
@@ -1159,12 +1174,14 @@ import dataclasses
 import errno
 import hashlib
 import importlib
+import importlib.metadata
 import itertools
 import json
 import lzma
 import math
 import numbers
 import os
+import re
 import stat
 import tempfile
 import time
@@ -3278,6 +3295,44 @@ def key_environment(env: Mapping[str, Any]) -> dict[str, Any]:
     return {key: env[key] for key in (*COMPARED_VERSIONS, "packages")}
 
 
+def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]:
+    """
+    The name and version of every installed distribution, the
+    ``distributions`` part of the cache key (#542).
+
+    Parameters
+    ----------
+    path:
+        Where to look.  Default: ``sys.path``, the distributions this
+        process can import.
+
+    Returns
+    -------
+    dict
+        Normalised name (lowercase, every run of ``-``, ``_`` and ``.`` one
+        ``-``, as PEP 503) → version, sorted by name, for every distribution
+        :func:`importlib.metadata.distributions` finds.  Where one name is
+        installed twice, the first on the path counts, as for
+        :func:`importlib.metadata.version`; a distribution without a name in
+        its metadata is left out.  Unlike :func:`key_environment`, nothing
+        is selected: the distributions a feature is computed with are not
+        known in advance (PennyLane computes through autoray; sympy and
+        triton are imported only during a run), so all of them enter, and an
+        upgrade of one that computes nothing (ruff, say) is a miss too.
+    """
+    found = (
+        importlib.metadata.distributions()
+        if path is None
+        else importlib.metadata.distributions(path=list(path))
+    )
+    versions: dict[str, str] = {}
+    for dist in found:
+        name = dist.metadata.get("Name")
+        if name:
+            versions.setdefault(re.sub(r"[-_.]+", "-", name).lower(), dist.version)
+    return dict(sorted(versions.items()))
+
+
 #: Suffixes of modules Python imports without source: their code does not enter
 #: :func:`code_fingerprint`, so a package that holds one is refused.
 COMPILED_SUFFIXES: Final = frozenset({".pyc", ".pyo", ".so", ".pyd"})
@@ -3381,7 +3436,11 @@ CODE_SHA256: str | None = _code_at_import()
 
 
 def cache_key(
-    data_sha256: str, config: Mapping[str, Any], env: Mapping[str, Any], code_sha256: str
+    data_sha256: str,
+    config: Mapping[str, Any],
+    env: Mapping[str, Any],
+    code_sha256: str,
+    distributions: Mapping[str, str] | None = None,
 ) -> str:
     """
     The name of a cache entry.
@@ -3390,11 +3449,14 @@ def cache_key(
 
         key = sha256(json({"data": data_sha256, "config": config,
                            "environment": key_environment(env),
-                           "code": code_sha256}))
+                           "code": code_sha256,
+                           "distributions": distributions}))
 
     with ``json`` the canonical JSON text (keys sorted at every level,
     Python's default separators, no NaN), UTF-8 encoded, and the digest in
-    hexadecimal.
+    hexadecimal.  With ``distributions=None`` the part is left out: the key
+    of the four parts from before #542, which :class:`FeatureCache` no
+    longer writes or reads, since it always gives its distributions.
 
     Parameters
     ----------
@@ -3407,17 +3469,18 @@ def cache_key(
         :func:`key_environment` enters.
     code_sha256:
         :func:`code_fingerprint`.
+    distributions:
+        :func:`installed_distributions`, or ``None``.
     """
-    text = json.dumps(
-        {
-            "data": data_sha256,
-            "config": plain_data(config),
-            "environment": plain_data(key_environment(env)),
-            "code": code_sha256,
-        },
-        sort_keys=True,
-        allow_nan=False,
-    )
+    parts: dict[str, Any] = {
+        "data": data_sha256,
+        "config": plain_data(config),
+        "environment": plain_data(key_environment(env)),
+        "code": code_sha256,
+    }
+    if distributions is not None:
+        parts["distributions"] = plain_data(distributions)
+    text = json.dumps(parts, sort_keys=True, allow_nan=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -3496,6 +3559,16 @@ def _stored_environment(stored: Mapping[str, Any]) -> dict[str, Any]:
     return environment
 
 
+def _stored_distributions(stored: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The ``distributions`` of an entry, or ``None`` for an entry from before #542."""
+    if "distributions" not in stored:
+        return None
+    distributions = json.loads(str(stored["distributions"]))
+    if not isinstance(distributions, dict):
+        raise TypeError("the stored distributions are not a JSON object")
+    return distributions
+
+
 class _InvalidFeatures(ValueError):
     """An entry whose fields read, but whose ``features`` cannot be those of the request."""
 
@@ -3562,9 +3635,10 @@ class FeatureCache:
 
     The file name is :func:`cache_key` of
     :func:`hqnn_forge.benchmark.fingerprint` of the inputs and their labels,
-    of the config, of the environment and of the code digest.  A file holds
-    the features, the seconds their computation took, the full environment
-    they were computed in (JSON) and the code digest; it is written to a
+    of the config, of the environment, of the code digest and of the
+    installed distributions.  A file holds the features, the seconds their
+    computation took, the full environment they were computed in (JSON),
+    the code digest and the distributions (JSON); it is written to a
     temporary name and renamed, so an interrupted run leaves no partial
     entry.  With ``directory=None`` nothing is stored and every request
     computes.  :meth:`prune` removes the entries of other code or versions.
@@ -3577,6 +3651,10 @@ class FeatureCache:
         The environment of the features computed through this cache.
         Default: :func:`hqnn_forge.experiment.environment` of the running
         process.
+    distributions:
+        The installed distributions, name → version.  Default:
+        :func:`installed_distributions` of the running process, read here,
+        when ``env`` is.
     code_sha256:
         The code digest.  Default: :data:`CODE_SHA256`, read once when this
         script was imported: the process computes with the code it has
@@ -3597,10 +3675,14 @@ class FeatureCache:
         directory: str | os.PathLike[str] | None,
         *,
         env: Mapping[str, Any] | None = None,
+        distributions: Mapping[str, str] | None = None,
         code_sha256: str | None = None,
     ) -> None:
         self.directory = None if directory is None else Path(directory)
         self.environment: dict[str, Any] = plain_data(environment() if env is None else env)
+        self.distributions: dict[str, Any] = plain_data(
+            installed_distributions() if distributions is None else distributions
+        )
         self.code_sha256 = code_sha256
         if self.directory is not None:
             if self.code_sha256 is None:
@@ -3629,7 +3711,13 @@ class FeatureCache:
         """Where the features of these inputs under this config, versions and code are stored."""
         if self.directory is None or self.code_sha256 is None:
             return None
-        key = cache_key(fingerprint(inputs, labels), config, self.environment, self.code_sha256)
+        key = cache_key(
+            fingerprint(inputs, labels),
+            config,
+            self.environment,
+            self.code_sha256,
+            self.distributions,
+        )
         return self.directory / f"{key}.npz"
 
     def fetch(
@@ -3703,6 +3791,7 @@ class FeatureCache:
                     seconds=np.float64(seconds),
                     environment=np.array(json.dumps(self.environment, sort_keys=True)),
                     code_sha256=np.array(self.code_sha256),
+                    distributions=np.array(json.dumps(self.distributions, sort_keys=True)),
                 )
             os.replace(partial, path)
         return CachedFeatures(features, seconds, False, self.environment)
@@ -3712,8 +3801,11 @@ class FeatureCache:
         Remove entries of other code or versions from this cache directory.
 
         Inspects every file in :attr:`directory`.  An entry is removed if its
-        stored ``code_sha256`` or :func:`key_environment` differs from this
-        cache.  Entries with matching code and key environment are kept.
+        stored ``code_sha256``, :func:`key_environment` or ``distributions``
+        differs from this cache; an entry without ``distributions`` (written
+        before #542, whose key no request builds any more) is removed too.
+        Entries with matching code, key environment and distributions are
+        kept.
         Files that cannot be read as a valid entry (leftover ``*.part``
         files, entries from before #543, or corrupt files) are not removed
         and are listed in :attr:`PruneReport.unreadable`; stale entries that
@@ -3760,7 +3852,10 @@ class FeatureCache:
                     else:
                         raw_env = _stored_environment(stored)
                         entry_key_env = key_environment(raw_env)
-                        is_stale = entry_key_env != current_key_env
+                        is_stale = (
+                            entry_key_env != current_key_env
+                            or _stored_distributions(stored) != self.distributions
+                        )
             except FileNotFoundError:
                 # Removed meanwhile by another prune, or by hand: there is
                 # nothing to report.

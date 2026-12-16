@@ -1316,6 +1316,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scikit-learn. A count whose bound binds only with arm D or with tuning must be an integer
   without them too; every integer accepted before still is, NumPy integers included (#638,
   #872)
+- `examples/benchmark_rydberg_features.py` served cached features as hits after an upgrade of
+  a distribution that `experiment.environment()` does not record, such as autoray, through
+  which PennyLane's `default.qubit` computes arm D. The cache key now also holds the name and
+  version of every installed distribution, so an upgrade of any of them computes anew, one
+  that computes nothing (ruff, say) included; each entry stores them and `--prune-cache`
+  removes entries of other distributions and those written before. Every existing entry is a
+  miss once. The experiment records are unchanged: `docs/methodology.md` ("Reproducibility")
+  states that `load_record` compares the recorded versions only (#542, #873)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
