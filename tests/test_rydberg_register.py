@@ -38,6 +38,7 @@ from hqnn_forge.rydberg import (
     DEFAULT_C6,
     AtomRegister,
     DeviceLimits,
+    GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
 )
@@ -617,6 +618,31 @@ class TestIntegersTooLongToWriteOut:
                 ),
                 "jitter_seed must be an integer in [0, 2^64); got an int of 5001 digits.",
                 id="jitter_seed",
+            ),
+            pytest.param(
+                lambda: RydbergFeatureMap(
+                    AtomRegister.chain(2, 6.0),
+                    PulseEncoding(2, omega=1.0),
+                    c6=DEFAULT_C6,
+                    gamma=0.0,
+                    jitter_seed=TOO_LONG,
+                ),
+                "jitter_seed is used only with position_jitter > 0; got jitter_seed=an int of "
+                "5001 digits with position_jitter=0.0.",
+                id="jitter_seed without jitter",
+            ),
+            pytest.param(
+                lambda: GlobalDrivePulseEncoding(2, omega=1.0, levels=-TOO_LONG, t_ramp=0.0),
+                "levels must be an integer >= 2 or None; got a negative int of 5001 digits.",
+                id="levels",
+            ),
+            pytest.param(
+                lambda: GlobalDrivePulseEncoding(
+                    2, omega=1.0, levels=None, t_ramp=0.0, n_ramp_segments=TOO_LONG
+                ),
+                "n_ramp_segments is used only with t_ramp > 0; got n_ramp_segments=an int of "
+                "5001 digits with t_ramp=0.0.",
+                id="n_ramp_segments without a ramp",
             ),
         ],
     )

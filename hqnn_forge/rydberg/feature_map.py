@@ -1143,7 +1143,7 @@ class GlobalDrivePulseEncoding:
         if levels is not None and (
             isinstance(levels, bool) or not isinstance(levels, numbers.Integral) or levels < 2
         ):
-            raise ValueError(f"levels must be an integer >= 2 or None; got {levels!r}.")
+            raise ValueError(f"levels must be an integer >= 2 or None; got {_shown(levels)}.")
         self._levels = None if levels is None else int(levels)
         self._t_ramp = _non_negative_number(t_ramp, "t_ramp")
         if self._t_ramp > self._t:
@@ -1155,7 +1155,7 @@ class GlobalDrivePulseEncoding:
             if n_ramp_segments is not None:
                 raise ValueError(
                     f"n_ramp_segments is used only with t_ramp > 0; got "
-                    f"n_ramp_segments={n_ramp_segments!r} with t_ramp={self._t_ramp!r}."
+                    f"n_ramp_segments={_shown(n_ramp_segments)} with t_ramp={self._t_ramp!r}."
                 )
             self._n_ramp_segments: int | None = None
         else:
@@ -1663,7 +1663,7 @@ class RydbergFeatureMap:
             for name, value in (("jitter_samples", jitter_samples), ("jitter_seed", jitter_seed)):
                 if value is not None:
                     raise ValueError(
-                        f"{name} is used only with position_jitter > 0; got {name}={value!r} "
+                        f"{name} is used only with position_jitter > 0; got {name}={_shown(value)} "
                         f"with position_jitter={self._position_jitter!r}."
                     )
         else:
