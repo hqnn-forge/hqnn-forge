@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from torch.autograd import forward_ad
 
 import hqnn_forge.rydberg.feature_map as feature_map_module
 from hqnn_forge._encoding_contract import is_circuit_layer
@@ -36,9 +37,11 @@ from hqnn_forge.rydberg import (
     DEFAULT_C6,
     MAX_ATOMS,
     AtomRegister,
+    GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
     readout,
+    rydberg_hamiltonian,
 )
 
 C128 = torch.complex128
@@ -1137,6 +1140,127 @@ class TestNotAnEncodingLayer:
         x = inputs(2, 2).requires_grad_()
         assert not feature_map.transform(x).requires_grad
         assert not feature_map.states(x).requires_grad
+
+
+#: ``X`` of :class:`TestListsOfTensorsAsX`, by hand: ``σ(0) = 1/2``, ``σ(ln 3) = 3/4``.
+LN3 = math.log(3.0)
+
+
+def x_encodings() -> list[Any]:
+    """Both encodings with the detunings ``2 σ(x)``: ``Δ_max = 2`` and ``Δ_local = 2``."""
+    return [
+        pytest.param(PulseEncoding(2, omega=1.0, delta_max=2.0), id="PulseEncoding"),
+        pytest.param(
+            GlobalDrivePulseEncoding(2, omega=1.0, levels=None, t_ramp=0.0, delta_local=2.0),
+            id="GlobalDrivePulseEncoding",
+        ),
+    ]
+
+
+class TestListsOfTensorsAsX:
+    """
+    #527 (decision on ``X``): a list or tuple of tensors is read as its values, as one tensor is.
+
+    ``detunings`` detaches ``X`` whatever its form ("without a gradient"), so
+    the refusal ``rydberg_hamiltonian`` gives such a list for ``omega`` and
+    ``delta``, naming ``torch.stack(...)`` to keep a derivative, does not
+    apply: the stacked call keeps none either.  Expected values by hand:
+    ``Δ = 2 σ(x) = (1, 3/2)`` for ``x = (0, ln 3)``.
+    """
+
+    TORCH_FUNC_REFUSAL = (
+        "X must be one tensor, such as torch.stack(...) of its elements, inside a torch.func "
+        "transform; got a list of the transform's tensors, which NumPy cannot read. The result "
+        "carries no derivative with respect to X either way."
+    )
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(lambda p, q: [[p, q]], id="list"),
+            pytest.param(lambda p, q: ((p, q),), id="tuple"),
+            pytest.param(lambda p, q: [[0.0, LN3], [p, q]], id="one row of tensors"),
+        ],
+    )
+    def test_tensors_that_require_grad_give_the_values_without_a_gradient(
+        self, encoding: Any, build: Callable[[torch.Tensor, torch.Tensor], Any]
+    ) -> None:
+        """On the parent of #527 torch raised "Can't call numpy() on Tensor that requires grad"."""
+        p = torch.tensor(0.0, dtype=F64, requires_grad=True)
+        q = torch.tensor(LN3, dtype=F64, requires_grad=True)
+        assert torch.is_grad_enabled()
+        delta = encoding.detunings(build(p, q))
+        assert not delta.requires_grad
+        assert delta[-1].tolist() == [1.0, pytest.approx(1.5, rel=1e-15)]
+        assert torch.equal(delta[-1], encoding.detunings(torch.stack([p, q])[None])[0])
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    def test_dual_tensors_give_the_values_without_a_tangent_as_on_main(
+        self, encoding: Any
+    ) -> None:
+        """A list of ``make_dual`` tensors was accepted before #527, and the stacked one is."""
+        q = torch.tensor(LN3, dtype=F64)
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(torch.tensor(0.0, dtype=F64), torch.tensor(1.0, dtype=F64))
+            delta = encoding.detunings([[dual, q]])
+            stacked = encoding.detunings(torch.stack([dual, q])[None])
+            assert forward_ad.unpack_dual(delta).tangent is None
+            assert forward_ad.unpack_dual(stacked).tangent is None
+        assert delta[0].tolist() == [1.0, pytest.approx(1.5, rel=1e-15)]
+        assert torch.equal(delta, stacked)
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    @pytest.mark.parametrize("transform", ["grad", "jvp"])
+    def test_a_list_of_torch_func_tensors_is_refused_naming_torch_stack(
+        self, encoding: Any, transform: str
+    ) -> None:
+        """
+        NumPy cannot read the tensors of a ``torch.func`` transform.
+
+        Before #527 that was torch's "Cannot access data pointer of Tensor that
+        doesn't have storage" (``jvp``) or "Can't call numpy() on Tensor that
+        requires grad" (``grad``).  The ``torch.stack`` the message names runs
+        inside the transform, and its derivative is 0, as the message says.
+        """
+        q = torch.tensor(LN3, dtype=F64)
+        zero = torch.tensor(0.0, dtype=F64)
+
+        def listed(x: torch.Tensor) -> torch.Tensor:
+            return encoding.detunings([[x, q]]).sum()
+
+        def stacked(x: torch.Tensor) -> torch.Tensor:
+            return encoding.detunings(torch.stack([x, q])[None]).sum()
+
+        def run(function: Callable[[torch.Tensor], torch.Tensor]) -> torch.Tensor:
+            if transform == "grad":
+                return torch.func.grad(function)(zero)
+            return torch.func.jvp(function, (zero,), (torch.tensor(1.0, dtype=F64),))[1]
+
+        with pytest.raises(TypeError, match=f"^{re.escape(self.TORCH_FUNC_REFUSAL)}$"):
+            run(listed)
+        assert run(stacked).item() == 0.0
+
+    def test_transform_reads_a_list_of_tensors_as_its_values(self) -> None:
+        """The map passes ``X`` to ``detunings``: the features of the floats, without a gradient."""
+        feature_map = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0
+        )
+        expected = feature_map.transform([[0.0, LN3]])
+        p = torch.tensor(0.0, dtype=F64, requires_grad=True)
+        q = torch.tensor(LN3, dtype=F64)
+        assert torch.equal(feature_map.transform([[p, q]]), expected)
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(torch.tensor(0.0, dtype=F64), torch.tensor(1.0, dtype=F64))
+            features = feature_map.transform([[dual, q]])
+            assert forward_ad.unpack_dual(features).tangent is None
+        assert torch.equal(features, expected)
+
+    def test_omega_and_delta_of_rydberg_hamiltonian_still_refuse_such_a_list(self) -> None:
+        """The exemption is ``X``'s alone: D1 of #527 holds for the pulse arguments."""
+        p = torch.tensor(0.5, dtype=F64, requires_grad=True)
+        with pytest.raises(TypeError, match=r"^delta must be one tensor to keep a derivative"):
+            rydberg_hamiltonian(chain(2), 1.0, [p, p], c6=DEFAULT_C6)
 
 
 class TestValidation:

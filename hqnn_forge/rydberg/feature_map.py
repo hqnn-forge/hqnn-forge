@@ -743,6 +743,9 @@ class PulseEncoding:
         X:
             Inputs of shape ``(n_samples, n_features)``, any real-valued
             array-like.  They are converted to ``float64`` and not modified.
+            A list or tuple of tensors is read as its values, as one tensor
+            is: whatever derivative its tensors carry (``requires_grad``, a
+            forward-mode tangent), the result has none.
 
         Returns
         -------
@@ -754,8 +757,10 @@ class PulseEncoding:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean, or holds something other than
-            real numbers (``None``, text, other objects).
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), or is a list or tuple of
+            the tensors of a ``torch.func`` transform (``grad``, ``jvp``),
+            which NumPy cannot read: pass ``torch.stack(...)`` of them.
         ValueError
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features)``, or holds a NaN or an infinity (a
@@ -771,7 +776,7 @@ class PulseEncoding:
         ``e^(−x)`` overflows, −745.2 where ``e^x`` itself rounds to 0.
         """
         n = self._n_features
-        x = _finite_tensor(X, "X").detach()
+        x = _finite_tensor(X, "X", detached=True).detach()
         if x.ndim != 2 or x.shape[1] != n:
             raise ValueError(
                 f"X must have shape (n_samples, {n}), one input per atom; "
@@ -1213,7 +1218,10 @@ class GlobalDrivePulseEncoding:
         ----------
         X:
             Inputs of shape ``(n_samples, n_features)``, any real-valued
-            array-like, converted to ``float64``.
+            array-like, converted to ``float64``.  A list or tuple of tensors
+            is read as its values, as one tensor is: whatever derivative its
+            tensors carry (``requires_grad``, a forward-mode tangent), the
+            result has none.
 
         Returns
         -------
@@ -1225,8 +1233,10 @@ class GlobalDrivePulseEncoding:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean, or holds something other than
-            real numbers (``None``, text, other objects).
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), or is a list or tuple of
+            the tensors of a ``torch.func`` transform (``grad``, ``jvp``),
+            which NumPy cannot read: pass ``torch.stack(...)`` of them.
         ValueError
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features)`` or holds a NaN or an infinity.
@@ -1243,7 +1253,7 @@ class GlobalDrivePulseEncoding:
         as :meth:`detunings` documents.
         """
         n = self._n_features
-        x = _finite_tensor(X, "X").detach()
+        x = _finite_tensor(X, "X", detached=True).detach()
         if x.ndim != 2 or x.shape[1] != n:
             raise ValueError(
                 f"X must have shape (n_samples, {n}), one input per atom; "
@@ -2142,9 +2152,11 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean or holds something other than
-            real numbers (``None``, text, other objects), or ``generator`` is
-            not a ``torch.Generator``.
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects) or is a list or tuple of
+            the tensors of a ``torch.func`` transform (see
+            :meth:`PulseEncoding.detunings`), or ``generator`` is not a
+            ``torch.Generator``.
         ValueError
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features_in)`` or holds a NaN or an infinity; if
@@ -2280,8 +2292,10 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean, or holds something other than
-            real numbers (``None``, text, other objects).
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), or is a list or tuple of
+            the tensors of a ``torch.func`` transform (see
+            :meth:`PulseEncoding.detunings`).
         ValueError
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features_in)`` or holds a NaN or an infinity, or
@@ -2643,8 +2657,10 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean, or holds something other than
-            real numbers (``None``, text, other objects).
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), or is a list or tuple of
+            the tensors of a ``torch.func`` transform (see
+            :meth:`PulseEncoding.detunings`).
         ValueError
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features_in)``, holds a NaN or an infinity, or

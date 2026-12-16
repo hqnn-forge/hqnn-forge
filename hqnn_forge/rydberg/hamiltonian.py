@@ -93,9 +93,14 @@ DEFAULT_C6: float = 2 * math.pi * 862690.0
 MAX_ATOMS: int = 10
 
 
-def _finite_tensor(value: Any, name: str) -> torch.Tensor:
-    """``value`` as a finite ``float64`` tensor, keeping its device and graph."""
-    tensor = _real_tensor(value, name)
+def _finite_tensor(value: Any, name: str, *, detached: bool = False) -> torch.Tensor:
+    """
+    ``value`` as a finite ``float64`` tensor, keeping its device and graph.
+
+    ``detached`` is that of :func:`~hqnn_forge.rydberg.register._real_tensor`,
+    for a caller that detaches the result.
+    """
+    tensor = _real_tensor(value, name, detached=detached)
     if not bool(torch.isfinite(tensor).all()):
         raise ValueError(f"{name} must be finite; got a NaN or an infinity.")
     return tensor

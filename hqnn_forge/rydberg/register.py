@@ -156,7 +156,7 @@ def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
     return int(value)
 
 
-def _real_tensor(value: Any, name: str) -> torch.Tensor:
+def _real_tensor(value: Any, name: str, *, detached: bool = False) -> torch.Tensor:
     """
     ``value`` as a ``float64`` tensor, or an error naming the argument.
 
@@ -184,9 +184,21 @@ def _real_tensor(value: Any, name: str) -> torch.Tensor:
     cannot convert the first and drops the tangent of the second without a
     word.  A list of constant tensors converts as any list does; under
     ``torch.no_grad()`` a tensor that requires grad is a constant.
+
+    ``detached=True`` is for a caller that detaches the result, so that no
+    derivative reaches the argument whatever its form (``X`` of the
+    encodings' ``detunings``).  There such a list or tuple is read as its
+    values, as a tensor is: the refusal above would name a ``torch.stack``
+    whose derivative the caller drops too.  Only the tensors of a
+    ``torch.func`` transform (``grad``, ``jvp``, ``jacrev``, ``jacfwd``),
+    which NumPy cannot read, still raise ``TypeError`` naming
+    ``torch.stack(...)``, which the transform can.
     """
     if not isinstance(value, torch.Tensor):
-        if isinstance(value, (list, tuple)) and _carries_derivative(value, grad_mode=True):
+        derivative = isinstance(value, (list, tuple)) and _carries_derivative(
+            value, grad_mode=True
+        )
+        if derivative and not detached:
             raise TypeError(
                 f"{name} must be one tensor to keep a derivative, such as torch.stack(...) "
                 f"of its elements; got a {type(value).__name__} holding a tensor that "
@@ -194,7 +206,20 @@ def _real_tensor(value: Any, name: str) -> torch.Tensor:
                 f"without its derivative."
             )
         try:
-            array = np.asarray(value)
+            # No graph is recorded either way: a list that carries a derivative
+            # reaches this point only with detached=True, and NumPy reads a tensor
+            # that requires grad only under no_grad.
+            with torch.no_grad():
+                array = np.asarray(value)
+        except RuntimeError as error:
+            if not derivative:
+                raise
+            raise TypeError(
+                f"{name} must be one tensor, such as torch.stack(...) of its elements, "
+                f"inside a torch.func transform; got a {type(value).__name__} of the "
+                f"transform's tensors, which NumPy cannot read. The result carries no "
+                f"derivative with respect to {name} either way."
+            ) from error
         except ValueError as error:
             raise ValueError(
                 f"{name} must be rectangular, with the same length along each axis; NumPy "

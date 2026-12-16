@@ -915,8 +915,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grad, or a forward-mode dual tensor, for `omega`, `delta` or `phase` of
   `rydberg_hamiltonian` raises a `TypeError` naming `torch.stack(...)`: torch raised for the
   first, and the second lost its tangent without an error (`jvp` saw a zero derivative). A
-  list of constant tensors converts as before. `interactions` and `correlations` of
-  `RydbergFeatureMap` still refuse a NumPy bool, now naming `bool(...)` (#527, #867)
+  list of constant tensors converts as before. `X` of the encodings' `detunings`, and so of
+  `RydbergFeatureMap.transform`, `states`, `step_count` and `to_braket_ahs`, whose result
+  carries no gradient, reads such a list as its values, as it reads one tensor: a list of
+  tensors that require grad no longer raises torch's `RuntimeError`, and a list of the tensors
+  of a `torch.func` transform, which NumPy cannot read, raises a `TypeError` naming
+  `torch.stack(...)`. `interactions` and `correlations` of `RydbergFeatureMap` still refuse a
+  NumPy bool, now naming `bool(...)` (#527, #867)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
