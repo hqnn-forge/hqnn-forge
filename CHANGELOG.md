@@ -1260,6 +1260,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   head, whose lack printed `–`. Only lines put together by hand are affected (the runner writes
   B for every head and `γ/Ω` of A): every committed result prints what it printed before (#861,
   #864)
+- `examples/summarise_rydberg_benchmark.py` no longer raises `KeyError` under *Separation
+  measures* when arm A's first head lacks a grid point that another head of A has, e.g. a head
+  in one geometry only: arm A's measures at a grid point are read from the first head, in the
+  order of the heads, that has it, as B's are since #861. Only lines put together by hand are
+  affected (the runner writes every head of A at every grid point): every committed result
+  prints what it printed before (#863)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

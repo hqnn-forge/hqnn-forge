@@ -64,7 +64,8 @@ it each label (*Groups* below), it prints, as Markdown:
   points (lines put together by hand: the runner writes B for every head
   and ``γ/Ω`` of A) gets one line in place of its correlation rows, and
   B's measures at a grid point are read from any head of B that has it,
-  as they do not depend on the head (#861).
+  as they do not depend on the head (#861); likewise arm A's, from any
+  head of A that has the grid point (#863).
 
 **Geometries** (``--geometry`` of the runner, #733).  Arm A is grouped by
 geometry as well (``chain``, ``ring``, ``grid-RxC``); a line written before
@@ -1353,12 +1354,16 @@ def mechanism_tables(
 
     The measures are properties of the features, not of the head: the runner
     computes them once per feature matrix, before the heads are fit, and
-    writes them on the line of every head.  Arm A's are read from
-    ``heads[0]``.  Arm B's at a grid point are read from the first head of
-    ``heads``, in that order, that has a B row at its ``γ/Ω``, else from the
-    first other head of B in sorted order (#861), and are ``–`` when no head
-    of B has one; in a run of the runner B has every head of A at every
-    ``γ/Ω`` of A, so they come from ``heads[0]``.
+    writes them on the line of every head.  Arm A's at a grid point are read
+    from the first head of ``heads``, in that order, that has an A row there,
+    else from the first other head of A in sorted order (#863); the grid
+    points are taken from every head of A, so one of them has the row.  Arm
+    B's at a grid point are read from the first head of ``heads``, in that
+    order, that has a B row at its ``γ/Ω``, else from the first other head of
+    B in sorted order (#861), and are ``–`` when no head of B has one.  In a
+    run of the runner every head of A has every grid point of its geometry,
+    and B every head of A at every ``γ/Ω`` of A, so both come from
+    ``heads[0]``.
 
     The rank correlation of a head runs over the grid points where both arm
     A and arm B have a row of that head.  A head of arm A with no B row of
@@ -1373,17 +1378,19 @@ def mechanism_tables(
     shapes = {k[3:]: k[2] for k in a_keys}
     cells = sorted(shapes, key=lambda c: (c[1], c[0]))
     # The measures are properties of the features, not of the head: read them from one head.
-    head0 = heads[0]
     # Without arm B (#854), no column of B and no A − B difference to correlate.
     arms = ("A", "B") if any(k[0] == "B" for k in rows) else ("A",)
-    # B's heads in the order its measures are read from (#861): A's, then B's others sorted.
+    # The heads in the order each arm's measures are read from: ``heads``, then the arm's
+    # other heads sorted (A's here, #863; B's, #861).
+    a_heads = [*heads, *sorted({k[1] for k in a_keys} - set(heads))]
     b_heads = [*heads, *sorted({k[1] for k in rows if k[0] == "B"} - set(heads))]
     out.append(
         "| V/Ω | γ/Ω | " + " | ".join(f"{m} {arm}" for m in MEASURES for arm in arms) + " |"
     )
     out.append("|---|---|" + "---|" * (len(MEASURES) * len(arms)))
     for v, gamma in cells:
-        a = rows[("A", head0, shapes[(v, gamma)], v, gamma)]
+        shape = shapes[(v, gamma)]
+        a = next(rows[key] for h in a_heads if (key := ("A", h, shape, v, gamma)) in rows)
         b = next((rows[key] for h in b_heads if (key := ("B", h, None, None, gamma)) in rows), {})
         vals = []
         for m in MEASURES:
@@ -1495,7 +1502,10 @@ def summarise(
     read from a head of B that has it, not only from the first head of A
     (#861); a group whose B has every head of A at every ``γ/Ω`` of A, as
     every run of the runner, prints what it printed before, less the rows of
-    ``| – | 0 | – |`` of a head of arm A missing from one geometry.
+    ``| – | 0 | – |`` of a head of arm A missing from one geometry.  Arm A's
+    measures at a grid point are read from a head of A that has it, not only
+    from its first head, which raised ``KeyError`` when it lacked the grid
+    point (#863).
 
     Raises
     ------
