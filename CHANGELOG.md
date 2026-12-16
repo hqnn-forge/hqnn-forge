@@ -1298,6 +1298,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that overflows or underflows (it returned `inf` or 0), `interaction_matrix` reports the
   distance of a pair too close for `float64` (it printed 0 µm for atoms `1e-200` µm apart), and
   `RydbergFeatureMap` names `encoding` for a wrong key of an `encoding` dict (#527, #867)
+- `hqnn_forge.rydberg` refuses a tensor on MPS for `positions`, `omega`, `delta`, `phase` or `X`
+  with `TypeError: <name> must be on a device with float64 …`, naming `.cpu()`, where torch's
+  own `TypeError` for the conversion to `float64`, which MPS lacks, named no argument (#528)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

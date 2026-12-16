@@ -194,9 +194,10 @@ def rydberg_hamiltonian(
     TypeError
         If ``register`` is not an :class:`~hqnn_forge.rydberg.AtomRegister`,
         or ``omega``, ``delta`` or ``phase`` is complex or boolean, holds
-        something other than real numbers (``None``, text, other objects), or
-        is a list or tuple holding a tensor that requires grad (while grad
-        mode is on) or has a forward-mode tangent.
+        something other than real numbers (``None``, text, other objects), is
+        a list or tuple holding a tensor that requires grad (while grad mode
+        is on) or has a forward-mode tangent, or is a tensor on MPS, which has
+        no ``float64`` (see "Precision" in the Notes).
     ValueError
         If the register has more than :data:`MAX_ATOMS` atoms; if ``delta``,
         ``omega`` or ``phase`` is ragged, has another shape than those above
@@ -207,8 +208,10 @@ def rydberg_hamiltonian(
 
     Notes
     -----
-    * **Precision.**  ``omega`` and ``delta`` are converted to ``float64``
-      whatever their dtype, and the result is ``complex128``.
+    * **Precision.**  ``omega``, ``delta`` and ``phase`` are converted to
+      ``float64`` whatever their dtype, and the result is ``complex128``.
+      MPS has neither, so a tensor on it is refused, naming the argument and
+      ``.cpu()`` (#528).
     * **Gradients.**  The matrix is linear in ``omega`` and ``delta`` and
       built with differentiable operations: ``∂H/∂Δ_i = −n_i``,
       ``∂H/∂Ω_i = (cos φ_i X_i − sin φ_i Y_i)/2`` and

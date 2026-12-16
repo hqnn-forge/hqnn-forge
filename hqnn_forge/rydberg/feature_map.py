@@ -758,9 +758,10 @@ class PulseEncoding:
         ------
         TypeError
             If ``X`` is complex or boolean, holds something other than real
-            numbers (``None``, text, other objects), or is a list or tuple of
+            numbers (``None``, text, other objects), is a list or tuple of
             the tensors of a ``torch.func`` transform (``grad``, ``jvp``),
-            which NumPy cannot read: pass ``torch.stack(...)`` of them.
+            which NumPy cannot read: pass ``torch.stack(...)`` of them, or
+            is a tensor on MPS, which has no ``float64``: pass ``X.cpu()``.
         ValueError
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features)``, or holds a NaN or an infinity (a
@@ -1234,9 +1235,10 @@ class GlobalDrivePulseEncoding:
         ------
         TypeError
             If ``X`` is complex or boolean, holds something other than real
-            numbers (``None``, text, other objects), or is a list or tuple of
+            numbers (``None``, text, other objects), is a list or tuple of
             the tensors of a ``torch.func`` transform (``grad``, ``jvp``),
-            which NumPy cannot read: pass ``torch.stack(...)`` of them.
+            which NumPy cannot read: pass ``torch.stack(...)`` of them, or
+            is a tensor on MPS, which has no ``float64``: pass ``X.cpu()``.
         ValueError
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features)`` or holds a NaN or an infinity.
@@ -2153,8 +2155,8 @@ class RydbergFeatureMap:
         ------
         TypeError
             If ``X`` is complex or boolean, holds something other than real
-            numbers (``None``, text, other objects) or is a list or tuple of
-            the tensors of a ``torch.func`` transform (see
+            numbers (``None``, text, other objects), is a list or tuple of
+            the tensors of a ``torch.func`` transform or a tensor on MPS (see
             :meth:`PulseEncoding.detunings`), or ``generator`` is not a
             ``torch.Generator``.
         ValueError
@@ -2294,7 +2296,7 @@ class RydbergFeatureMap:
         TypeError
             If ``X`` is complex or boolean, holds something other than real
             numbers (``None``, text, other objects), or is a list or tuple of
-            the tensors of a ``torch.func`` transform (see
+            the tensors of a ``torch.func`` transform or a tensor on MPS (see
             :meth:`PulseEncoding.detunings`).
         ValueError
             If ``X`` is ragged, does not have shape
@@ -2659,7 +2661,7 @@ class RydbergFeatureMap:
         TypeError
             If ``X`` is complex or boolean, holds something other than real
             numbers (``None``, text, other objects), or is a list or tuple of
-            the tensors of a ``torch.func`` transform (see
+            the tensors of a ``torch.func`` transform or a tensor on MPS (see
             :meth:`PulseEncoding.detunings`).
         ValueError
             If ``X`` is ragged, does not have shape

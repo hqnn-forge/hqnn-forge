@@ -859,3 +859,73 @@ class TestPhase:
             rydberg_hamiltonian(self.REGISTER, 1.0, [0.0] * 3, c6=1.0, phase=torch.tensor(1j))
         with pytest.raises(ValueError, match="phase must be a scalar"):
             rydberg_hamiltonian(self.REGISTER, 1.0, [0.0] * 3, c6=1.0, phase=[0.0, 0.0])
+
+
+class _OnMps(torch.Tensor):
+    """A CPU tensor that reports the MPS device, which neither CI nor Linux has."""
+
+    @property
+    def device(self) -> torch.device:  # type: ignore[override]
+        return torch.device("mps")
+
+
+def on_mps(tensor: torch.Tensor) -> torch.Tensor:
+    """``tensor``'s values, reporting ``device(type='mps')`` as a tensor on MPS would."""
+    return torch.Tensor._make_subclass(_OnMps, tensor)
+
+
+def mps_refusal(name: str) -> str:
+    """The message of the MPS refusal for the argument ``name``, typed in."""
+    return (
+        f"{name} must be on a device with float64, in which the Rydberg model is computed; "
+        f"got a tensor on mps, and MPS has no float64. Pass {name}.cpu() to compute on the CPU."
+    )
+
+
+class TestMps:
+    """
+    #528: MPS has no ``float64``, so a tensor on it is refused naming the argument and the reason.
+
+    Before, ``value.to(torch.float64)`` in ``_real_tensor`` raised torch's own
+    ``TypeError`` ("Cannot convert a MPS Tensor to float64 dtype …"), which
+    names no argument.  No runner has MPS: ``on_mps`` is a CPU tensor whose
+    ``device`` says ``mps``, which is all the check reads.  Following the hint
+    gives the matrix typed in: one atom, ``Ω = 2``, ``Δ = 0.5``, ``φ = 0``,
+    ``[[0, 1], [1, −0.5]]``.
+    """
+
+    ONE = AtomRegister([[0.0, 0.0]])
+
+    @pytest.mark.parametrize("name", ["omega", "delta", "phase"])
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+    def test_a_pulse_argument_on_mps_is_refused_naming_float64(
+        self, name: str, dtype: torch.dtype
+    ) -> None:
+        values: dict[str, Any] = {
+            "omega": torch.tensor(2.0, dtype=dtype),
+            "delta": torch.tensor([0.5], dtype=dtype),
+            "phase": torch.tensor(0.0, dtype=dtype),
+        }
+        arguments: dict[str, Any] = {**values, name: on_mps(values[name])}
+        assert arguments[name].device.type == "mps"
+        with pytest.raises(TypeError, match=f"^{re.escape(mps_refusal(name))}$"):
+            rydberg_hamiltonian(self.ONE, c6=1.0, **arguments)
+        h = rydberg_hamiltonian(self.ONE, c6=1.0, **values)
+        assert torch.equal(h, single_atom(2.0, 0.5))
+
+    def test_register_positions_on_mps_are_refused_naming_float64(self) -> None:
+        """The register shares the conversion; at 5 µm, ``V_01 = 1e6 / 5^6 = 64``."""
+        positions = torch.tensor([[0.0, 0.0], [5.0, 0.0]], dtype=torch.float32)
+        with pytest.raises(TypeError, match=f"^{re.escape(mps_refusal('positions'))}$"):
+            AtomRegister(on_mps(positions))
+        assert AtomRegister(positions).interaction_matrix(1e6)[0, 1].item() == 64.0
+
+    def test_inputs_on_mps_are_refused_naming_float64(self) -> None:
+        """``X`` of the encodings shares it too; ``Δ = Δ_max σ(0) = 2 · 1/2 = 1``."""
+        from hqnn_forge.rydberg import PulseEncoding
+
+        encoding = PulseEncoding(1, omega=1.0, delta_max=2.0)
+        x = torch.zeros(1, 1, dtype=torch.float32)
+        with pytest.raises(TypeError, match=f"^{re.escape(mps_refusal('X'))}$"):
+            encoding.detunings(on_mps(x))
+        assert encoding.detunings(x).tolist() == [[1.0]]
