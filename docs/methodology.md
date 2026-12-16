@@ -198,7 +198,8 @@ strict JSON) with:
 `rerun_benchmark` repeats a run from its record on the same data. On CPU it reproduces the
 per-fold scores exactly.
 
-`load_record` compares the versions listed above and nothing else. An upgrade of any other
+`load_record` compares the Python version and implementation, the version of `hqnn_forge` and
+the package versions listed above, and nothing else (not the platform). An upgrade of any other
 installed distribution is not reported, and neither is a change of a library that is not
 installed as a distribution at all, such as a system BLAS that a NumPy or torch built from
 source links against. Either can change the results while the record shows no difference.
