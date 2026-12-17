@@ -21,7 +21,8 @@ of a start whose rounding, one machine epsilon per solver step, is above
 same refusal by all three counts, ``step_count``,
 ``AnalogRydbergLayer.step_count`` and ``RydbergFeatureMap.step_count``, of a
 start the spread puts past that line (#815), and the stop of their doubling
-before a count past it (#818).
+before a count past it (#818); and the refusal of ``hamiltonian`` and
+``rho0`` on different devices (#870).
 
 Every expected value is obtained another way than the solver obtains it:
 
@@ -4644,6 +4645,161 @@ class TestInitialStateValidation:
     def test_rho0_is_keyword_only(self) -> None:
         with pytest.raises(TypeError, match="positional"):
             evolve(self.H, 1.0, 0.5, 10, torch.eye(4))  # type: ignore[misc]
+
+
+def device_refusal(hamiltonian_device: str, rho0_device: str) -> str:
+    """The refusal of ``hamiltonian`` and ``rho0`` on different devices, typed in."""
+    return (
+        f"hamiltonian and rho0 must be on one device, as torch requires of the tensors of one "
+        f"computation; got hamiltonian on {hamiltonian_device} and rho0 on {rho0_device}. "
+        f"Move one with .to(...)."
+    )
+
+
+class _OnMps(torch.Tensor):
+    """A CPU tensor that reports the MPS device, which neither CI nor Linux has."""
+
+    @property
+    def device(self) -> torch.device:  # type: ignore[override]
+        return torch.device("mps")
+
+
+def mps_refusal(name: str) -> str:
+    """The message of the MPS refusal for the argument ``name``, typed in."""
+    return (
+        f"{name} must be on a device with float64, in which the Rydberg model is computed; "
+        f"got a tensor on mps, and MPS has no float64. Pass {name}.cpu() to compute on the CPU."
+    )
+
+
+class TestDevices:
+    """
+    #870: ``hamiltonian`` and ``rho0`` on different devices are refused naming both.
+
+    The rule of :func:`~hqnn_forge.rydberg.rydberg_hamiltonian` (#528, #869),
+    checked before any value is read.  Before, torch refused the pair only
+    at ``U ρ(0) U†``, after the eigendecomposition, with an error naming
+    neither.  CI has no GPU: the refusal reads only ``.device`` and
+    ``.ndim``, so the meta device, which holds no values (reading one
+    raises), exercises it on the CPU.  The state on CUDA is checked where a
+    GPU exists.
+    """
+
+    REGISTER = AtomRegister([[0.0, 0.0], [1.0, 0.1], [0.4, 1.3]])
+
+    def hamiltonians(self) -> torch.Tensor:
+        """Two samples of 3 atoms, ``Ω = 2``, ``C6 = 3``; ``‖H‖₂`` is 4.8 and 4.6."""
+        return torch.stack(
+            [
+                rydberg_hamiltonian(self.REGISTER, 2.0, delta, c6=3.0)
+                for delta in ([0.5, -1.2, 2.1], [0.1, 0.2, 0.3])
+            ]
+        )
+
+    @pytest.mark.parametrize(
+        ("hamiltonian_device", "rho0_device"), [("meta", "cpu"), ("cpu", "meta")]
+    )
+    @pytest.mark.parametrize("batched", [False, True])
+    @pytest.mark.parametrize(("gamma", "n_steps"), [(0.0, None), (0.6, 40)])
+    def test_tensors_on_different_devices_are_refused_naming_both(
+        self,
+        hamiltonian_device: str,
+        rho0_device: str,
+        batched: bool,
+        gamma: float,
+        n_steps: int | None,
+    ) -> None:
+        """
+        Each argument on meta in turn: reading its values (finiteness,
+        Hermiticity, the eigendecomposition) would raise torch's own error
+        there, so this message proves the devices are compared first.
+        """
+        h = self.hamiltonians()
+        h = (h if batched else h[0]).to(hamiltonian_device)
+        rho0 = random_density_matrix(3, seed=1).to(rho0_device)
+        message = device_refusal(hamiltonian_device, rho0_device)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(h, 1.3, gamma=gamma, n_steps=n_steps, rho0=rho0)
+
+    @pytest.mark.parametrize(("gamma", "n_steps"), [(0.0, None), (0.6, 40)])
+    def test_on_one_device_the_state_is_evolved(self, gamma: float, n_steps: int | None) -> None:
+        """
+        The control: the same call with both on the CPU gives the state of
+        the full generator, ``1e-12`` without dephasing and ``1e-5`` with
+        40 steps (the splitting error, 4.9e-6 here).
+        """
+        h = self.hamiltonians()[0]
+        rho0 = random_density_matrix(3, seed=1)
+        rho = checked_evolve(h, 1.3, gamma=gamma, n_steps=n_steps, rho0=rho0)
+        expected = liouvillian_reference(h, 1.3, gamma, rho0)
+        assert torch.allclose(rho, expected, rtol=0, atol=1e-12 if gamma == 0 else 1e-5)
+
+    @pytest.mark.parametrize("name", ["hamiltonian", "rho0"])
+    def test_mps_is_refused_before_the_devices_are_compared(self, name: str) -> None:
+        """
+        An MPS tensor next to a CPU one gets the MPS refusal, which names
+        the fix that works (``.cpu()``), not a move to MPS, which has no
+        ``complex128``.  No runner has MPS: ``_OnMps`` is a CPU tensor whose
+        ``device`` says ``mps``, which is all the check reads.  Following the
+        hint gives one resonant atom's ``⟨n⟩ = sin²(Ωt/2)``.
+        """
+        h = rydberg_hamiltonian(ONE_ATOM, 2.0, [0.0], c6=1.0)
+        ground = torch.tensor([[1.0, 0.0], [0.0, 0.0]], dtype=C128)
+        arguments = {"hamiltonian": h, "rho0": ground}
+        arguments[name] = torch.Tensor._make_subclass(_OnMps, arguments[name])
+        assert arguments[name].device.type == "mps"
+        with pytest.raises(TypeError, match=f"^{re.escape(mps_refusal(name))}$"):
+            evolve(arguments["hamiltonian"], 0.7, rho0=arguments["rho0"])
+        population = readout(evolve(h, 0.7, rho0=ground)).item()
+        assert population == pytest.approx(math.sin(2.0 * 0.7 / 2) ** 2, abs=1e-14)
+
+    @pytest.mark.may_skip  # no CUDA device on the CI runners
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+    def test_on_cuda_the_state_equals_the_cpu_state(self) -> None:
+        """
+        ``ρ(t)`` on CUDA is the CPU's to rounding, and stays on CUDA.
+
+        The two devices decompose ``H`` with different libraries, whose
+        eigenvectors may differ by phases or, in a degenerate eigenspace, by
+        a rotation; ``U = V e^(−iEτ) V†`` does not depend on that choice, so
+        only rounding is left.  On the CPU, eigenvector phases drawn at
+        random change these states by at most ``4e-15``, and a random
+        unitary change of basis by ``1.4e-15`` without dephasing; ``1e-12``,
+        the bound against ``scipy.linalg.expm`` (``TestAgainstScipyExpm``),
+        leaves a factor 250.  Without dephasing the CUDA state is also held
+        to the full generator directly.
+        """
+        cuda = torch.device("cuda", torch.cuda.current_device())
+        h = self.hamiltonians()
+        shared = random_density_matrix(3, seed=1)
+        per_sample = torch.stack([shared, random_density_matrix(3, seed=2)])
+        for gamma, n_steps in ((0.0, None), (0.6, 40)):
+            for rho0 in (None, shared, per_sample):
+                cpu = checked_evolve(h, 1.3, gamma=gamma, n_steps=n_steps, rho0=rho0)
+                on_cuda = checked_evolve(
+                    h.to(cuda),
+                    1.3,
+                    gamma=gamma,
+                    n_steps=n_steps,
+                    rho0=None if rho0 is None else rho0.to(cuda),
+                )
+                assert on_cuda.device == cuda
+                assert torch.allclose(on_cuda.cpu(), cpu, rtol=0, atol=1e-12)
+                if gamma == 0:
+                    for b in range(2):
+                        start = None if rho0 is None else (rho0 if rho0.ndim == 2 else rho0[b])
+                        expected = liouvillian_reference(h[b], 1.3, 0.0, start)
+                        assert torch.allclose(on_cuda[b].cpu(), expected, rtol=0, atol=1e-12)
+
+        name = str(cuda)
+        rho0 = shared.to(cuda)
+        for hamiltonian, start, refusal in (
+            (h.to(cuda), shared, (name, "cpu")),
+            (h, rho0, ("cpu", name)),
+            (h[0].to(cuda), shared, (name, "cpu")),
+        ):
+            with pytest.raises(ValueError, match=f"^{re.escape(device_refusal(*refusal))}$"):
+                evolve(hamiltonian, 1.3, gamma=0.6, n_steps=40, rho0=start)
 
 
 class TestBatch:

@@ -193,7 +193,7 @@ from typing import Any, Literal
 
 import torch
 
-from hqnn_forge.rydberg.hamiltonian import MAX_ATOMS, _bits
+from hqnn_forge.rydberg.hamiltonian import MAX_ATOMS, _bits, _one_device
 from hqnn_forge.rydberg.register import _positive_integer, _refuse_tensor_or_array, _shown
 
 # torch 2.3 imports torch._dynamo the first time an autograd.Function runs
@@ -608,10 +608,15 @@ def evolve(
         ``hamiltonian``, one state per sample.  Real or complex; converted to
         ``complex128``.  ``None`` (default) is ``|g…g⟩⟨g…g|``.  It is not
         checked to be a density matrix: the evolution is linear and evolves
-        whatever matrix it is given.  Gradients reach it.  A
-        piecewise-constant Hamiltonian is one call per segment with ``rho0``
-        the previous segment's result (module docstring, *Piecewise-constant
-        Hamiltonians*).
+        whatever matrix it is given.  It must be on the device of
+        ``hamiltonian``, as torch requires of the tensors of one
+        computation: on another one it is refused with a ``ValueError``
+        naming both, before any value of either is read, and nothing is
+        moved between devices unasked (the rule of
+        :func:`~hqnn_forge.rydberg.rydberg_hamiltonian`, #528, #870).
+        Gradients reach it.  A piecewise-constant Hamiltonian is one call
+        per segment with ``rho0`` the previous segment's result (module
+        docstring, *Piecewise-constant Hamiltonians*).
 
     Returns
     -------
@@ -628,15 +633,18 @@ def evolve(
     ------
     TypeError
         If ``hamiltonian`` or ``rho0`` is not a real or complex floating
-        tensor.
+        tensor, or is a tensor on MPS, which has no ``complex128``: the
+        message names the argument and ``.cpu()``, and comes before the
+        devices are compared.
     ValueError
-        If ``hamiltonian`` has another shape, is for more than
-        :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms, holds a NaN or an
-        infinity, or is not Hermitian; if ``rho0`` has a shape other than
-        the two above or is not finite; if ``t`` or ``gamma`` is not a finite
-        number ``>= 0``, or is a tensor or an array of any shape; if
-        ``n_steps`` is not an integer ``>= 1``, or is missing with
-        ``gamma > 0``.
+        If ``hamiltonian`` and ``rho0`` are on different devices, naming
+        both, before any value is read; if ``hamiltonian`` has another
+        shape, is for more than :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms,
+        holds a NaN or an infinity, or is not Hermitian; if ``rho0`` has a
+        shape other than the two above or is not finite; if ``t`` or
+        ``gamma`` is not a finite number ``>= 0``, or is a tensor or an
+        array of any shape; if ``n_steps`` is not an integer ``>= 1``, or
+        is missing with ``gamma > 0``.
 
     Notes
     -----
@@ -726,6 +734,8 @@ def evolve(
     >>> round(readout(damped).item(), 3)  # 1 − πγ/(8Ω) = 0.961 to first order in γ
     0.962
     """
+    # From .device and .ndim alone, before any value is read (#870).
+    _one_device({"hamiltonian": hamiltonian, "rho0": rho0}, numbers_follow=False)
     n = _atom_count(hamiltonian, "hamiltonian")
     start = None if rho0 is None else _initial_state(rho0, hamiltonian.shape)
     t = _non_negative_number(t, "t")
