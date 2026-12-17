@@ -871,7 +871,7 @@ Feature cache
 A fixed map has nothing to fit, so its features are a function of the input
 matrix, the map's settings and the code that computes them.  They are
 computed once and stored under ``--cache-dir``, keyed by the SHA-256
-(:func:`cache_key`) of four parts:
+(:func:`cache_key`) of five parts:
 
 * ``data``: the data fingerprint, :func:`hqnn_forge.benchmark.fingerprint`
   of the input matrix handed to the map and its labels;
@@ -889,7 +889,10 @@ computed once and stored under ``--cache-dir``, keyed by the SHA-256
   (:func:`key_environment`);
 * ``code``: a SHA-256 over the name and content of every ``*.py`` file of
   the installed ``hqnn_forge`` package and of this script
-  (:func:`code_fingerprint`).
+  (:func:`code_fingerprint`);
+* ``distributions``: the name and version of every installed distribution
+  (:func:`installed_distributions`, #542), read when the cache is built, as
+  the environment is.
 
 A later request with the same inputs and settings under the same versions
 and code (another head, another tuning trial, a repeated run) reads the
@@ -898,18 +901,34 @@ file; a change in any part of the key is a miss.  A fix in
 therefore compute anew, also between two commits of one development
 version, in a working tree with uncommitted edits and without git.  The
 digest does not tell which module a feature depends on: an edit anywhere in
-the package or in this script, a comment included, is a miss.  The files
-are read once, when this script is imported (:data:`CODE_SHA256`): an edit
-made while the datasets load or the features are computed does not rename
-the entries of the code the run has loaded.  The digest is taken after the
-imports, though, so an edit saved while they run (the script is read before
-``torch`` is imported, the package while PennyLane is) still files the old
-code's features under the new code's key (#574).  A package without source
+the package or in this script, a comment included, is a miss.  Nor do the
+distributions tell which of them a feature is computed with: an upgrade of
+any of them is a miss, of a dependency of PennyLane that ``environment()``
+does not record (autoray, through which ``default.qubit`` computes for arm
+D) as of one that computes nothing (ruff, say).  The files
+are read while this script is imported, twice: before the imports of numpy,
+torch and ``hqnn_forge``, which follow the standard-library ones
+(:data:`CODE_SHA256_BEFORE_IMPORTS`, the package found with
+:func:`importlib.util.find_spec`, which does not execute it), and after them
+(:data:`CODE_SHA256`, the digest in the key).  An edit made while the
+datasets load or the features are computed does not rename the entries of
+the code the run has loaded.  One saved while the imports run (the package
+is read while PennyLane is imported) makes the two digests differ, and a
+directory is refused with a message that names ``--no-cache``;
+``--prune-cache`` stops with one that says why (#574).  What is left is an
+edit of this script between Python reading it and the first digest: both
+digests then hash the new script while the process runs the old one.  So is
+an edit undone before the second digest (a checkout of another branch and
+back while the imports run): both digests hash the files as they were, the
+process may have read the other version.  In a
+process that imported ``hqnn_forge`` before this script (as the tests do),
+the package was read before either digest too.  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
-(:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``
-or key environment differs from the running process, reports the files and
+(:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``,
+key environment or distributions differ from the running process (and entries
+from before #542, which store none), reports the files and
 bytes removed, and exits without running the benchmark; files it cannot read as
 an entry (such as ``*.part`` files or entries from before #543) are listed and
 left untouched (#575).  A ``--cache-dir`` that is not an existing directory is
@@ -947,15 +966,22 @@ number of rows stops the run instead of leaving an entry that every later
 request rejects and computes again (#799).  It does so with ``--no-cache``
 too, so the heads never see such features, standardised or not.
 
-What the key does not see: the platform string (as ``compare_environment``),
-the packages ``environment()`` does not record, such as a dependency of
-PennyLane or the BLAS behind NumPy, and a change of a recorded package that
-keeps its version string (an editable or git install of a development
-version).  Every entry therefore also stores the
-full ``environment()`` it was computed in, and each line of an arm with a
-fixed map records it as ``feature_environment``, beside the ``environment``
-of the run that wrote the line.  The two differ only on a hit from another
-platform.
+What the key does not see: the platform string (as ``compare_environment``);
+a library that is not installed as a distribution, such as a system BLAS
+that a NumPy or torch built from source links against (the wheels bundle
+theirs, which therefore changes with their versions); a change of a
+distribution that keeps its version string (an editable or git install of a
+development version); and an upgrade between the import of this script and
+the moment the cache is built, whose versions are read then while the
+process computes with the modules it has already imported (#874).  Every entry
+therefore also stores the full ``environment()`` it was computed in, and
+each line of an arm with a fixed map records it as ``feature_environment``,
+beside the ``environment`` of the run that wrote the line.  The two differ
+only on a hit from another platform.  The distributions are not on the
+line: those of a hit are the running process's, since they are in the key.
+The experiment records of ``run_benchmark`` do not hold them either
+(``load_record`` compares the versions ``environment()`` records and no
+others; ``docs/methodology.md``, "Reproducibility").
 
 The inputs are fitted per fold (step 2), so each fold has its own entries:
 "once" is once per grid point and input matrix.  An entry holds the
@@ -1159,12 +1185,15 @@ import dataclasses
 import errno
 import hashlib
 import importlib
+import importlib.metadata
+import importlib.util
 import itertools
 import json
 import lzma
 import math
 import numbers
 import os
+import re
 import stat
 import tempfile
 import time
@@ -1175,6 +1204,137 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TextIO
+
+# The code digest is taken twice, once here, before the imports of numpy, torch
+# and hqnn_forge below (whose modules import PennyLane), and once after them
+# (CODE_SHA256).  So the functions that take it stand between the
+# standard-library imports and the others.  An edit saved while those imports
+# run gives two digests, and FeatureCache refuses a directory (#574).
+
+#: Suffixes of modules Python imports without source: their code does not enter
+#: :func:`code_fingerprint`, so a package that holds one is refused.
+COMPILED_SUFFIXES: Final = frozenset({".pyc", ".pyo", ".so", ".pyd"})
+
+
+def source_package(origin: str | None) -> Path:
+    """
+    The directory of the package ``hqnn_forge`` whose ``__init__`` is ``origin``.
+
+    Raises
+    ------
+    RuntimeError
+        If ``origin`` is not a ``*.py`` file (compiled files only, a zip
+        archive, no origin): the package's code cannot be fingerprinted.
+    """
+    path = Path(origin or "")
+    if path.suffix != ".py" or not path.is_file():
+        raise RuntimeError(
+            f"hqnn_forge was not imported from Python source files ({path}), so the "
+            f"feature cache cannot tell which code computed its entries; run with "
+            f"--no-cache (cache_dir=None)."
+        )
+    return path.parent
+
+
+def code_files(package: Path | None = None, script: Path | None = None) -> dict[str, Path]:
+    """
+    The source files whose content enters the cache key, by name.
+
+    Parameters
+    ----------
+    package:
+        A package directory.  Default: the directory of the imported
+        ``hqnn_forge``, wherever it is installed.
+    script:
+        A script.  Default: this file.
+
+    Returns
+    -------
+    dict
+        ``"<package directory name>/<path below it, with />"`` → path, for
+        every ``*.py`` file below ``package`` at any depth, and
+        ``"<file name of the script>"`` → ``script``.  Names do not depend
+        on where the package or the script is installed.
+
+    Raises
+    ------
+    RuntimeError
+        If the default package was not imported from a ``*.py`` file below
+        its directory (compiled files only, a zip archive), or if the
+        package holds a module that is not source (a ``*.pyc`` outside
+        ``__pycache__``, an extension module): its code cannot be
+        fingerprinted.
+    """
+    if package is None:
+        package = source_package(hqnn_forge.__file__)
+    compiled = sorted(
+        path
+        for path in package.rglob("*")
+        if path.suffix in COMPILED_SUFFIXES
+        and "__pycache__" not in path.relative_to(package).parts
+        and path.is_file()
+    )
+    if compiled:
+        raise RuntimeError(
+            f"{package} holds modules that are not Python source ({compiled[0]}), so the "
+            f"feature cache cannot tell which code computed its entries; run with "
+            f"--no-cache (cache_dir=None)."
+        )
+    script = Path(__file__) if script is None else script
+    files = {
+        f"{package.name}/{path.relative_to(package).as_posix()}": path
+        for path in package.rglob("*.py")
+        if path.is_file()
+    }
+    files[script.name] = script
+    return files
+
+
+def code_fingerprint(files: Mapping[str, Path] | None = None) -> str:
+    """
+    SHA-256 over the names and contents of the files that compute features.
+
+    ::
+
+        code = sha256(json({name: sha256(bytes of the file) as hex, ...}))
+
+    with ``json`` the canonical form of :func:`cache_key` (keys sorted, so
+    the files enter in the order of their names, whatever order they are
+    read in) and the names those of :func:`code_files`, the default for
+    ``files``.  A changed byte, a new, removed, renamed or moved file each
+    give another digest.  No attempt is made to find the modules a feature
+    map really uses; the whole package and the script enter.
+    """
+    files = code_files() if files is None else files
+    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def _code_before_imports() -> str | None:
+    """
+    :func:`code_fingerprint` of the package ``import hqnn_forge`` is about to
+    load and of this script, or ``None`` where it cannot be had.
+
+    The package is found with :func:`importlib.util.find_spec`, which locates
+    it without executing it; where ``hqnn_forge`` is imported already (a
+    process that imports this script after it, as the tests do), it returns
+    the spec of that module.
+    """
+    try:
+        spec = importlib.util.find_spec("hqnn_forge")
+        if spec is None:
+            return None
+        return code_fingerprint(code_files(source_package(spec.origin)))
+    except (RuntimeError, OSError, ValueError):
+        return None
+
+
+#: The code digest before the imports of numpy, torch and ``hqnn_forge``
+#: (:func:`_code_before_imports`), the first of the two that
+#: :data:`CODE_SHA256` is compared with (#574).  ``None`` where the code
+#: cannot be fingerprinted.
+CODE_SHA256_BEFORE_IMPORTS: str | None = _code_before_imports()
+
 
 import numpy as np
 import numpy.typing as npt
@@ -1426,10 +1586,18 @@ class Settings:
     """
     Every setting of a run; recorded in each line as ``settings``.
 
+    The counts (``n_atoms``, ``shots``, ``hidden``, ``circuit_layers``,
+    ``n_splits``, ``max_folds``, ``validation_folds``, ``max_epochs``,
+    ``batch_size``, ``patience``, ``n_trials``, ``inner_folds`` and
+    ``max_separation_rows``) are each a :class:`numbers.Integral` other than
+    ``bool`` (a NumPy integer is stored as given), or ``None`` where stated,
+    within the bound given below.  A count whose bound binds only with an arm
+    or with tuning must still be an integer without it (#638).
+
     Attributes
     ----------
     n_atoms:
-        Atoms ``N`` of the array: the number of PCA components, of inputs
+        Atoms ``N >= 1`` of the array: the number of PCA components, of inputs
         and of qubits of arm D.  At most :data:`~hqnn_forge.rydberg.MAX_ATOMS`
         (10) with arm A or B, the Rydberg maps' limit, and at most
         :data:`~hqnn_forge.encoding.AUTO_BACKPROP_MAX_QUBITS` (12) with arm
@@ -1456,7 +1624,8 @@ class Settings:
     c6:
         ``C6`` in rad/µs · µm⁶.
     v_over_omega, gamma_over_omega:
-        The values whose product is the grid; ``V/Ω > 0``, ``γ/Ω >= 0``.
+        The values whose product is the grid, each finite; ``V/Ω > 0``,
+        ``γ/Ω >= 0``.
     geometries:
         A non-empty tuple of distinct :data:`GEOMETRIES`, each run over the
         whole grid.  Default ``("chain",)``.  With arm A or B, ``"ring"``
@@ -1472,8 +1641,8 @@ class Settings:
         docstring).  Not scaled with ``omega_t``: ``200 · omega_t/π`` keeps
         the step of the default (#810).
     shots:
-        ``None`` for exact features, or the bitstrings per sample, each
-        feature matrix drawn from a stream of its own ("Measurement" in the
+        ``None`` for exact features, or the bitstrings per sample (``>= 1``),
+        each feature matrix drawn from a stream of its own ("Measurement" in the
         module docstring).
     readout_error:
         ``None`` (default) for a readout without error, or the detection
@@ -1537,17 +1706,19 @@ class Settings:
     arms:
         A subset of :data:`ARMS`.
     hidden:
-        Hidden width of the MLP head.
+        Hidden width of the MLP head, ``>= 1``.
     standardise:
         Whether every head except ``D-hybrid``'s sees its features
         standardised on the fold's real training rows (step 4 of the
         module docstring) or as the map returns them.  Default ``True``.
     circuit_layers:
-        Variational layers of arm D's circuit.
+        Variational layers of arm D's circuit, ``>= 1`` with arm D.
     n_splits, max_folds:
-        Outer folds, and how many of them are run (``None``: all).
+        Outer folds, ``>= 2``, and how many of them are run, in
+        ``[1, n_splits]`` (``None``: all).
     validation_folds:
-        One ``validation_folds``-th of a training part is the validation split.
+        One ``validation_folds``-th of a training part is the validation
+        split, ``>= 2``.
     loss:
         A key of :data:`LOSSES`.
     lr, max_epochs, batch_size, patience:
@@ -1558,8 +1729,9 @@ class Settings:
         (``--patience 0``, recorded as ``null``; a negative ``--patience`` is a
         command-line error).
     n_trials, inner_folds, search_space:
-        The tuning budget (0 trials: no tuning) and its search space; its
-        values are held to the bounds above.
+        The tuning budget, ``>= 0`` (0 trials: no tuning), its inner folds,
+        ``>= 2`` with ``n_trials >= 1``, and its search space; its values are
+        held to the bounds above.
     n_samples:
         Samples of the positive control.
     drop_duplicates:
@@ -1633,30 +1805,41 @@ class Settings:
         bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
         if "D" in self.arms:
             bounds.append(AUTO_BACKPROP_MAX_QUBITS)
-        if self.n_atoms < 1 or (bounds and self.n_atoms > min(bounds)):
+        # A count is a numbers.Integral, not a bool (#638): NaN and floats fail the type check,
+        # where a comparison with the bound would let NaN through.  A bound that binds only with
+        # an arm or with tuning leaves the type check in place.
+        if not _positive_integer(self.n_atoms) or (bounds and self.n_atoms > min(bounds)):
             raise ValueError(
                 f"n_atoms must be >= 1, <= {MAX_ATOMS} with arm A or B and "
-                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms}."
+                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms!r}."
             )
-        if self.shots is not None and self.shots < 1:
-            raise ValueError(f"shots must be None or >= 1; got {self.shots}.")
+        if self.shots is not None and not _positive_integer(self.shots):
+            raise ValueError(f"shots must be >= 1 or None; got {self.shots!r}.")
         if not isinstance(self.correlations, bool):
             # A TypeError, as the map raises it; named before any dataset is loaded.
             raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
-        if self.hidden < 1:
-            raise ValueError(f"hidden must be >= 1; got {self.hidden}.")
-        if "D" in self.arms and self.circuit_layers < 1:
-            raise ValueError(f"circuit_layers must be >= 1; got {self.circuit_layers}.")
+        if not _positive_integer(self.hidden):
+            raise ValueError(f"hidden must be >= 1; got {self.hidden!r}.")
+        layers = self.circuit_layers
+        if not _integer(layers) or ("D" in self.arms and layers < 1):
+            raise ValueError(
+                f"circuit_layers must be an integer, >= 1 with arm D; got {layers!r}."
+            )
         # Also where tuning overrides them: a refused default should not depend on --trials.
         defaults = self.defaults
         for key, (predicate, bound) in TRAINING_SETTING_RULES.items():
             value = defaults[key]
             if not predicate(value):
                 raise ValueError(f"{key} must be {bound}; got {value!r}.")
-        if not self.v_over_omega or min(self.v_over_omega) <= 0:
-            raise ValueError(f"v_over_omega needs values > 0; got {self.v_over_omega}.")
-        if not self.gamma_over_omega or min(self.gamma_over_omega) < 0:
-            raise ValueError(f"gamma_over_omega needs values >= 0; got {self.gamma_over_omega}.")
+        # isfinite first: a comparison with NaN is false, so NaN would pass either bound.
+        if not self.v_over_omega or not all(math.isfinite(v) and v > 0 for v in self.v_over_omega):
+            raise ValueError(f"v_over_omega needs finite values > 0; got {self.v_over_omega}.")
+        if not self.gamma_over_omega or not all(
+            math.isfinite(g) and g >= 0 for g in self.gamma_over_omega
+        ):
+            raise ValueError(
+                f"gamma_over_omega needs finite values >= 0; got {self.gamma_over_omega}."
+            )
         unknown = sorted(set(self.arms) - set(ARMS))
         if unknown or not self.arms:
             raise ValueError(f"arms must be a non-empty subset of {list(ARMS)}; got {self.arms}.")
@@ -1686,14 +1869,26 @@ class Settings:
                 grid_shape(self.n_atoms, self.grid_cols)
         if self.loss not in LOSSES:
             raise ValueError(f"loss must be one of {sorted(LOSSES)}; got {self.loss!r}.")
-        if self.n_splits < 2 or self.validation_folds < 2:
-            raise ValueError("n_splits and validation_folds must be >= 2.")
-        if self.max_folds is not None and not 1 <= self.max_folds <= self.n_splits:
-            raise ValueError(f"max_folds must lie in [1, {self.n_splits}]; got {self.max_folds}.")
-        if self.n_trials < 0:
-            raise ValueError(f"n_trials must be >= 0; got {self.n_trials}.")
-        if self.n_trials and self.inner_folds < 2:
-            raise ValueError(f"inner_folds must be >= 2; got {self.inner_folds}.")
+        for name, folds in (
+            ("n_splits", self.n_splits),
+            ("validation_folds", self.validation_folds),
+        ):
+            if not (_integer(folds) and folds >= 2):
+                raise ValueError(f"{name} must be >= 2; got {folds!r}.")
+        max_folds = self.max_folds
+        if max_folds is not None and not (
+            _positive_integer(max_folds) and max_folds <= self.n_splits
+        ):
+            raise ValueError(
+                f"max_folds must lie in [1, {self.n_splits}] or be None; got {max_folds!r}."
+            )
+        if not (_integer(self.n_trials) and self.n_trials >= 0):
+            raise ValueError(f"n_trials must be >= 0; got {self.n_trials!r}.")
+        inner = self.inner_folds
+        if not _integer(inner) or (self.n_trials and inner < 2):
+            raise ValueError(
+                f"inner_folds must be an integer, >= 2 with n_trials >= 1; got {inner!r}."
+            )
         untunable = sorted(set(self.search_space) - TUNABLE)
         if untunable:
             raise ValueError(f"{untunable} cannot be tuned; choose from {sorted(TUNABLE)}.")
@@ -3243,89 +3438,42 @@ def key_environment(env: Mapping[str, Any]) -> dict[str, Any]:
     return {key: env[key] for key in (*COMPARED_VERSIONS, "packages")}
 
 
-#: Suffixes of modules Python imports without source: their code does not enter
-#: :func:`code_fingerprint`, so a package that holds one is refused.
-COMPILED_SUFFIXES: Final = frozenset({".pyc", ".pyo", ".so", ".pyd"})
-
-
-def code_files(package: Path | None = None, script: Path | None = None) -> dict[str, Path]:
+def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]:
     """
-    The source files whose content enters the cache key, by name.
+    The name and version of every installed distribution, the
+    ``distributions`` part of the cache key (#542).
 
     Parameters
     ----------
-    package:
-        A package directory.  Default: the directory of the imported
-        ``hqnn_forge``, wherever it is installed.
-    script:
-        A script.  Default: this file.
+    path:
+        Where to look.  Default: ``sys.path``, the distributions this
+        process can import.
 
     Returns
     -------
     dict
-        ``"<package directory name>/<path below it, with />"`` → path, for
-        every ``*.py`` file below ``package`` at any depth, and
-        ``"<file name of the script>"`` → ``script``.  Names do not depend
-        on where the package or the script is installed.
-
-    Raises
-    ------
-    RuntimeError
-        If the default package was not imported from a ``*.py`` file below
-        its directory (compiled files only, a zip archive), or if the
-        package holds a module that is not source (a ``*.pyc`` outside
-        ``__pycache__``, an extension module): its code cannot be
-        fingerprinted.
+        Normalised name (lowercase, every run of ``-``, ``_`` and ``.`` one
+        ``-``, as PEP 503) → version, sorted by name, for every distribution
+        :func:`importlib.metadata.distributions` finds.  Where one name is
+        installed twice, the first on the path counts, as for
+        :func:`importlib.metadata.version`; a distribution without a name in
+        its metadata is left out.  Unlike :func:`key_environment`, nothing
+        is selected: the distributions a feature is computed with are not
+        known in advance (PennyLane computes through autoray; sympy and
+        triton are imported only during a run), so all of them enter, and an
+        upgrade of one that computes nothing (ruff, say) is a miss too.
     """
-    if package is None:
-        origin = Path(hqnn_forge.__file__ or "")
-        package = origin.parent
-        if origin.suffix != ".py" or not origin.is_file():
-            raise RuntimeError(
-                f"hqnn_forge was not imported from Python source files ({origin}), so the "
-                f"feature cache cannot tell which code computed its entries; run with "
-                f"--no-cache (cache_dir=None)."
-            )
-    compiled = sorted(
-        path
-        for path in package.rglob("*")
-        if path.suffix in COMPILED_SUFFIXES
-        and "__pycache__" not in path.relative_to(package).parts
-        and path.is_file()
+    found = (
+        importlib.metadata.distributions()
+        if path is None
+        else importlib.metadata.distributions(path=list(path))
     )
-    if compiled:
-        raise RuntimeError(
-            f"{package} holds modules that are not Python source ({compiled[0]}), so the "
-            f"feature cache cannot tell which code computed its entries; run with "
-            f"--no-cache (cache_dir=None)."
-        )
-    script = Path(__file__) if script is None else script
-    files = {
-        f"{package.name}/{path.relative_to(package).as_posix()}": path
-        for path in package.rglob("*.py")
-        if path.is_file()
-    }
-    files[script.name] = script
-    return files
-
-
-def code_fingerprint(files: Mapping[str, Path] | None = None) -> str:
-    """
-    SHA-256 over the names and contents of the files that compute features.
-
-    ::
-
-        code = sha256(json({name: sha256(bytes of the file) as hex, ...}))
-
-    with ``json`` the canonical form of :func:`cache_key` (keys sorted) and
-    the names those of :func:`code_files`, the default for ``files``.  A
-    changed byte, a new, removed, renamed or moved file each give another
-    digest.  No attempt is made to find the modules a feature map really
-    uses; the whole package and the script enter.
-    """
-    files = code_files() if files is None else files
-    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
-    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+    versions: dict[str, str] = {}
+    for dist in found:
+        name = dist.metadata.get("Name")
+        if name:
+            versions.setdefault(re.sub(r"[-_.]+", "-", name).lower(), dist.version)
+    return dict(sorted(versions.items()))
 
 
 def _code_at_import() -> str | None:
@@ -3339,14 +3487,19 @@ def _code_at_import() -> str | None:
 #: The code digest of this process: :func:`code_fingerprint`, read once while
 #: this script is imported, after the imports.  A file that changes later,
 #: while the datasets load or during the run, is not the code this process
-#: computes with and must not name its entries; one that changes during the
-#: imports is not seen (#574).  ``None`` where the
-#: code cannot be fingerprinted; :class:`FeatureCache` then refuses a directory.
+#: computes with and must not name its entries.  A file that changes during
+#: the imports makes it differ from :data:`CODE_SHA256_BEFORE_IMPORTS`, and
+#: :class:`FeatureCache` then refuses a directory (#574), as it does where
+#: this is ``None``: the code cannot be fingerprinted.
 CODE_SHA256: str | None = _code_at_import()
 
 
 def cache_key(
-    data_sha256: str, config: Mapping[str, Any], env: Mapping[str, Any], code_sha256: str
+    data_sha256: str,
+    config: Mapping[str, Any],
+    env: Mapping[str, Any],
+    code_sha256: str,
+    distributions: Mapping[str, str] | None = None,
 ) -> str:
     """
     The name of a cache entry.
@@ -3355,11 +3508,14 @@ def cache_key(
 
         key = sha256(json({"data": data_sha256, "config": config,
                            "environment": key_environment(env),
-                           "code": code_sha256}))
+                           "code": code_sha256,
+                           "distributions": distributions}))
 
     with ``json`` the canonical JSON text (keys sorted at every level,
     Python's default separators, no NaN), UTF-8 encoded, and the digest in
-    hexadecimal.
+    hexadecimal.  With ``distributions=None`` the part is left out: the key
+    of the four parts from before #542, which :class:`FeatureCache` no
+    longer writes or reads, since it always gives its distributions.
 
     Parameters
     ----------
@@ -3372,17 +3528,18 @@ def cache_key(
         :func:`key_environment` enters.
     code_sha256:
         :func:`code_fingerprint`.
+    distributions:
+        :func:`installed_distributions`, or ``None``.
     """
-    text = json.dumps(
-        {
-            "data": data_sha256,
-            "config": plain_data(config),
-            "environment": plain_data(key_environment(env)),
-            "code": code_sha256,
-        },
-        sort_keys=True,
-        allow_nan=False,
-    )
+    parts: dict[str, Any] = {
+        "data": data_sha256,
+        "config": plain_data(config),
+        "environment": plain_data(key_environment(env)),
+        "code": code_sha256,
+    }
+    if distributions is not None:
+        parts["distributions"] = plain_data(distributions)
+    text = json.dumps(parts, sort_keys=True, allow_nan=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -3461,6 +3618,16 @@ def _stored_environment(stored: Mapping[str, Any]) -> dict[str, Any]:
     return environment
 
 
+def _stored_distributions(stored: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The ``distributions`` of an entry, or ``None`` for an entry from before #542."""
+    if "distributions" not in stored:
+        return None
+    distributions = json.loads(str(stored["distributions"]))
+    if not isinstance(distributions, dict):
+        raise TypeError("the stored distributions are not a JSON object")
+    return distributions
+
+
 class _InvalidFeatures(ValueError):
     """An entry whose fields read, but whose ``features`` cannot be those of the request."""
 
@@ -3527,9 +3694,10 @@ class FeatureCache:
 
     The file name is :func:`cache_key` of
     :func:`hqnn_forge.benchmark.fingerprint` of the inputs and their labels,
-    of the config, of the environment and of the code digest.  A file holds
-    the features, the seconds their computation took, the full environment
-    they were computed in (JSON) and the code digest; it is written to a
+    of the config, of the environment, of the code digest and of the
+    installed distributions.  A file holds the features, the seconds their
+    computation took, the full environment they were computed in (JSON),
+    the code digest and the distributions (JSON); it is written to a
     temporary name and renamed, so an interrupted run leaves no partial
     entry.  With ``directory=None`` nothing is stored and every request
     computes.  :meth:`prune` removes the entries of other code or versions.
@@ -3542,6 +3710,10 @@ class FeatureCache:
         The environment of the features computed through this cache.
         Default: :func:`hqnn_forge.experiment.environment` of the running
         process.
+    distributions:
+        The installed distributions, name → version.  Default:
+        :func:`installed_distributions` of the running process, read here,
+        when ``env`` is.
     code_sha256:
         The code digest.  Default: :data:`CODE_SHA256`, read once when this
         script was imported: the process computes with the code it has
@@ -3554,7 +3726,10 @@ class FeatureCache:
         With a directory, if the package has no source files to fingerprint
         (:func:`code_files`), if they cannot be read, or if they could not
         be read when this script was imported (:data:`CODE_SHA256` is
-        ``None``) and can be now: a digest read that late is not used.
+        ``None``) and can be now: a digest read that late is not used.  Also
+        if they changed while the script imported its dependencies
+        (:data:`CODE_SHA256_BEFORE_IMPORTS` differs from :data:`CODE_SHA256`,
+        #574).  None of these applies to a ``code_sha256`` given here.
     """
 
     def __init__(
@@ -3562,10 +3737,14 @@ class FeatureCache:
         directory: str | os.PathLike[str] | None,
         *,
         env: Mapping[str, Any] | None = None,
+        distributions: Mapping[str, str] | None = None,
         code_sha256: str | None = None,
     ) -> None:
         self.directory = None if directory is None else Path(directory)
         self.environment: dict[str, Any] = plain_data(environment() if env is None else env)
+        self.distributions: dict[str, Any] = plain_data(
+            installed_distributions() if distributions is None else distributions
+        )
         self.code_sha256 = code_sha256
         if self.directory is not None:
             if self.code_sha256 is None:
@@ -3587,6 +3766,16 @@ class FeatureCache:
                         "cannot tell which code this process computes with; run again, or "
                         "with --no-cache (cache_dir=None)."
                     )
+                if CODE_SHA256_BEFORE_IMPORTS != CODE_SHA256:
+                    # an edit saved while the imports ran: the process may compute with the
+                    # code of either digest, so neither names its entries.
+                    raise RuntimeError(
+                        "the source files of hqnn_forge or of this script changed while the "
+                        "script imported its dependencies (their digest before the imports "
+                        "is not the one after them), so the feature cache cannot tell which "
+                        "code this process computes with; run again, or with --no-cache "
+                        "(cache_dir=None)."
+                    )
                 self.code_sha256 = CODE_SHA256
             self.directory.mkdir(parents=True, exist_ok=True)
 
@@ -3594,7 +3783,13 @@ class FeatureCache:
         """Where the features of these inputs under this config, versions and code are stored."""
         if self.directory is None or self.code_sha256 is None:
             return None
-        key = cache_key(fingerprint(inputs, labels), config, self.environment, self.code_sha256)
+        key = cache_key(
+            fingerprint(inputs, labels),
+            config,
+            self.environment,
+            self.code_sha256,
+            self.distributions,
+        )
         return self.directory / f"{key}.npz"
 
     def fetch(
@@ -3668,6 +3863,7 @@ class FeatureCache:
                     seconds=np.float64(seconds),
                     environment=np.array(json.dumps(self.environment, sort_keys=True)),
                     code_sha256=np.array(self.code_sha256),
+                    distributions=np.array(json.dumps(self.distributions, sort_keys=True)),
                 )
             os.replace(partial, path)
         return CachedFeatures(features, seconds, False, self.environment)
@@ -3677,8 +3873,11 @@ class FeatureCache:
         Remove entries of other code or versions from this cache directory.
 
         Inspects every file in :attr:`directory`.  An entry is removed if its
-        stored ``code_sha256`` or :func:`key_environment` differs from this
-        cache.  Entries with matching code and key environment are kept.
+        stored ``code_sha256``, :func:`key_environment` or ``distributions``
+        differs from this cache; an entry without ``distributions`` (written
+        before #542, whose key no request builds any more) is removed too.
+        Entries with matching code, key environment and distributions are
+        kept.
         Files that cannot be read as a valid entry (leftover ``*.part``
         files, entries from before #543, or corrupt files) are not removed
         and are listed in :attr:`PruneReport.unreadable`; stale entries that
@@ -3725,7 +3924,10 @@ class FeatureCache:
                     else:
                         raw_env = _stored_environment(stored)
                         entry_key_env = key_environment(raw_env)
-                        is_stale = entry_key_env != current_key_env
+                        is_stale = (
+                            entry_key_env != current_key_env
+                            or _stored_distributions(stored) != self.distributions
+                        )
             except FileNotFoundError:
                 # Removed meanwhile by another prune, or by hand: there is
                 # nothing to report.
@@ -5753,6 +5955,12 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
                     "run it again"
                 )
             parser.error(f"--prune-cache cannot tell stale entries from current ones: {reason}")
+        if CODE_SHA256_BEFORE_IMPORTS != CODE_SHA256:
+            parser.error(
+                "--prune-cache cannot tell stale entries from current ones: the source files "
+                "of hqnn_forge or of this script changed while the script imported its "
+                "dependencies; run it again"
+            )
         cache = FeatureCache(args.cache_dir)
         report = cache.prune()
         print(

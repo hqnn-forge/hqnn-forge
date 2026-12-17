@@ -902,6 +902,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs on other data, folds or labels with "`--against` is paired by fold index, …", where it
   said "Device − ideal is paired by fold index, …" whatever the two files were. What each
   refusal checks and names before that is unchanged (#845, #856)
+- The scalar arguments of `hqnn_forge.rydberg` validated as finite numbers take numbers only,
+  as `t` and `gamma` of `evolve` do since #770: a tensor or array, also 0-d, is refused with a
+  message that says so and names `.item()` for one element whose value would be accepted, or
+  the shape for more, instead of calling a valid value "not a finite number". This covers
+  `c6` of `rydberg_hamiltonian`, `interaction_matrix`, `blockade_radius` and
+  `RydbergFeatureMap`, `omega` of `blockade_radius`, `PulseEncoding` and
+  `GlobalDrivePulseEncoding`, `spacing` of `chain`, `ring` and `grid`, `blockade_radius` of the
+  register's graph methods, the encoding layers and the classifier trunk, `delta_max`,
+  `delta_local`, and `omega_max`, `c6`, `detuning_max`, `local_detuning_max` and
+  `segment_duration` of `AnalogRydbergLayer`. A list or tuple holding a tensor that requires
+  grad, or a forward-mode dual tensor, for `omega`, `delta` or `phase` of
+  `rydberg_hamiltonian` raises a `TypeError` naming `torch.stack(...)`: torch raised for the
+  first, and the second lost its tangent without an error (`jvp` saw a zero derivative). A
+  list of constant tensors converts as before. `X` of the encodings' `detunings`, and so of
+  `RydbergFeatureMap.transform`, `states`, `step_count` and `to_braket_ahs`, whose result
+  carries no gradient, reads such a list as its values, as it reads one tensor: a list of
+  tensors that require grad no longer raises torch's `RuntimeError`, and a list of the tensors
+  of a `torch.func` transform, which NumPy cannot read, raises a `TypeError` naming
+  `torch.stack(...)`. `interactions` and `correlations` of `RydbergFeatureMap` still refuse a
+  NumPy bool, now naming `bool(...)` (#527, #867)
+- `rydberg_hamiltonian` follows torch's device rule for `omega`, `delta` and `phase`: tensors
+  on different devices raise a `ValueError` naming both, where `omega` and `phase` were moved
+  to the device of `delta` without notice, and a Python or NumPy number, list, NumPy array or
+  0-d CPU tensor follows the device of the other arguments. A CUDA `omega` with a list `delta`
+  now gives a CUDA matrix, not a CPU one; when `delta` is a tensor the matrix stays on its
+  device (#528, #869)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
@@ -1260,6 +1286,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   head, whose lack printed `–`. Only lines put together by hand are affected (the runner writes
   B for every head and `γ/Ω` of A): every committed result prints what it printed before (#861,
   #864)
+- `examples/summarise_rydberg_benchmark.py` no longer raises `KeyError` under *Separation
+  measures* when arm A's first head lacks a grid point that another head of A has, e.g. a head
+  in one geometry only: arm A's measures at a grid point are read from the first head, in the
+  order of the heads, that has it, as B's are since #861. Only lines put together by hand are
+  affected (the runner writes every head of A at every grid point): every committed result
+  prints what it printed before (#863, #866)
+- `hqnn_forge.rydberg` names the argument when it refuses input it cannot convert: `None`, text
+  or other objects for `positions`, `omega`, `delta`, `phase` or `X` raise
+  `TypeError: <name> must hold real numbers`, and a ragged list
+  `ValueError: <name> must be rectangular`, where NumPy or torch raised. An `int` beyond the
+  float range (`10**400`) is refused with the documented `ValueError` instead of an
+  `OverflowError`, and one beyond `int64` but in range is read as its float. An `int` too long
+  for Python to write out (`10**5000`, over 4300 digits) is shown by its number of digits in the
+  refusal of a numeric argument, where Python's own `ValueError` named no argument. A NumPy
+  array is copied, so a read-only one no longer warns. `blockade_radius` refuses a `c6/omega`
+  that overflows or underflows (it returned `inf` or 0), `interaction_matrix` reports the
+  distance of a pair too close for `float64` (it printed 0 µm for atoms `1e-200` µm apart), and
+  `RydbergFeatureMap` names `encoding` for a wrong key of an `encoding` dict (#527, #867)
+- `hqnn_forge.rydberg` refuses a tensor on MPS for `positions`, `omega`, `delta`, `phase` or `X`
+  with `TypeError: <name> must be on a device with float64 …`, naming `.cpu()`, where torch's
+  own `TypeError` for the conversion to `float64`, which MPS lacks, named no argument (#528, #869)
+- `Settings` of `examples/benchmark_rydberg_features.py` refuses NaN, a float or a `bool` as
+  `n_atoms`, `shots`, `hidden`, `circuit_layers`, `n_splits`, `validation_folds`,
+  `max_folds`, `n_trials` or `inner_folds`, and NaN or `inf` in `v_over_omega` or
+  `gamma_over_omega` (`--v-over-omega nan`), with a `ValueError` naming the setting and the
+  value. `n_atoms=True` ran a one-atom register, a NaN grid value failed only once its grid
+  point was reached, and the other counts failed late inside torch, PennyLane or
+  scikit-learn. A count whose bound binds only with arm D or with tuning must be an integer
+  without them too; every integer accepted before still is, NumPy integers included (#638,
+  #872)
+- `examples/benchmark_rydberg_features.py` served cached features as hits after an upgrade of
+  a distribution that `experiment.environment()` does not record, such as autoray, through
+  which PennyLane's `default.qubit` computes arm D. The cache key now also holds the name and
+  version of every installed distribution, so an upgrade of any of them computes anew, one
+  that computes nothing (ruff, say) included; each entry stores them and `--prune-cache`
+  removes entries of other distributions and those written before. Every existing entry is a
+  miss once. The experiment records are unchanged: `docs/methodology.md` ("Reproducibility")
+  states that `load_record` compares the recorded versions only (#542, #873)
+- `examples/benchmark_rydberg_features.py` took the code digest in its feature cache's key
+  after its imports, so an edit of `hqnn_forge` or of the script saved while torch and
+  PennyLane import filed the features of the code the process had loaded under the key of
+  the edited files. The digest is now also taken before those imports (the package found
+  with `importlib.util.find_spec`, which does not execute it); where the two differ, the
+  cache refuses a directory with a message that names `--no-cache`, and `--prune-cache`
+  refuses to prune. An edit of the script between Python reading it and the first digest is
+  still not seen (#574, #875)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

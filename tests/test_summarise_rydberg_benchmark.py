@@ -629,11 +629,13 @@ CORRELATION_HEADER = (
 )
 
 
-def _ab_measures(b: tuple[str, ...]) -> str:
-    """The table of A's measures of :func:`_records` beside ``b`` as B's at both ``V/Ω``."""
+def _ab_measures(
+    b: tuple[str, ...], a_rows: tuple[tuple[str, tuple[str, ...]], ...] = A_ROWS
+) -> str:
+    """The table of ``a_rows`` (by default A's measures of :func:`_records`) beside ``b``."""
     return AB_HEADER + "".join(
         f"| {v} | 0 | " + " | ".join(x for pair in zip(a, b, strict=True) for x in pair) + " |\n"
-        for v, a in A_ROWS
+        for v, a in a_rows
     )
 
 
@@ -748,6 +750,78 @@ def test_a_head_missing_from_one_geometry_has_no_correlation_rows_there() -> Non
         for shape, rows in bodies
     ).removesuffix("\n")
     assert "| 0 | – |" not in text
+
+
+# ---------------------------------------------------------------------------
+# Separation measures of arm A when its first head lacks a grid point (#863)
+# ---------------------------------------------------------------------------
+
+
+def test_a_measures_come_from_a_head_that_has_the_grid_point_in_each_geometry() -> None:
+    """
+    #863: :func:`_two_geometries` with the 2 × 2 grid's A lines and every B line moved to
+    ``mlp``, so ``linear`` (the first head) is in the chain only and ``mlp`` on the grid
+    only.  On the grid, arm A's measures are read from ``mlp``, the head that has its grid
+    points, where reading them from ``linear`` raised ``KeyError``.  The grid's lines are
+    the chain's but for their MCC, so both geometries print :data:`A_ROWS` for arm A beside
+    B's plain ``MEASURES``.  In the chain, ``linear`` has no B line of its own and gets the
+    line of #861; on the grid, ``mlp`` gets its rows over its 2 grid points.  ``--long``
+    does not change the section.
+    """
+    records = [
+        {**r, "head": "mlp"} if r["arm"] == "B" or (r["arm"] == "A" and "geometry" in r) else r
+        for r in _two_geometries()
+    ]
+    for long in (False, True):
+        text = summary.summarise(records, permutations=99, long=long)
+        assert _section(text, SEPARATION) == (
+            f"Geometry `chain`:\n\n{_ab_measures(B_PLAIN)}\n{_no_b_line('linear')}\n\n"
+            f"Geometry `grid-2x2`:\n\n{_ab_measures(B_PLAIN)}\n"
+            f"{CORRELATION_HEADER}{_correlations('mlp')}"
+        )
+        assert "| 0 | – |" not in text
+        assert _empty_tables(text) == []
+
+
+def test_a_measures_are_read_from_the_heads_of_a_in_order_then_its_other_heads() -> None:
+    """
+    #863, one geometry: ``linear`` has arm A at ``V/Ω = 1`` only (Fisher ratio 2, as in
+    :func:`_records`), ``mlp`` at both ``V/Ω`` with a Fisher ratio of 0.125.  Each grid
+    point's measures come from the first head of ``heads`` that has it, else, as for B's
+    (#861), from the first other head of arm A in sorted order: with ``heads`` ``linear``,
+    ``mlp`` the row of ``V/Ω = 1`` is ``linear``'s and that of ``V/Ω = 10`` ``mlp``'s;
+    with ``mlp`` first both are ``mlp``'s; with ``linear`` alone, ``V/Ω = 10`` falls back
+    to ``mlp``, not to ``rf`` (Fisher ratio 0.25 at ``V/Ω = 10`` only, its lines first),
+    which sorts after it.  Reading every row from ``heads[0]`` raised ``KeyError`` in the
+    first and third case.
+    """
+    a = [r for r in _records() if r["arm"] == "A"]
+    mlp_train = {**MEASURES, "fisher_ratio": 0.125}
+    rf_train = {**MEASURES, "fisher_ratio": 0.25}
+    records = [
+        *[
+            {**r, "head": "rf", "separation": {"train": rf_train, "test": dict(MEASURES)}}
+            for r in a
+            if r["v_over_omega"] == 10.0
+        ],
+        *[r for r in _records() if r["arm"] == "B"],
+        *[r for r in a if r["v_over_omega"] == 1.0],
+        *[
+            {**r, "head": "mlp", "separation": {"train": mlp_train, "test": dict(MEASURES)}}
+            for r in a
+        ],
+    ]
+    linear_at_1 = ("1", ("1.000", "2.000", "3.000", "0.100"))
+    mlp_at = {v: (v, ("1.000", "0.125", "3.000", "0.100")) for v in ("1", "10")}
+    for heads, a_rows in (
+        (["linear", "mlp"], (linear_at_1, mlp_at["10"])),
+        (["mlp", "linear"], (mlp_at["1"], mlp_at["10"])),
+        (["linear"], (linear_at_1, mlp_at["10"])),
+    ):
+        text = summary.mechanism_tables(
+            summary._rows(records), part="train", permutations=99, seed=0, heads=heads
+        )
+        assert text.startswith(f"{_ab_measures(B_PLAIN, a_rows)}\n")
 
 
 def _two_geometries() -> list[dict[str, Any]]:

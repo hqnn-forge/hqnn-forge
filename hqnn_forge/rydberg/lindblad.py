@@ -191,10 +191,10 @@ import numbers
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
-import numpy as np
 import torch
 
 from hqnn_forge.rydberg.hamiltonian import MAX_ATOMS, _bits
+from hqnn_forge.rydberg.register import _positive_integer, _refuse_tensor_or_array, _shown
 
 # torch 2.3 imports torch._dynamo the first time an autograd.Function runs
 # under a torch.func transform, and that import fails there (a circular
@@ -251,25 +251,11 @@ def _non_negative_number(value: Any, name: str) -> float:
     word, so a tensor or array is refused whatever its shape, with a message
     naming the shape for more than one element.  For one element it names
     ``.item()`` only when the value ``.item()`` returns would be accepted, so
-    a ``tensor(nan)`` or ``tensor(-1.)`` is not sent to a second refusal.
+    a ``tensor(nan)`` or ``tensor(-1.)`` is not sent to a second refusal.  The
+    rule is that of every scalar argument of the package
+    (:func:`~hqnn_forge.rydberg.register._refuse_tensor_or_array`, #527).
     """
-    if isinstance(value, (torch.Tensor, np.ndarray)):
-        kind = "tensor" if isinstance(value, torch.Tensor) else "NumPy array"
-        if math.prod(value.shape) == 1:
-            message = f"{name} must be a finite number >= 0, not a {kind}; got {value!r}."
-            try:
-                _non_negative_number(value.item(), name)
-            except (ValueError, RuntimeError):  # RuntimeError: a meta tensor has no value
-                raise ValueError(message) from None
-            raise ValueError(
-                f"{message} Pass {name}.item() to use its value: no derivative with "
-                f"respect to {name} is taken."
-            )
-        # ValueError, as for any other value that is not a finite number >= 0
-        raise ValueError(  # noqa: TRY004
-            f"{name} must be a single finite number >= 0, not a {kind} of shape "
-            f"{tuple(value.shape)}."
-        )
+    _refuse_tensor_or_array(value, name, "finite number >= 0", _non_negative_number)
     number = math.nan
     if isinstance(value, numbers.Real) and not isinstance(value, bool):
         try:
@@ -277,15 +263,8 @@ def _non_negative_number(value: Any, name: str) -> float:
         except OverflowError:  # an int beyond the float range
             number = math.inf
     if not math.isfinite(number) or number < 0:
-        raise ValueError(f"{name} must be a finite number >= 0; got {value!r}.")
+        raise ValueError(f"{name} must be a finite number >= 0; got {_shown(value)}.")
     return number
-
-
-def _step_count(n_steps: Any) -> int:
-    """``n_steps`` as an ``int >= 1``, or a ``ValueError``; :func:`step_count` chooses one."""
-    if isinstance(n_steps, bool) or not isinstance(n_steps, numbers.Integral) or n_steps < 1:
-        raise ValueError(f"n_steps must be an integer >= 1; got {n_steps!r}.")
-    return int(n_steps)
 
 
 def _atom_count(matrix: Any, name: str, *, batch_axes: bool = False) -> int:
@@ -751,7 +730,7 @@ def evolve(
     start = None if rho0 is None else _initial_state(rho0, hamiltonian.shape)
     t = _non_negative_number(t, "t")
     gamma = _non_negative_number(gamma, "gamma")
-    steps = None if n_steps is None else _step_count(n_steps)
+    steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
     h = _hermitian(hamiltonian)
     # Asked for before the eigendecomposition, the expensive part of a call.
     if gamma > 0 and steps is None:
@@ -803,7 +782,7 @@ def _tolerance(value: Any) -> float:
             number = math.inf
     if not math.isfinite(number) or number < _SMALLEST_TOL:
         raise ValueError(
-            f"tol must be a finite number >= {_SMALLEST_TOL:g}; got {value!r}.  Below an "
+            f"tol must be a finite number >= {_SMALLEST_TOL:g}; got {_shown(value)}.  Below an "
             "error of about 1e-10 the solver's rounding, not its step, sets the difference "
             "of two runs, and the estimate says nothing (see evolve, 'Choosing n_steps')."
         )

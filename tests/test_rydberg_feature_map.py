@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from torch.autograd import forward_ad
 
 import hqnn_forge.rydberg.feature_map as feature_map_module
 from hqnn_forge._encoding_contract import is_circuit_layer
@@ -36,9 +37,11 @@ from hqnn_forge.rydberg import (
     DEFAULT_C6,
     MAX_ATOMS,
     AtomRegister,
+    GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
     readout,
+    rydberg_hamiltonian,
 )
 
 C128 = torch.complex128
@@ -223,15 +226,47 @@ class TestPulseEncoding:
         with pytest.raises(TypeError, match="X must hold real numbers"):
             PulseEncoding(1, omega=1.0).detunings(torch.zeros(1, 1, dtype=C128))
 
+    @pytest.mark.parametrize(
+        ("X", "what"),
+        [
+            (None, "NoneType"),
+            ([["0.5"]], "text"),
+            ([[0.5], [None]], "an element of type NoneType"),
+        ],
+    )
+    def test_rejects_inputs_that_are_not_numbers(self, X: Any, what: str) -> None:
+        """#527: these failed inside NumPy or torch, without the argument's name."""
+        with pytest.raises(TypeError, match=re.escape(f"X must hold real numbers; got {what}.")):
+            PulseEncoding(1, omega=1.0).detunings(X)
+
+    def test_rejects_ragged_inputs(self) -> None:
+        with pytest.raises(ValueError, match="^X must be rectangular"):
+            PulseEncoding(2, omega=1.0).detunings([[0.0, 1.0], [2.0]])
+
     @pytest.mark.parametrize("n_features", [0, -1, 2.0, True, "3", None])
     def test_rejects_a_bad_width(self, n_features: Any) -> None:
         with pytest.raises(ValueError, match="n_features must be an integer >= 1"):
             PulseEncoding(n_features, omega=1.0)
 
-    @pytest.mark.parametrize("omega", [0.0, -1.0, math.nan, math.inf, "1", True])
+    @pytest.mark.parametrize(
+        "omega", [0.0, -1.0, math.nan, math.inf, "1", True, pytest.param(10**400, id="1e400")]
+    )
     def test_rejects_a_bad_omega(self, omega: Any) -> None:
         with pytest.raises(ValueError, match="omega must be a finite number > 0"):
             PulseEncoding(2, omega=omega)
+
+    def test_a_tensor_omega_is_refused_naming_item(self) -> None:
+        """#527 (D2), through the shared helper; ``.item()`` gives ``ΩT = π`` and ``Δ_max = √3 Ω``."""
+        omega = torch.tensor(OMEGA, dtype=torch.float64)
+        message = (
+            f"omega must be a finite number > 0, not a tensor; got {omega!r}. Pass "
+            f"omega.item() to use its value: no derivative with respect to omega is taken."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            PulseEncoding(2, omega=omega)  # type: ignore[arg-type]
+        encoding = PulseEncoding(2, omega=omega.item())
+        assert encoding.omega * encoding.t == pytest.approx(math.pi, rel=1e-15)
+        assert encoding.delta_max / encoding.omega == pytest.approx(math.sqrt(3), rel=1e-15)
 
     @pytest.mark.parametrize("omega", [1e-320, 1.1e308])
     def test_rejects_an_omega_whose_default_pulse_is_not_finite(self, omega: float) -> None:
@@ -1107,6 +1142,127 @@ class TestNotAnEncodingLayer:
         assert not feature_map.states(x).requires_grad
 
 
+#: ``X`` of :class:`TestListsOfTensorsAsX`, by hand: ``σ(0) = 1/2``, ``σ(ln 3) = 3/4``.
+LN3 = math.log(3.0)
+
+
+def x_encodings() -> list[Any]:
+    """Both encodings with the detunings ``2 σ(x)``: ``Δ_max = 2`` and ``Δ_local = 2``."""
+    return [
+        pytest.param(PulseEncoding(2, omega=1.0, delta_max=2.0), id="PulseEncoding"),
+        pytest.param(
+            GlobalDrivePulseEncoding(2, omega=1.0, levels=None, t_ramp=0.0, delta_local=2.0),
+            id="GlobalDrivePulseEncoding",
+        ),
+    ]
+
+
+class TestListsOfTensorsAsX:
+    """
+    #527 (decision on ``X``): a list or tuple of tensors is read as its values, as one tensor is.
+
+    ``detunings`` detaches ``X`` whatever its form ("without a gradient"), so
+    the refusal ``rydberg_hamiltonian`` gives such a list for ``omega`` and
+    ``delta``, naming ``torch.stack(...)`` to keep a derivative, does not
+    apply: the stacked call keeps none either.  Expected values by hand:
+    ``Δ = 2 σ(x) = (1, 3/2)`` for ``x = (0, ln 3)``.
+    """
+
+    TORCH_FUNC_REFUSAL = (
+        "X must be one tensor, such as torch.stack(...) of its elements, inside a torch.func "
+        "transform; got a list of the transform's tensors, which NumPy cannot read. The result "
+        "carries no derivative with respect to X either way."
+    )
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(lambda p, q: [[p, q]], id="list"),
+            pytest.param(lambda p, q: ((p, q),), id="tuple"),
+            pytest.param(lambda p, q: [[0.0, LN3], [p, q]], id="one row of tensors"),
+        ],
+    )
+    def test_tensors_that_require_grad_give_the_values_without_a_gradient(
+        self, encoding: Any, build: Callable[[torch.Tensor, torch.Tensor], Any]
+    ) -> None:
+        """On the parent of #527 torch raised "Can't call numpy() on Tensor that requires grad"."""
+        p = torch.tensor(0.0, dtype=F64, requires_grad=True)
+        q = torch.tensor(LN3, dtype=F64, requires_grad=True)
+        assert torch.is_grad_enabled()
+        delta = encoding.detunings(build(p, q))
+        assert not delta.requires_grad
+        assert delta[-1].tolist() == [1.0, pytest.approx(1.5, rel=1e-15)]
+        assert torch.equal(delta[-1], encoding.detunings(torch.stack([p, q])[None])[0])
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    def test_dual_tensors_give_the_values_without_a_tangent_as_on_main(
+        self, encoding: Any
+    ) -> None:
+        """A list of ``make_dual`` tensors was accepted before #527, and the stacked one is."""
+        q = torch.tensor(LN3, dtype=F64)
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(torch.tensor(0.0, dtype=F64), torch.tensor(1.0, dtype=F64))
+            delta = encoding.detunings([[dual, q]])
+            stacked = encoding.detunings(torch.stack([dual, q])[None])
+            assert forward_ad.unpack_dual(delta).tangent is None
+            assert forward_ad.unpack_dual(stacked).tangent is None
+        assert delta[0].tolist() == [1.0, pytest.approx(1.5, rel=1e-15)]
+        assert torch.equal(delta, stacked)
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    @pytest.mark.parametrize("transform", ["grad", "jvp"])
+    def test_a_list_of_torch_func_tensors_is_refused_naming_torch_stack(
+        self, encoding: Any, transform: str
+    ) -> None:
+        """
+        NumPy cannot read the tensors of a ``torch.func`` transform.
+
+        Before #527 that was torch's "Cannot access data pointer of Tensor that
+        doesn't have storage" (``jvp``) or "Can't call numpy() on Tensor that
+        requires grad" (``grad``).  The ``torch.stack`` the message names runs
+        inside the transform, and its derivative is 0, as the message says.
+        """
+        q = torch.tensor(LN3, dtype=F64)
+        zero = torch.tensor(0.0, dtype=F64)
+
+        def listed(x: torch.Tensor) -> torch.Tensor:
+            return encoding.detunings([[x, q]]).sum()
+
+        def stacked(x: torch.Tensor) -> torch.Tensor:
+            return encoding.detunings(torch.stack([x, q])[None]).sum()
+
+        def run(function: Callable[[torch.Tensor], torch.Tensor]) -> torch.Tensor:
+            if transform == "grad":
+                return torch.func.grad(function)(zero)
+            return torch.func.jvp(function, (zero,), (torch.tensor(1.0, dtype=F64),))[1]
+
+        with pytest.raises(TypeError, match=f"^{re.escape(self.TORCH_FUNC_REFUSAL)}$"):
+            run(listed)
+        assert run(stacked).item() == 0.0
+
+    def test_transform_reads_a_list_of_tensors_as_its_values(self) -> None:
+        """The map passes ``X`` to ``detunings``: the features of the floats, without a gradient."""
+        feature_map = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0
+        )
+        expected = feature_map.transform([[0.0, LN3]])
+        p = torch.tensor(0.0, dtype=F64, requires_grad=True)
+        q = torch.tensor(LN3, dtype=F64)
+        assert torch.equal(feature_map.transform([[p, q]]), expected)
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(torch.tensor(0.0, dtype=F64), torch.tensor(1.0, dtype=F64))
+            features = feature_map.transform([[dual, q]])
+            assert forward_ad.unpack_dual(features).tangent is None
+        assert torch.equal(features, expected)
+
+    def test_omega_and_delta_of_rydberg_hamiltonian_still_refuse_such_a_list(self) -> None:
+        """The exemption is ``X``'s alone: D1 of #527 holds for the pulse arguments."""
+        p = torch.tensor(0.5, dtype=F64, requires_grad=True)
+        with pytest.raises(TypeError, match=r"^delta must be one tensor to keep a derivative"):
+            rydberg_hamiltonian(chain(2), 1.0, [p, p], c6=DEFAULT_C6)
+
+
 class TestValidation:
     def test_rejects_an_encoding_of_another_width_than_the_register(self) -> None:
         with pytest.raises(ValueError, match="one input per atom"):
@@ -1196,6 +1352,30 @@ class TestValidation:
                 chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0, **{name: value}
             )
 
+    @pytest.mark.parametrize("name", ["interactions", "correlations"])
+    @pytest.mark.parametrize("value", [np.True_, np.False_, np.array([True, False])[0]])
+    def test_a_numpy_bool_is_refused_naming_bool(self, name: str, value: Any) -> None:
+        """
+        #527 (D3): a Python ``bool`` only, as ``ccz`` of the encoding layers.
+
+        The message names ``bool(...)``, and the map built with it records
+        the plain ``bool`` that a map built with the literal records.
+        """
+        message = f"{name} must be a bool; got {value!r}. Pass bool({name}) for a NumPy bool."
+        arguments: dict[str, Any] = {"c6": DEFAULT_C6, "gamma": 0.0}
+        with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
+            RydbergFeatureMap(
+                chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: value}
+            )
+        built = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: bool(value)}
+        )
+        literal = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: value.item()}
+        )
+        assert type(built.get_config()[name]) is bool
+        assert json.dumps(built.get_config()) == json.dumps(literal.get_config())
+
     @pytest.mark.parametrize("encoding", [None, 4, "logistic", [2, 1.0]])
     def test_rejects_another_kind_of_encoding(self, encoding: Any) -> None:
         with pytest.raises(TypeError, match="encoding must be a PulseEncoding"):
@@ -1206,16 +1386,44 @@ class TestValidation:
         [
             (
                 {"n_features": 2, "omega": OMEGA, "scale": 2.0},
-                "'scale'",
+                (
+                    "encoding has the key 'scale', which PulseEncoding does not take; its keys "
+                    "are n_features, omega, t, delta_max."
+                ),
             ),
-            ({"n_features": 2}, "'omega'"),
-            ({"omega": OMEGA}, "'n_features'"),
+            (
+                {"n_features": 2, "omega": OMEGA, "levels": 4},
+                (
+                    "encoding has the key 'levels', which PulseEncoding does not take; its keys "
+                    "are n_features, omega, t, delta_max."
+                ),
+            ),
+            (
+                {"n_features": 2, "omega": OMEGA, "levels": None, "t_ramp": 0.1, "dt": 1},
+                (
+                    "encoding has the key 'dt', which GlobalDrivePulseEncoding does not take; its "
+                    "keys are n_features, omega, levels, t_ramp, n_ramp_segments, t, delta_local."
+                ),
+            ),
+            (
+                {"n_features": 2},
+                "encoding lacks the key 'omega', which PulseEncoding requires.",
+            ),
+            (
+                {"omega": OMEGA},
+                "encoding lacks the key 'n_features', which PulseEncoding requires.",
+            ),
+            (
+                {"n_features": 2, "omega": OMEGA, "t_ramp": 0.1},
+                "encoding lacks the key 'levels', which GlobalDrivePulseEncoding requires.",
+            ),
         ],
     )
     def test_an_encoding_dict_with_a_wrong_key_is_a_type_error(
         self, encoding: dict[str, Any], message: str
     ) -> None:
-        with pytest.raises(TypeError, match=message):
+        """#527: the message names the ``encoding`` argument, not ``__init__``."""
+        with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
             RydbergFeatureMap(chain(2), encoding, c6=DEFAULT_C6, gamma=0.0)
 
     def test_positions_in_place_of_a_register_are_validated_as_a_register(self) -> None:

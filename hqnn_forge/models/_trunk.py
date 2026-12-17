@@ -108,7 +108,8 @@ def neutral_atom_config(
     Raises
     ------
     TypeError
-        For complex or boolean positions, or a ``ccz`` that is not a ``bool``.
+        For complex or boolean positions, positions that are not real
+        numbers, or a ``ccz`` that is not a ``bool``.
     ValueError
         For other positions :class:`~hqnn_forge.rydberg.AtomRegister` refuses,
         or a ``blockade_radius`` that is not a finite number ``> 0``.

@@ -228,7 +228,6 @@ References
 from __future__ import annotations
 
 import math
-import numbers
 from collections.abc import Callable, Sequence
 from typing import Any, Literal, NamedTuple
 
@@ -267,13 +266,12 @@ from hqnn_forge.rydberg.lindblad import (
     _propagator,
     _spread,
     _starting_count,
-    _step_count,
     _target,
     _tolerance,
     evolve,
     readout,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _positive_integer
 
 __all__ = ["AnalogRydbergLayer", "build_analog_rydberg_qnode"]
 
@@ -509,7 +507,7 @@ def _pulse_settings(
     omega_max = _finite_number(omega_max, "omega_max", positive=True)
     default_detuning = math.sqrt(3) * omega_max
     gamma = _non_negative_number(gamma, "gamma")
-    steps = None if n_steps is None else _step_count(n_steps)
+    steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
     if gamma > 0 and steps is None:
         raise ValueError(
             "n_steps is required when gamma > 0: each segment is evolved by evolve's "
@@ -715,18 +713,8 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         n_steps: int | None = None,
     ) -> None:
         super().__init__()
-        if (
-            isinstance(n_qubits, bool)
-            or not isinstance(n_qubits, numbers.Integral)
-            or n_qubits < 1
-        ):
-            raise ValueError(f"n_qubits must be an integer >= 1; got {n_qubits!r}.")
-        if (
-            isinstance(n_segments, bool)
-            or not isinstance(n_segments, numbers.Integral)
-            or n_segments < 1
-        ):
-            raise ValueError(f"n_segments must be an integer >= 1; got {n_segments!r}.")
+        n_qubits = _positive_integer(n_qubits, "n_qubits")
+        n_segments = _positive_integer(n_segments, "n_segments")
         if n_qubits > MAX_ATOMS:
             raise ValueError(
                 f"AnalogRydbergLayer simulates a dense 2^n state and accepts at most "

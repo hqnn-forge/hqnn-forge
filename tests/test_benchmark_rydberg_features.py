@@ -18,8 +18,9 @@ What the numbers are checked against:
 * hand computations, for the positive control's labels, the parameter counts
   and the JSON mapping;
 * ``hashlib`` over files listed with ``os.walk``, for the code digest in the
-  feature cache's key (#522), and ``compare_environment`` for which entries
-  of the environment the key holds;
+  feature cache's key (#522), and over files written by the test, for the
+  digests before and after the script's imports (#574); ``compare_environment``
+  for which entries of the environment the key holds;
 * a matrix standardised by hand, scikit-learn's ``StandardScaler`` and the
   standardisation of ``g`` for features ``½ + ε g``, for
   ``standardise_features`` (#518).
@@ -29,9 +30,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import dataclasses
 import errno
 import hashlib
+import importlib.metadata
 import importlib.util
 import itertools
 import json
@@ -41,11 +44,13 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
+import textwrap
 import warnings
 import zipfile
 import zlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from decimal import Decimal
 from pathlib import Path
@@ -89,8 +94,10 @@ ROOT = Path(__file__).resolve().parent.parent
 OMEGA = 4.0 * math.pi  # the page's reference Rabi frequency, rad/µs
 
 
-def _script() -> ModuleType:
-    path = ROOT / "examples" / "benchmark_rydberg_features.py"
+SCRIPT = ROOT / "examples" / "benchmark_rydberg_features.py"
+
+
+def _script(path: Path = SCRIPT) -> ModuleType:
     spec = importlib.util.spec_from_file_location("benchmark_rydberg_features", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -529,6 +536,121 @@ class TestGrid:
                 dict(search_space={"patience": (2.5,)}),
                 "search_space['patience'] values must be >= 1 or None; got [2.5].",
             ),
+            # #638: every count field, NaN, a float and True
+            (
+                dict(n_atoms=math.nan),
+                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got nan.",
+            ),
+            (
+                dict(n_atoms=2.5),
+                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 2.5.",
+            ),
+            (
+                dict(n_atoms=True),
+                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got True.",
+            ),
+            (dict(shots=math.nan), "shots must be >= 1 or None; got nan."),
+            (dict(shots=2.5), "shots must be >= 1 or None; got 2.5."),
+            (dict(shots=True), "shots must be >= 1 or None; got True."),
+            (dict(shots=0), "shots must be >= 1 or None; got 0."),
+            (dict(hidden=math.nan), "hidden must be >= 1; got nan."),
+            (dict(hidden=2.5), "hidden must be >= 1; got 2.5."),
+            (dict(hidden=True), "hidden must be >= 1; got True."),
+            (dict(hidden=0), "hidden must be >= 1; got 0."),
+            (
+                dict(circuit_layers=math.nan),
+                "circuit_layers must be an integer, >= 1 with arm D; got nan.",
+            ),
+            (
+                dict(circuit_layers=2.5),
+                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+            ),
+            (
+                dict(circuit_layers=True),
+                "circuit_layers must be an integer, >= 1 with arm D; got True.",
+            ),
+            (dict(circuit_layers=0), "circuit_layers must be an integer, >= 1 with arm D; got 0."),
+            (
+                dict(circuit_layers=2.5, arms=("A", "C")),
+                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+            ),
+            (dict(n_splits=math.nan), "n_splits must be >= 2; got nan."),
+            (dict(n_splits=2.5), "n_splits must be >= 2; got 2.5."),
+            (dict(n_splits=True), "n_splits must be >= 2; got True."),
+            (dict(n_splits=1), "n_splits must be >= 2; got 1."),
+            (dict(validation_folds=math.nan), "validation_folds must be >= 2; got nan."),
+            (dict(validation_folds=2.5), "validation_folds must be >= 2; got 2.5."),
+            (dict(validation_folds=True), "validation_folds must be >= 2; got True."),
+            (dict(validation_folds=1), "validation_folds must be >= 2; got 1."),
+            (dict(max_folds=math.nan), "max_folds must lie in [1, 10] or be None; got nan."),
+            (dict(max_folds=2.5), "max_folds must lie in [1, 10] or be None; got 2.5."),
+            (dict(max_folds=True), "max_folds must lie in [1, 10] or be None; got True."),
+            (dict(max_folds=11), "max_folds must lie in [1, 10] or be None; got 11."),
+            (dict(n_trials=math.nan), "n_trials must be >= 0; got nan."),
+            (dict(n_trials=2.5), "n_trials must be >= 0; got 2.5."),
+            (dict(n_trials=True), "n_trials must be >= 0; got True."),
+            (
+                dict(inner_folds=math.nan),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got nan.",
+            ),
+            (
+                dict(inner_folds=2.5),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got 2.5.",
+            ),
+            (
+                dict(inner_folds=True),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got True.",
+            ),
+            (
+                dict(inner_folds=1),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got 1.",
+            ),
+            (
+                dict(inner_folds=2.5, n_trials=0),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got 2.5.",
+            ),
+            # with tuning, the bound refuses True by itself; without, only the bool check does
+            (
+                dict(inner_folds=True, n_trials=0),
+                "inner_folds must be an integer, >= 2 with n_trials >= 1; got True.",
+            ),
+            (
+                dict(max_separation_rows=math.nan),
+                "max_separation_rows must be an integer >= 3 or None; got nan.",
+            ),
+            (
+                dict(max_separation_rows=2.5),
+                "max_separation_rows must be an integer >= 3 or None; got 2.5.",
+            ),
+            (
+                dict(max_separation_rows=True),
+                "max_separation_rows must be an integer >= 3 or None; got True.",
+            ),
+            # #638: NaN and inf in each grid list
+            (
+                dict(v_over_omega=(math.nan,)),
+                "v_over_omega needs finite values > 0; got (nan,).",
+            ),
+            (
+                dict(v_over_omega=(1.0, math.inf)),
+                "v_over_omega needs finite values > 0; got (1.0, inf).",
+            ),
+            (
+                dict(gamma_over_omega=(0.1, math.nan)),
+                "gamma_over_omega needs finite values >= 0; got (0.1, nan).",
+            ),
+            (
+                dict(gamma_over_omega=(math.inf,)),
+                "gamma_over_omega needs finite values >= 0; got (inf,).",
+            ),
+            (
+                dict(v_over_omega=(1.0, 0.0)),
+                "v_over_omega needs finite values > 0; got (1.0, 0.0).",
+            ),
+            (
+                dict(gamma_over_omega=(-0.1,)),
+                "gamma_over_omega needs finite values >= 0; got (-0.1,).",
+            ),
         ],
     )
     def test_refused_settings_name_the_setting_and_the_value(
@@ -536,7 +658,9 @@ class TestGrid:
     ) -> None:
         """
         #540, #605: values ``train_model`` or Adam would take late, or not at all, are refused
-        here.
+        here.  #638: so are counts that torch, PennyLane or scikit-learn would refuse late, a
+        ``bool`` taken as a count, and grid values that the feature map refuses only once
+        their grid point is reached.
         """
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             bench.Settings(**changes)
@@ -585,6 +709,29 @@ class TestGrid:
         assert bench.Settings(n_atoms=10).n_atoms == 10
         assert bench.Settings(circuit_layers=0, arms=("A", "C")).circuit_layers == 0
         assert bench.Settings(shots=1, patience=None, max_epochs=1).shots == 1
+        assert bench.Settings(n_trials=0, inner_folds=1).inner_folds == 1
+        assert bench.Settings(n_trials=0, inner_folds=0).inner_folds == 0
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("n_atoms", np.int64(5)),
+            ("shots", np.int64(50)),
+            ("hidden", np.int64(6)),
+            ("circuit_layers", np.int64(3)),
+            ("n_splits", np.int64(6)),
+            ("validation_folds", np.int64(3)),
+            ("max_folds", np.int64(2)),
+            ("n_trials", np.int64(1)),
+            ("inner_folds", np.int64(2)),
+            ("max_separation_rows", np.int64(500)),
+        ],
+    )
+    def test_numpy_integer_counts_are_accepted(self, key: str, value: np.int64) -> None:
+        """#638: a NumPy integer is a valid count, stored as given."""
+        stored = getattr(bench.Settings(**{key: value}), key)
+        assert type(stored) is np.int64
+        assert stored == value
 
 
 # ---------------------------------------------------------------------------
@@ -2322,6 +2469,89 @@ def _code_by_hand() -> str:
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
 
+def _digest_by_hand(contents: dict[str, bytes]) -> str:
+    """The code digest of files with these names and contents: their hashes, hashed by name."""
+    hashes = {name: hashlib.sha256(content).hexdigest() for name, content in contents.items()}
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def _fake_package(monkeypatch: pytest.MonkeyPatch, init: Path) -> None:
+    """
+    Make ``init`` the ``__init__`` of ``hqnn_forge`` for both code digests: its
+    ``__file__`` for the one after the script's imports, its ``__spec__`` for the
+    one before them, which ``importlib.util.find_spec`` returns for a module that
+    is already imported.  The script's own module is put back afterwards.
+    """
+    monkeypatch.setattr(hqnn_forge, "__file__", str(init))
+    spec = importlib.util.spec_from_file_location(
+        "hqnn_forge", init, submodule_search_locations=[str(init.parent)]
+    )
+    monkeypatch.setattr(hqnn_forge, "__spec__", spec)
+    monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+
+
+def _script_edited_during_its_imports(
+    monkeypatch: pytest.MonkeyPatch, edit: Callable[[], None], path: Path = SCRIPT
+) -> ModuleType:
+    """
+    The script imported afresh, with ``edit()`` run when its ``import torch``
+    starts: an edit saved while the third-party modules import.
+    """
+    real_import = builtins.__import__
+    edits: list[str] = []
+
+    def importing(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "torch" and not edits:
+            edits.append(name)
+            edit()
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", importing)
+    try:
+        module = _script(path)
+    finally:
+        monkeypatch.setattr(builtins, "__import__", real_import)
+    assert edits == ["torch"]
+    return module
+
+
+#: :class:`FeatureCache`'s refusal of code that changed between the two digests (#574).
+CHANGED_DURING_THE_IMPORTS = (
+    "the source files of hqnn_forge or of this script changed while the script imported "
+    "its dependencies (their digest before the imports is not the one after them), so the "
+    "feature cache cannot tell which code this process computes with; run again, or with "
+    "--no-cache (cache_dir=None)."
+)
+
+
+def _distributions_by_hand(path: Sequence[str] | None = None) -> dict[str, str]:
+    """
+    The ``distributions`` part of the cache key without ``importlib.metadata``: the
+    ``Name:`` and ``Version:`` lines of every ``*.dist-info/METADATA`` on the path,
+    the first of a name winning, names lowercased with runs of ``-_.`` as one ``-``.
+    """
+    found: dict[str, str] = {}
+    for entry in sys.path if path is None else path:
+        directory = Path(entry or ".")
+        if not directory.is_dir():
+            continue
+        for info in sorted(directory.glob("*.dist-info")):
+            fields: dict[str, str] = {}
+            metadata = info / "METADATA"
+            if not metadata.is_file():
+                continue
+            for line in metadata.read_text(encoding="utf-8").splitlines():
+                if not line:
+                    break  # the headers end at the first empty line
+                key, sep, value = line.partition(": ")
+                if sep and key in ("Name", "Version"):
+                    fields.setdefault(key, value.strip())
+            if "Name" in fields:
+                name = re.sub(r"[-_.]+", "-", fields["Name"]).lower()
+                found.setdefault(name, fields["Version"])
+    return dict(sorted(found.items()))
+
+
 def _change_id(change: dict[str, Any]) -> str:
     packages = change.get("packages", {})
     names = [*(k for k in change if k != "packages"), *packages]
@@ -2695,6 +2925,7 @@ class TestCache:
             seconds=np.float64(1.0),
             environment=np.array(json.dumps(cache.environment, sort_keys=True)),
             code_sha256=np.array(cache.code_sha256),
+            distributions=np.array(json.dumps(cache.distributions, sort_keys=True)),
         )
         with np.load(path, allow_pickle=False) as stored:
             np.testing.assert_array_equal(stored["features"], bad)
@@ -2749,6 +2980,7 @@ class TestCache:
             seconds=np.float64(1.0),
             environment=np.array(json.dumps(cache.environment, sort_keys=True)),
             code_sha256=np.array(cache.code_sha256),
+            distributions=np.array(json.dumps(cache.distributions, sort_keys=True)),
         )
         with warnings.catch_warnings():
             warnings.simplefilter("error")
@@ -2892,30 +3124,139 @@ class TestCache:
     def test_the_key_is_the_hash_of_the_data_the_config_the_versions_and_the_code(
         self, tmp_path: Path
     ) -> None:
-        """The key by hand: canonical JSON of the four parts, hashed."""
+        """
+        The key by hand: canonical JSON of the five parts, hashed; without
+        ``distributions`` the four parts of the key from before #542.
+        """
         config = {"config": _map_by_hand(4, 1.0, 0.5, 50).get_config()}
         env = environment()
-        text = json.dumps(
-            {
-                "data": fingerprint(self.inputs, self.labels),
-                "config": config,
-                "environment": {
-                    "python": env["python"],
-                    "implementation": env["implementation"],
-                    "hqnn_forge": env["hqnn_forge"],
-                    "packages": env["packages"],
-                },
-                "code": _code_by_hand(),
+        four = {
+            "data": fingerprint(self.inputs, self.labels),
+            "config": config,
+            "environment": {
+                "python": env["python"],
+                "implementation": env["implementation"],
+                "hqnn_forge": env["hqnn_forge"],
+                "packages": env["packages"],
             },
-            sort_keys=True,
-        )
+            "code": _code_by_hand(),
+        }
+        distributions = _distributions_by_hand()
+        assert distributions["autoray"] == importlib.metadata.version("autoray")
+        text = json.dumps({**four, "distributions": distributions}, sort_keys=True)
         expected = hashlib.sha256(text.encode()).hexdigest()
         path = bench.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
         assert path == tmp_path / f"{expected}.npz"
-        assert (
-            bench.cache_key(fingerprint(self.inputs, self.labels), config, env, _code_by_hand())
-            == expected
+        data = fingerprint(self.inputs, self.labels)
+        assert bench.cache_key(data, config, env, _code_by_hand(), distributions) == expected
+        before = hashlib.sha256(json.dumps(four, sort_keys=True).encode()).hexdigest()
+        assert bench.cache_key(data, config, env, _code_by_hand()) == before != expected
+
+    def test_the_installed_distributions_by_hand(self, tmp_path: Path) -> None:
+        """
+        Every distribution on the path by normalised name, the first of a name
+        winning, sorted; in this process the same as a scan of the ``METADATA``
+        files and as ``importlib.metadata.version`` of each recorded package.
+        """
+
+        def dist(where: Path, folder: str, metadata: str) -> None:
+            (where / folder).mkdir(parents=True)
+            (where / folder / "METADATA").write_text(metadata, encoding="utf-8")
+
+        first, second = tmp_path / "first", tmp_path / "second"
+        dist(
+            first, "Foo_Bar-1.0.dist-info", "Metadata-Version: 2.1\nName: Foo_Bar\nVersion: 1.0\n"
         )
+        dist(first, "zeta-2.0.dist-info", "Metadata-Version: 2.1\nName: zeta\nVersion: 2.0\n")
+        dist(
+            second, "foo.bar-3.0.dist-info", "Metadata-Version: 2.1\nName: foo.bar\nVersion: 3.0\n"
+        )
+        dist(second, "Alpha-0.1.dist-info", "Metadata-Version: 2.1\nName: Alpha\nVersion: 0.1\n")
+        dist(second, "nameless-9.dist-info", "Metadata-Version: 2.1\nVersion: 9\n")
+        found = bench.installed_distributions([str(first), str(second)])
+        assert list(found.items()) == [("alpha", "0.1"), ("foo-bar", "1.0"), ("zeta", "2.0")]
+        assert bench.installed_distributions([str(second), str(first)]) == {
+            "alpha": "0.1",
+            "foo-bar": "3.0",
+            "zeta": "2.0",
+        }
+        assert found == _distributions_by_hand([str(first), str(second)])
+
+        here = bench.installed_distributions()
+        assert here == _distributions_by_hand()
+        assert list(here) == sorted(here)
+        for name, version in environment()["packages"].items():
+            assert here.get(name) == version, name
+        # distributions environment() does not record, a dependency of PennyLane among them
+        assert {"autoray", "autograd", "rustworkx"} <= set(here) - set(RECORDED_PACKAGES)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"autoray": "0.0.0+other"},  # a dependency PennyLane computes arm D with
+            {"autoray": None},  # absent
+            {"ruff": "0.0.0+other"},  # one that computes nothing
+            {"zz-new-distribution": "1.0"},  # one more installed
+        ],
+        ids=["autoray", "autoray-absent", "ruff", "added"],
+    )
+    def test_an_entry_written_under_another_version_of_an_unrecorded_distribution_is_a_miss(
+        self, tmp_path: Path, change: dict[str, str | None]
+    ) -> None:
+        """
+        #542: a distribution ``environment()`` does not record, related to the
+        features or not, is in the key: features stored under another version
+        of it are not served, and stay the entry of that version.  No record
+        sees the change: the key environment, and so ``compare_environment``,
+        are those of the running process.
+        """
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        here_dists = bench.installed_distributions()
+        other_dists = {
+            name: version
+            for name, version in {**here_dists, **change}.items()
+            if version is not None
+        }
+        assert other_dists != here_dists
+
+        def other() -> Any:
+            return bench.FeatureCache(tmp_path, distributions=other_dists)
+
+        assert other().environment == bench.FeatureCache(tmp_path).environment == environment()
+        assert compare_environment(other().environment) == {}
+        assert other().path(self.inputs, self.labels, config) != bench.FeatureCache(tmp_path).path(
+            self.inputs, self.labels, config
+        )
+
+        marked = np.full((12, 4), 7.0)
+        assert other().fetch(self.inputs, self.labels, config, lambda x: marked).hit is False
+        here = bench.FeatureCache(tmp_path).fetch(self.inputs, self.labels, config, compute)
+        assert (here.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(
+            here.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        again = other().fetch(self.inputs, self.labels, config, compute)
+        assert (again.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(again.features, marked)
+        assert len(list(tmp_path.glob("*.npz"))) == 2
+        # each entry stores the distributions it was computed under
+        for cache in (other(), bench.FeatureCache(tmp_path)):
+            path = cache.path(self.inputs, self.labels, config)
+            assert path is not None
+            with np.load(path, allow_pickle=False) as stored:
+                assert json.loads(str(stored["distributions"])) == cache.distributions
+
+    def test_the_same_distributions_rebuilt_are_a_hit(self, tmp_path: Path) -> None:
+        """Distributions handed in, in another order, are the entry of the running process."""
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        bench.FeatureCache(tmp_path).fetch(self.inputs, self.labels, config, compute)
+        shuffled = dict(reversed(list(bench.installed_distributions().items())))
+        again = bench.FeatureCache(tmp_path, distributions=shuffled).fetch(
+            self.inputs, self.labels, config, compute
+        )
+        assert (again.hit, calls) == (True, [12])
 
     @pytest.mark.parametrize(
         "change",
@@ -3110,8 +3451,7 @@ class TestCache:
             script.name: hashlib.sha256(script.read_bytes()).hexdigest(),
         }
         at_import = hashlib.sha256(json.dumps(by_hand, sort_keys=True).encode()).hexdigest()
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.py"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.py")
         fresh = _script()
         assert fresh.CODE_SHA256 == at_import
 
@@ -3121,7 +3461,11 @@ class TestCache:
         assert cache.code_sha256 == at_import
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         key = fresh.cache_key(
-            fingerprint(self.inputs, self.labels), config, environment(), at_import
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            at_import,
+            _distributions_by_hand(),
         )
         assert cache.path(self.inputs, self.labels, config) == tmp_path / "cache" / f"{key}.npz"
 
@@ -3132,8 +3476,7 @@ class TestCache:
         package = tmp_path / "hqnn_forge"
         package.mkdir()
         (package / "__init__.pyc").write_bytes(b"")
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.pyc"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.pyc")
         sourceless = _script()  # imported from such a package: the import itself still works
         assert sourceless.CODE_SHA256 is None
         with pytest.raises(RuntimeError, match="--no-cache"):
@@ -3154,8 +3497,7 @@ class TestCache:
         """
         package = tmp_path / "hqnn_forge"
         package.mkdir()
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.py"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.py")
         late = _script()  # no __init__.py yet: nothing to fingerprint
         assert late.CODE_SHA256 is None
 
@@ -3174,8 +3516,7 @@ class TestCache:
         package = tmp_path / "hqnn_forge"
         package.mkdir()
         (package / "__init__.py").write_bytes(b"MARK = 1\n")
-        monkeypatch.setattr(hqnn_forge, "__file__", str(package / "__init__.py"))
-        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)  # put back after
+        _fake_package(monkeypatch, package / "__init__.py")
 
         def unreadable(path: Path) -> bytes:
             raise PermissionError(13, "Permission denied", str(path))
@@ -3187,6 +3528,171 @@ class TestCache:
             locked.FeatureCache(tmp_path / "cache")
         assert isinstance(raised.value.__cause__, PermissionError)
         assert not (tmp_path / "cache").exists()
+
+    @pytest.mark.parametrize("change", ["module", "script", "new module", "package appears"])
+    def test_a_file_changed_between_the_two_digests_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        """
+        An edit saved while the third-party modules import (#574): the process
+        may compute with either version, so neither digest names its entries,
+        and a directory is refused.  A package that cannot be fingerprinted
+        before the imports and can be after them (``package appears``) is
+        refused the same way.
+        """
+        package = tmp_path / "hqnn_forge"
+        package.mkdir()
+        script = tmp_path / "run" / SCRIPT.name  # a copy, so that it can be edited
+        script.parent.mkdir()
+        script.write_bytes(SCRIPT.read_bytes())
+        before = {"hqnn_forge/__init__.py": b"MARK = 1\n", SCRIPT.name: SCRIPT.read_bytes()}
+        after = dict(before)
+        if change == "module":
+            after["hqnn_forge/__init__.py"] = b"MARK = 2\n"
+        elif change == "script":
+            after[SCRIPT.name] = SCRIPT.read_bytes() + b"# edited\n"
+        elif change == "new module":
+            after["hqnn_forge/extra.py"] = b"EXTRA = 1\n"
+        if change != "package appears":
+            (package / "__init__.py").write_bytes(before["hqnn_forge/__init__.py"])
+
+        def edit() -> None:
+            for name, content in after.items():
+                (script if name == SCRIPT.name else tmp_path / name).write_bytes(content)
+
+        _fake_package(monkeypatch, package / "__init__.py")
+        fresh = _script_edited_during_its_imports(monkeypatch, edit, script)
+        expected_before = None if change == "package appears" else _digest_by_hand(before)
+        assert fresh.CODE_SHA256_BEFORE_IMPORTS == expected_before
+        assert fresh.CODE_SHA256 == _digest_by_hand(after) != expected_before
+        with pytest.raises(RuntimeError) as raised:
+            fresh.FeatureCache(tmp_path / "cache")
+        assert str(raised.value) == CHANGED_DURING_THE_IMPORTS
+        assert not (tmp_path / "cache").exists()
+        # without a directory it runs; a digest given by the caller is the caller's
+        compute, calls = self._counting()
+        assert fresh.FeatureCache(None).fetch(self.inputs, self.labels, {}, compute).hit is False
+        assert calls == [12]
+        given = fresh.FeatureCache(tmp_path / "given", code_sha256="c" * 64)
+        assert given.code_sha256 == "c" * 64
+
+    def test_unchanged_files_give_one_digest_and_a_working_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No edit during the imports: both digests are the files' by hand, and the cache works."""
+        package = tmp_path / "hqnn_forge"
+        package.mkdir()
+        (package / "__init__.py").write_bytes(b"MARK = 1\n")
+        _fake_package(monkeypatch, package / "__init__.py")
+        fresh = _script_edited_during_its_imports(monkeypatch, lambda: None)
+        by_hand = _digest_by_hand(
+            {"hqnn_forge/__init__.py": b"MARK = 1\n", SCRIPT.name: SCRIPT.read_bytes()}
+        )
+        assert fresh.CODE_SHA256_BEFORE_IMPORTS == fresh.CODE_SHA256 == by_hand
+
+        cache = fresh.FeatureCache(tmp_path / "cache")
+        assert cache.code_sha256 == by_hand
+        compute, calls = self._counting()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            by_hand,
+            _distributions_by_hand(),
+        )
+        first = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(
+            first.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        assert sorted((tmp_path / "cache").iterdir()) == [tmp_path / "cache" / f"{key}.npz"]
+        second = fresh.FeatureCache(tmp_path / "cache").fetch(
+            self.inputs, self.labels, config, compute
+        )
+        assert (second.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(second.features, first.features)
+
+    def test_the_digest_before_the_imports_precedes_every_import_outside_the_stdlib(
+        self,
+    ) -> None:
+        """
+        In the script's statements, ``CODE_SHA256_BEFORE_IMPORTS`` is assigned
+        after every standard-library import and before every other one.
+        """
+        body = ast.parse(SCRIPT.read_text(encoding="utf-8")).body
+        [position] = [
+            i
+            for i, stmt in enumerate(body)
+            if isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == "CODE_SHA256_BEFORE_IMPORTS"
+        ]
+        stdlib: list[int] = []
+        outside: dict[int, set[str]] = {}
+        for i, stmt in enumerate(body):
+            if isinstance(stmt, ast.Import):
+                tops = {alias.name.split(".")[0] for alias in stmt.names}
+            elif isinstance(stmt, ast.ImportFrom):
+                tops = {(stmt.module or "").split(".")[0]}
+            else:
+                continue
+            if tops <= set(sys.stdlib_module_names):
+                stdlib.append(i)
+            else:
+                outside[i] = tops
+        assert set().union(*outside.values()) == {"numpy", "torch", "hqnn_forge"}
+        assert len(stdlib) > 20 and max(stdlib) < position < min(outside)
+
+    @pytest.mark.slow
+    def test_the_digest_before_the_imports_is_taken_before_they_run(self, tmp_path: Path) -> None:
+        """
+        In a fresh process: when the script asks ``find_spec`` for ``hqnn_forge``,
+        neither it nor numpy, torch or PennyLane is imported, and ``find_spec``
+        does not import it; once the script is imported all four are.  Both
+        digests are the real package's and script's, by hand.
+        """
+        code = textwrap.dedent(
+            f"""
+            import importlib.util, json, sys
+            watched = ("numpy", "torch", "pennylane", "hqnn_forge")
+            asked = []
+            find_spec = importlib.util.find_spec
+
+            def spy(name, package=None):
+                loaded = [m for m in watched if m in sys.modules]
+                spec = find_spec(name, package)
+                if name == "hqnn_forge":
+                    asked.append({{"loaded": loaded, "imported": name in sys.modules}})
+                return spec
+
+            importlib.util.find_spec = spy
+            spec = importlib.util.spec_from_file_location(
+                "benchmark_rydberg_features", {str(SCRIPT)!r}
+            )
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            print(json.dumps({{
+                "asked": asked,
+                "loaded": [m for m in watched if m in sys.modules],
+                "before": module.CODE_SHA256_BEFORE_IMPORTS,
+                "after": module.CODE_SHA256,
+            }}))
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=300,
+            cwd=tmp_path,
+        )
+        report = json.loads(result.stdout.strip().splitlines()[-1])
+        assert report["asked"] == [{"loaded": [], "imported": False}]
+        assert report["loaded"] == ["numpy", "torch", "pennylane", "hqnn_forge"]
+        assert report["before"] == report["after"] == _code_by_hand()
 
     def test_without_a_directory_every_request_computes(self) -> None:
         compute, calls = self._counting()
@@ -3254,6 +3760,43 @@ class TestCache:
             assert record["environment"] == moved
             assert record["feature_environment"] == (None if record["arm"] == "C" else env)
             assert line["feature_environment"] == record["feature_environment"]
+        for before, after in zip(first, third, strict=True):
+            assert (after["mcc"], after["pr_auc"]) == (before["mcc"], before["pr_auc"])
+
+    def test_a_run_after_an_upgrade_of_an_unrecorded_distribution_computes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #542 through ``run``: after an autoray upgrade alone no line is a hit,
+        and no line shows the upgrade (``environment`` and
+        ``feature_environment`` are unchanged); back on the first versions
+        every line of A and B is a hit on the first entries.
+        """
+        settings = _replace(QUICK, arms=FAST, n_trials=0)
+        data = {"positive-control": bench.load_dataset("positive-control", settings)}
+        cache = tmp_path / "cache"
+        env = environment()
+        here = bench.installed_distributions()
+        first = bench.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 2  # arms A and B, no tuning folds
+
+        upgraded = {**here, "autoray": "0.0.0+other"}
+        monkeypatch.setattr(bench, "installed_distributions", lambda: upgraded)
+        second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 4
+        lines = bench.read_records(tmp_path / "b.jsonl")
+        for before, record, line in zip(first, second, lines, strict=True):
+            assert record["feature_cache_hit"] is False
+            assert record["environment"] == line["environment"] == env
+            assert record["feature_environment"] == (None if record["arm"] == "C" else env)
+            assert line["feature_environment"] == record["feature_environment"]
+            assert set(line) == set(record) == set(before)
+
+        monkeypatch.setattr(bench, "installed_distributions", lambda: here)
+        third = bench.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 4
+        for record in third:
+            assert record["feature_cache_hit"] is (record["arm"] != "C")
         for before, after in zip(first, third, strict=True):
             assert (after["mcc"], after["pr_auc"]) == (before["mcc"], before["pr_auc"])
 
@@ -3451,6 +3994,7 @@ class TestCache:
                 seconds=np.float64(1.0),
                 environment=np.array(json.dumps(cache.environment, sort_keys=True)),
                 code_sha256=np.array(cache.code_sha256),
+                distributions=np.array(json.dumps(cache.distributions, sort_keys=True)),
             )
         current_bytes = current_path.read_bytes()
         stale_size = stale_path.stat().st_size
@@ -3498,6 +4042,49 @@ class TestCache:
 
         hit = cache_current.fetch(self.inputs, self.labels, config2, compute)
         assert hit.hit is True
+
+    def test_prune_removes_entries_under_other_distributions_and_from_before_them(
+        self, tmp_path: Path
+    ) -> None:
+        """
+        #542: an entry whose stored distributions differ (an autoray upgrade) is
+        stale, and so is one with the current code and environment but no
+        ``distributions`` (written before #542, under a key no request builds);
+        the current entry stays a hit.
+        """
+        compute, _ = self._counting()
+        configs = [{"config": _map_by_hand(4, s, 0.0, 1).get_config()} for s in (1.0, 2.0, 3.0)]
+        current = bench.FeatureCache(tmp_path)
+        upgraded = {**current.distributions, "autoray": "0.0.0+other"}
+        other = bench.FeatureCache(tmp_path, distributions=upgraded)
+        other.fetch(self.inputs, self.labels, configs[0], compute)
+        current.fetch(self.inputs, self.labels, configs[1], compute)
+        old = tmp_path / (
+            bench.cache_key(
+                fingerprint(self.inputs, self.labels),
+                configs[2],
+                current.environment,
+                str(current.code_sha256),
+            )
+            + ".npz"
+        )
+        np.savez(
+            old,
+            features=np.full((12, 4), 7.0),
+            seconds=np.float64(1.0),
+            environment=np.array(json.dumps(current.environment, sort_keys=True)),
+            code_sha256=np.array(current.code_sha256),
+        )
+        path_other = other.path(self.inputs, self.labels, configs[0])
+        path_current = current.path(self.inputs, self.labels, configs[1])
+        assert path_other is not None and path_current is not None
+        assert old != current.path(self.inputs, self.labels, configs[2])
+        sizes = path_other.stat().st_size + old.stat().st_size
+
+        report = current.prune()
+        assert report == bench.PruneReport(files=2, bytes=sizes, unreadable=(), not_removed=())
+        assert list(tmp_path.iterdir()) == [path_current]
+        assert current.fetch(self.inputs, self.labels, configs[1], compute).hit is True
 
     def test_prune_preserves_entries_whose_platform_alone_differs(self, tmp_path: Path) -> None:
         """Entries from another platform share key_environment and are preserved (#575)."""
@@ -3665,6 +4252,22 @@ class TestCache:
         assert "--prune-cache cannot tell stale entries from current ones" in error_line
         assert "run it again" in error_line
         assert "--no-cache" not in error_line
+
+    def test_prune_cli_refuses_code_that_changed_during_the_imports(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The two digests differ (#574): the prune says why, instead of advising --no-cache."""
+        (tmp_path / "entry.npz").write_bytes(b"left alone")
+        monkeypatch.setattr(bench, "CODE_SHA256_BEFORE_IMPORTS", "0" * 64)
+        with pytest.raises(SystemExit):
+            bench.main(["--prune-cache", "--cache-dir", str(tmp_path)])
+        error_line = capsys.readouterr().err.strip().splitlines()[-1]
+        assert error_line.endswith(
+            "error: --prune-cache cannot tell stale entries from current ones: the source "
+            "files of hqnn_forge or of this script changed while the script imported its "
+            "dependencies; run it again"
+        )
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["entry.npz"]
 
     def test_prune_cli_names_unfingerprintable_code(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch

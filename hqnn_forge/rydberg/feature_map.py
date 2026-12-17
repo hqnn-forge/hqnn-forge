@@ -453,12 +453,14 @@ carry no gradient.
 
 from __future__ import annotations
 
+import inspect
 import math
 import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import numpy as np
 import torch
 
 from hqnn_forge.rydberg.hamiltonian import (
@@ -476,13 +478,17 @@ from hqnn_forge.rydberg.lindblad import (
     _populations_to_features,
     _spread,
     _starting_count,
-    _step_count,
     _target,
     _tolerance,
     evolve,
     readout,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number
+from hqnn_forge.rydberg.register import (
+    AtomRegister,
+    _finite_number,
+    _positive_integer,
+    _shown,
+)
 
 __all__ = [
     "AQUILA_LIMITS",
@@ -504,11 +510,29 @@ _Read = tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]]
 _CHUNK_ENTRIES = 2**20
 
 
-def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        suffix = " or None" if or_none else ""
-        raise ValueError(f"{name} must be an integer >= 1{suffix}; got {value!r}.")
-    return int(value)
+def _check_encoding_keys(
+    encoding: Mapping[Any, Any], kind: type[PulseEncoding | GlobalDrivePulseEncoding]
+) -> None:
+    """
+    A ``TypeError`` naming ``encoding`` for a key ``kind`` does not take or a missing one it requires.
+
+    The keys are the parameters of ``kind``'s constructor, in their order;
+    those without a default are required.  Checked before the call, whose own
+    ``TypeError`` names ``__init__`` and not the argument.
+    """
+    parameters = inspect.signature(kind).parameters.values()
+    names = [parameter.name for parameter in parameters]
+    for key in encoding:
+        if key not in names:
+            raise TypeError(
+                f"encoding has the key {key!r}, which {kind.__name__} does not take; its keys "
+                f"are {', '.join(names)}."
+            )
+    for parameter in parameters:
+        if parameter.default is inspect.Parameter.empty and parameter.name not in encoding:
+            raise TypeError(
+                f"encoding lacks the key {parameter.name!r}, which {kind.__name__} requires."
+            )
 
 
 def _seed(value: Any, name: str) -> int:
@@ -518,13 +542,20 @@ def _seed(value: Any, name: str) -> int:
         or not isinstance(value, numbers.Integral)
         or not 0 <= int(value) < 2**64
     ):
-        raise ValueError(f"{name} must be an integer in [0, 2^64); got {value!r}.")
+        raise ValueError(f"{name} must be an integer in [0, 2^64); got {_shown(value)}.")
     return int(value)
 
 
 def _flag(value: Any, name: str) -> bool:
+    """
+    ``value`` if it is a Python ``bool``, else a ``TypeError`` naming the argument.
+
+    A NumPy bool is refused too (#527), as ``ccz`` of the encoding layers and
+    the classifier trunk refuses it; the message names ``bool(...)`` for it.
+    """
     if not isinstance(value, bool):
-        raise TypeError(f"{name} must be a bool; got {value!r}.")
+        hint = f" Pass bool({name}) for a NumPy bool." if isinstance(value, np.bool_) else ""
+        raise TypeError(f"{name} must be a bool; got {value!r}.{hint}")
     return value
 
 
@@ -712,6 +743,9 @@ class PulseEncoding:
         X:
             Inputs of shape ``(n_samples, n_features)``, any real-valued
             array-like.  They are converted to ``float64`` and not modified.
+            A list or tuple of tensors is read as its values, as one tensor
+            is: whatever derivative its tensors carry (``requires_grad``, a
+            forward-mode tangent), the result has none.
 
         Returns
         -------
@@ -723,10 +757,15 @@ class PulseEncoding:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), is a list or tuple of
+            the tensors of a ``torch.func`` transform (``grad``, ``jvp``),
+            which NumPy cannot read: pass ``torch.stack(...)`` of them, or
+            is a tensor on MPS, which has no ``float64``: pass ``X.cpu()``.
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features)``, or
-            holds a NaN or an infinity (a non-finite input is an error, not a
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features)``, or holds a NaN or an infinity (a
+            non-finite input is an error, not a
             value to squash).
 
         Notes
@@ -738,7 +777,7 @@ class PulseEncoding:
         ``e^(−x)`` overflows, −745.2 where ``e^x`` itself rounds to 0.
         """
         n = self._n_features
-        x = _finite_tensor(X, "X").detach()
+        x = _finite_tensor(X, "X", detached=True).detach()
         if x.ndim != 2 or x.shape[1] != n:
             raise ValueError(
                 f"X must have shape (n_samples, {n}), one input per atom; "
@@ -1105,7 +1144,7 @@ class GlobalDrivePulseEncoding:
         if levels is not None and (
             isinstance(levels, bool) or not isinstance(levels, numbers.Integral) or levels < 2
         ):
-            raise ValueError(f"levels must be an integer >= 2 or None; got {levels!r}.")
+            raise ValueError(f"levels must be an integer >= 2 or None; got {_shown(levels)}.")
         self._levels = None if levels is None else int(levels)
         self._t_ramp = _non_negative_number(t_ramp, "t_ramp")
         if self._t_ramp > self._t:
@@ -1117,7 +1156,7 @@ class GlobalDrivePulseEncoding:
             if n_ramp_segments is not None:
                 raise ValueError(
                     f"n_ramp_segments is used only with t_ramp > 0; got "
-                    f"n_ramp_segments={n_ramp_segments!r} with t_ramp={self._t_ramp!r}."
+                    f"n_ramp_segments={_shown(n_ramp_segments)} with t_ramp={self._t_ramp!r}."
                 )
             self._n_ramp_segments: int | None = None
         else:
@@ -1180,7 +1219,10 @@ class GlobalDrivePulseEncoding:
         ----------
         X:
             Inputs of shape ``(n_samples, n_features)``, any real-valued
-            array-like, converted to ``float64``.
+            array-like, converted to ``float64``.  A list or tuple of tensors
+            is read as its values, as one tensor is: whatever derivative its
+            tensors carry (``requires_grad``, a forward-mode tangent), the
+            result has none.
 
         Returns
         -------
@@ -1192,10 +1234,14 @@ class GlobalDrivePulseEncoding:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), is a list or tuple of
+            the tensors of a ``torch.func`` transform (``grad``, ``jvp``),
+            which NumPy cannot read: pass ``torch.stack(...)`` of them, or
+            is a tensor on MPS, which has no ``float64``: pass ``X.cpu()``.
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features)`` or holds
-            a NaN or an infinity.
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features)`` or holds a NaN or an infinity.
         """
         return self._delta_local * self._pattern(X)
 
@@ -1209,7 +1255,7 @@ class GlobalDrivePulseEncoding:
         as :meth:`detunings` documents.
         """
         n = self._n_features
-        x = _finite_tensor(X, "X").detach()
+        x = _finite_tensor(X, "X", detached=True).detach()
         if x.ndim != 2 or x.shape[1] != n:
             raise ValueError(
                 f"X must have shape (n_samples, {n}), one input per atom; "
@@ -1407,10 +1453,13 @@ class RydbergFeatureMap:
     interactions:
         ``False`` drops the term ``Σ_{i<j} V_ij n_i n_j`` and nothing else:
         the non-interacting control, in which feature ``i`` depends on input
-        ``i`` alone.
+        ``i`` alone.  A Python ``bool``; a NumPy bool (``np.True_``, an
+        element of a boolean array) is refused, as by ``ccz`` of the encoding
+        layers; pass ``bool(value)`` instead.
     correlations:
         Append the pair correlations ``⟨n_i n_j⟩``, ``i < j``, in the order
-        ``(0,1), (0,2), …, (N−2,N−1)``.
+        ``(0,1), (0,2), …, (N−2,N−1)``.  A Python ``bool``, as
+        ``interactions``.
     readout_error:
         ``None`` (default): every atom is read without error.  A pair
         ``(p01, p10)`` of probabilities in ``[0, 1]``: ``p01`` = P(read ``r``
@@ -1483,8 +1532,8 @@ class RydbergFeatureMap:
         :class:`GlobalDrivePulseEncoding` nor a mapping, is a mapping with a
         key the encoding it builds does not take or without one it requires
         (``n_features``, ``omega``; also ``levels`` with ``t_ramp``), or
-        ``interactions`` or
-        ``correlations`` is not a ``bool``, or ``readout_times`` is neither
+        ``interactions`` or ``correlations`` is not a Python ``bool`` (a
+        NumPy bool is refused too), or ``readout_times`` is neither
         ``None``, a tuple nor a list.
     ValueError
         If the register has more than
@@ -1577,10 +1626,9 @@ class RydbergFeatureMap:
             register = AtomRegister(register)
         if isinstance(encoding, Mapping):
             # Only GlobalDrivePulseEncoding has (and requires) t_ramp.
-            if "t_ramp" in encoding:
-                encoding = GlobalDrivePulseEncoding(**encoding)
-            else:
-                encoding = PulseEncoding(**encoding)
+            kind = GlobalDrivePulseEncoding if "t_ramp" in encoding else PulseEncoding
+            _check_encoding_keys(encoding, kind)
+            encoding = kind(**encoding)
         elif not isinstance(encoding, (PulseEncoding, GlobalDrivePulseEncoding)):
             raise TypeError(
                 f"encoding must be a PulseEncoding, a GlobalDrivePulseEncoding or the "
@@ -1601,7 +1649,7 @@ class RydbergFeatureMap:
         self._encoding = encoding
         self._c6 = _finite_number(c6, "c6")
         self._gamma = _non_negative_number(gamma, "gamma")
-        self._n_steps = None if n_steps is None else _step_count(n_steps)
+        self._n_steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
         if self._gamma > 0 and self._n_steps is None:
             raise ValueError(
                 "n_steps is required when gamma > 0: the solver's splitting has an error of "
@@ -1617,7 +1665,7 @@ class RydbergFeatureMap:
             for name, value in (("jitter_samples", jitter_samples), ("jitter_seed", jitter_seed)):
                 if value is not None:
                     raise ValueError(
-                        f"{name} is used only with position_jitter > 0; got {name}={value!r} "
+                        f"{name} is used only with position_jitter > 0; got {name}={_shown(value)} "
                         f"with position_jitter={self._position_jitter!r}."
                     )
         else:
@@ -2106,11 +2154,15 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean, or ``generator`` is not a
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), is a list or tuple of
+            the tensors of a ``torch.func`` transform or a tensor on MPS (see
+            :meth:`PulseEncoding.detunings`), or ``generator`` is not a
             ``torch.Generator``.
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features_in)`` or
-            holds a NaN or an infinity; if ``shots`` or ``chunk_size`` is not
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features_in)`` or holds a NaN or an infinity; if
+            ``shots`` or ``chunk_size`` is not
             an integer ``>= 1`` or ``None``; or if ``shots`` is given without
             a ``generator``.
 
@@ -2242,10 +2294,14 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), or is a list or tuple of
+            the tensors of a ``torch.func`` transform or a tensor on MPS (see
+            :meth:`PulseEncoding.detunings`).
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features_in)`` or
-            holds a NaN or an infinity, or ``chunk_size`` is not an integer
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features_in)`` or holds a NaN or an infinity, or
+            ``chunk_size`` is not an integer
             ``>= 1`` or ``None``.
         """
         delta = self._encoding.detunings(X)
@@ -2603,10 +2659,14 @@ class RydbergFeatureMap:
         Raises
         ------
         TypeError
-            If ``X`` is complex or boolean.
+            If ``X`` is complex or boolean, holds something other than real
+            numbers (``None``, text, other objects), or is a list or tuple of
+            the tensors of a ``torch.func`` transform or a tensor on MPS (see
+            :meth:`PulseEncoding.detunings`).
         ValueError
-            If ``X`` does not have shape ``(n_samples, n_features_in)``,
-            holds a NaN or an infinity, or holds no sample; if ``chunk_size``
+            If ``X`` is ragged, does not have shape
+            ``(n_samples, n_features_in)``, holds a NaN or an infinity, or
+            holds no sample; if ``chunk_size``
             is not an integer ``>= 1`` or ``None``; if ``tol`` is not a
             finite number ``>= 1e-9``; if ``target`` is neither
             ``"features"`` nor ``"state"``.
