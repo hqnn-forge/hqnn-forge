@@ -938,6 +938,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device (#528, #869)
 
 ### Fixed
+- `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
+  `max_epochs`, `batch_size` or `patience`, including whole-valued floats such as `10.0`,
+  before any training, instead of failing later or, for `patience=nan`, silently disabling
+  early stopping; NumPy integers are still accepted (#612, #632)
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
   `ValueError` as layer construction on a sampling-only device, before any QNode is swapped
   or any prediction runs, instead of PennyLane's `DeviceError` at the first forward pass (#684)
