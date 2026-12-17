@@ -1461,7 +1461,9 @@ def readout(rho: torch.Tensor, *, pairs: bool = False) -> torch.Tensor:
         of :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.states` with readout
         times.  Real or complex; the imaginary part of the diagonal, zero for
         a Hermitian matrix, is dropped.  It is not checked to be a density
-        matrix.
+        matrix.  Each matrix of a batch is read as if alone to rounding, not
+        bit for bit: the batch is one matrix product, which a linear-algebra
+        backend may sum in another order than it sums a lone matrix in.
     pairs:
         Also return the pair correlations ``⟨n_i n_j⟩`` for ``i < j``.
 

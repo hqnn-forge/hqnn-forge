@@ -245,15 +245,24 @@ class TestReadout:
     def test_leading_batch_axes_are_read_matrix_by_matrix(self) -> None:
         """
         ``(..., 2^N, 2^N)``, e.g. the ``(n_samples, n_times, 2^N, 2^N)`` states of a
-        feature map with readout times (#804): each matrix as if read alone.
+        feature map with readout times (#804): each matrix as if read alone, to
+        rounding.  The batch and the lone matrix are different matrix products,
+        which the backend may sum in different orders (torch 2.16 does, and
+        differs in the last bit).  Each feature is a sum of at most ``2^N``
+        non-negative terms, populations of ``a a†`` times 0 or 1, and any two
+        orders of a sum of ``n`` non-negative terms lie within
+        ``(n − 1) ε/2`` of its exact value each, so within ``(n − 1) ε`` of
+        each other, relative to it.
         """
         generator = torch.Generator().manual_seed(4)
         a = torch.randn(2, 3, 2, 8, 8, generator=generator, dtype=C128)
         rho = a @ a.mH
         features = readout(rho, pairs=True)
         assert features.shape == (2, 3, 2, 6)
+        rtol = (8 - 1) * torch.finfo(F64).eps
         for index in np.ndindex(2, 3, 2):
-            assert torch.equal(features[index], readout(rho[index], pairs=True))
+            alone = readout(rho[index], pairs=True)
+            torch.testing.assert_close(features[index], alone, rtol=rtol, atol=0)
 
     @pytest.mark.parametrize(
         "shape",
