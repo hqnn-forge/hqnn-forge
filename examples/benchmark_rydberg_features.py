@@ -917,7 +917,10 @@ is read while PennyLane is imported) makes the two digests differ, and a
 directory is refused with a message that names ``--no-cache``;
 ``--prune-cache`` stops with one that says why (#574).  What is left is an
 edit of this script between Python reading it and the first digest: both
-digests then hash the new script while the process runs the old one.  In a
+digests then hash the new script while the process runs the old one.  So is
+an edit undone before the second digest (a checkout of another branch and
+back while the imports run): both digests hash the files as they were, the
+process may have read the other version.  In a
 process that imported ``hqnn_forge`` before this script (as the tests do),
 the package was read before either digest too.  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
