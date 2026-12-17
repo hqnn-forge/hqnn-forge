@@ -240,10 +240,14 @@ it.
 
 *   **Upcoming PennyLane releases are tested weekly.** `.github/workflows/upstream.yml` runs
     the suite against the newest PennyLane and pennylane-lightning pre-releases on PyPI and
-    against their nightly builds on TestPyPI. It never blocks a PR. When it fails, it opens
-    (or comments on) an issue titled `ci: test suite fails against PennyLane <source> builds`:
-    the library relies on PennyLane internals, and this is how a break shows up before users
-    upgrade. Trigger it by hand with `gh workflow run upstream.yml`.
+    against their nightly builds on TestPyPI. The nightly leg takes pennylane-lightning below
+    0.46.0.dev51, the last builds for `pennylane` rather than `pennylane2`, as long as
+    `pyproject.toml` caps it below 0.46 (#835, #839). Before the tests, both legs check that
+    `lightning.qubit` works with the installed PennyLane. It never blocks a PR. When it
+    fails, it opens (or comments on) an issue titled
+    `ci: test suite fails against PennyLane <source> builds`: the library relies on PennyLane
+    internals, and this is how a break shows up before users upgrade. Trigger it by hand with
+    `gh workflow run upstream.yml`.
 
 ## Documentation
 

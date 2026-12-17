@@ -49,6 +49,13 @@ dependencies = [
     # 0.38 breaks with autoray>=0.7 (NumpyMimic removed) and PennyLane declares
     # no upper bound of its own
     "pennylane>=0.45",
+    # pennylane requires pennylane-lightning itself, without an upper bound, so every
+    # install has it. From 0.46 on (0.46.0.dev51, 0.46.0rc0 and later on TestPyPI) it
+    # requires pennylane2, PennyLane under a new top-level module that PyPI has no files
+    # for, and registers lightning.qubit with pennylane2 only: qml.device("lightning.qubit")
+    # from pennylane no longer finds it, and "auto" falls back to default.qubit. Capped
+    # until the library supports pennylane2 (#835, #839). Same bound in the lightning extra.
+    "pennylane-lightning>=0.45,<0.46",
     # pennylane>=0.45 already requires numpy>=2.0, so a lower floor is unreachable.
     # First cp313 wheels: 2.1; first cp314 wheels: 2.3.2.
     "numpy>=2.0; python_version < '3.13'",
@@ -65,7 +72,8 @@ Changelog = "https://github.com/hqnn-forge/hqnn-forge/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 lightning = [
-    "pennylane-lightning>=0.45",  # enables adjoint diff on CPU
+    # enables adjoint diff on CPU; capped as in the runtime dependencies above
+    "pennylane-lightning>=0.45,<0.46",
 ]
 dev = [
     "pytest>=8.0",
@@ -91,6 +99,14 @@ sklearn = [
     # First cp314 wheels: 1.7.2.
     "scikit-learn>=1.6; python_version < '3.14'",
     "scikit-learn>=1.7.2; python_version >= '3.14'",
+]
+braket = [
+    # hqnn_forge.rydberg.to_braket_ahs, and the local simulator braket_ahs that
+    # tests/test_rydberg_braket.py cross-checks the feature map against; imported
+    # inside to_braket_ahs only. Pure Python, one floor for every interpreter:
+    # 1.82.0 is the first release without numpy<2 (up to 1.81.1); 1.70 and older
+    # import pkg_resources, which current setuptools no longer ships.
+    "amazon-braket-sdk>=1.82.0",
 ]
 examples = [
     # dataset generation in examples, and hqnn_forge.sklearn; floors as in sklearn

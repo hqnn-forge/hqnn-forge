@@ -17,13 +17,22 @@ import inspect
 import logging
 import os
 import warnings
+from collections.abc import Sequence
 from typing import Literal, NoReturn, assert_never, get_args
 
 import pennylane as qml
 import torch
 from pennylane.exceptions import AllocationError, DeviceError
 
-from hqnn_forge.circuits import hardware_efficient_layer, strongly_entangling_layer
+from hqnn_forge.circuits import (
+    RYDBERG_BLOCKADE_RADIUS,
+    blockade_schedule,
+    hardware_efficient_layer,
+    neutral_atom_layer,
+    rydberg_chain,
+    strongly_entangling_layer,
+)
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number
 from hqnn_forge.utils.rng import as_seed
 
 logger = logging.getLogger(__name__)
@@ -41,15 +50,14 @@ KnownDevice = Literal["lightning.gpu", "lightning.kokkos", "lightning.qubit", "d
 #: backend is unavailable (``default.qubit``, the chain's end, has nowhere to
 #: fall back to).  Every other name is constructed as given.
 KNOWN_DEVICES: tuple[str, ...] = get_args(KnownDevice)
-#: Devices :func:`resolve_device` passes an explicit ``seed=None`` when
-#: unseeded.  Omitting ``seed`` leaves PennyLane's ``"global"`` default, which
-#: draws a seed from ``np.random`` even for analytic circuits (#417); these
-#: devices accept ``None`` and create a private, entropy-seeded generator.
-_SEED_NONE_DEVICES: frozenset[str] = frozenset({*KNOWN_DEVICES, "default.mixed"})
 #: A PennyLane device name: one of :data:`KNOWN_DEVICES`, or any other.
 DeviceName = str
-Entangler = Literal["ring", "strongly_entangling", "brickwork", "hardware_efficient"]
+Entangler = Literal["ring", "strongly_entangling", "brickwork", "hardware_efficient", "rydberg"]
 Readout = Literal["all", "first"]
+#: What ``atom_register`` accepts: an :class:`~hqnn_forge.rydberg.AtomRegister`,
+#: or its positions in µm, one ``[x, y]`` row per atom (a nested sequence or a
+#: tensor), as :class:`~hqnn_forge.rydberg.AtomRegister` itself takes them.
+AtomRegisterLike = AtomRegister | Sequence[Sequence[float]] | torch.Tensor
 
 #: Devices tried, in order, after the requested one fails.  Each is a strict
 #: subset of the previous one's requirements: ``lightning.qubit`` needs only
@@ -157,6 +165,10 @@ def apply_variational_layers(
     n_layers: int,
     entangler: Entangler = "ring",
     layer_offset: int = 0,
+    *,
+    atom_register: AtomRegisterLike | None = None,
+    blockade_radius: float | None = None,
+    ccz: bool = False,
 ) -> None:
     """
     Apply the ``n_layers`` variational blocks to the current circuit.
@@ -184,13 +196,31 @@ def apply_variational_layers(
       :func:`hqnn_forge.circuits.hardware_efficient_layer`.  One angle per
       qubit per layer and ``n − 1`` two-qubit gates per layer: a third of the
       parameters of the ``Rot`` blocks, with CZ native on many devices.
+    * ``"rydberg"``: the blockade CZs of a neutral-atom register in their
+      parallel layers, then ``Rot(φ, θ, ω)`` on every qubit:
+      :func:`hqnn_forge.circuits.neutral_atom_layer` on ``atom_register`` at
+      ``blockade_radius``, the same register in every layer.  By default
+      (both ``None``) the register is :func:`hqnn_forge.circuits.rydberg_chain`
+      ``(n_qubits)`` at :data:`~hqnn_forge.circuits.RYDBERG_BLOCKADE_RADIUS`.
+      Its graph is the nearest-neighbour path, so the block is ``CZ(i, i+1)``
+      for every ``i`` (no wrap-around, no CCZ) and then ``Rot``, run in
+      ``min(3, n − 1)`` blockade layers (``CircuitSummary.n_blockade_layers``).
+      Any other register gives CZ on the edges of its interaction graph, and
+      with ``ccz=True`` a CCZ on each of its blockade triangles.  The
+      register needs ``n_qubits`` atoms (atom ``i`` is wire ``i``) and a
+      connected interaction graph.
 
-    ``"ring"``, ``"strongly_entangling"`` and ``"brickwork"`` take ``weights``
+    ``atom_register``, ``blockade_radius`` and ``ccz`` apply to ``"rydberg"``
+    only; a value other than the default with any other ``entangler`` raises
+    ``ValueError``.
+
+    ``"ring"``, ``"strongly_entangling"``, ``"brickwork"`` and ``"rydberg"`` take ``weights``
     of shape ``(n_layers, n_qubits, 3)`` and use ``n_layers · n_qubits``
     ``Rot`` gates.  The ring and ``"strongly_entangling"`` use ``n_qubits``
     CNOTs per layer and differ in gate order and, from the second layer on, in
     which qubits the CNOTs connect; ``"brickwork"`` uses ``n_qubits - 1``.
-    ``"hardware_efficient"`` takes ``(n_layers, n_qubits)``.
+    ``"hardware_efficient"`` takes ``(n_layers, n_qubits)``.  ``"rydberg"``
+    uses ``n_qubits - 1`` CZs per layer.
     :func:`variational_weight_shape` gives the shape for each.  The ``"ring"``
     block is :func:`hqnn_forge.circuits.strongly_entangling_layer` applied per
     layer.
@@ -200,9 +230,12 @@ def apply_variational_layers(
     a few at a time: the ``"strongly_entangling"`` range of block ``ℓ`` is
     ``(layer_offset + ℓ) mod (n-1) + 1``, so applying the blocks one by one
     with offsets ``0 … L-1`` gives the same ranges as applying all ``L`` at
-    once.  The ``"ring"``, ``"brickwork"`` and ``"hardware_efficient"``
-    blocks do not depend on the layer index.
+    once.  The ``"ring"``, ``"brickwork"``, ``"hardware_efficient"`` and
+    ``"rydberg"`` blocks do not depend on the layer index.
     """
+    register, radius, ccz = resolve_neutral_atom_options(
+        n_qubits, entangler, atom_register, blockade_radius, ccz
+    )
     if entangler == "strongly_entangling":
         # A single wire has no CNOT partner: leave the ranges to the template,
         # which uses 0 there instead of dividing by n - 1 = 0.
@@ -221,6 +254,15 @@ def apply_variational_layers(
         elif entangler == "hardware_efficient":
             # CZ ladder, then RY(θ) on every qubit
             hardware_efficient_layer(weights[layer], n_qubits)
+        elif entangler == "rydberg":
+            # Blockade CZs (and CCZs) in parallel layers, then Rot(φ, θ, ω) on
+            # every atom; the same register in every layer (#418, #644)
+            neutral_atom_layer(
+                weights[layer],
+                neutral_atom_register(n_qubits, register),
+                neutral_atom_radius(radius),
+                ccz=ccz,
+            )
         elif entangler == "brickwork":
             # Brickwork: even nearest-neighbour pairs, then odd ones
             for start in (0, 1):
@@ -249,7 +291,7 @@ def variational_weight_shape(
     the layer index, which :func:`~hqnn_forge.initializers.block_local_init_`
     and the diagnostics' ``n_layers`` fallback rely on: ``(n_layers, n_qubits,
     3)`` for the ``Rot`` blocks (``"ring"``, ``"strongly_entangling"``,
-    ``"brickwork"``), ``(n_layers, n_qubits)`` for the ``RY`` of
+    ``"brickwork"``, ``"rydberg"``), ``(n_layers, n_qubits)`` for the ``RY`` of
     ``"hardware_efficient"``.
 
     Raises
@@ -258,7 +300,12 @@ def variational_weight_shape(
         For an unknown ``entangler``.
     """
     _check_entangler(entangler)
-    if entangler == "ring" or entangler == "strongly_entangling" or entangler == "brickwork":
+    if (
+        entangler == "ring"
+        or entangler == "strongly_entangling"
+        or entangler == "brickwork"
+        or entangler == "rydberg"
+    ):
         return (n_layers, n_qubits, 3)
     if entangler == "hardware_efficient":
         return (n_layers, n_qubits)
@@ -270,20 +317,145 @@ def validate_circuit_options(
     entangler: Entangler,
     readout: Readout,
     rotation: RotationAxis | None = None,
+    *,
+    atom_register: AtomRegisterLike | None = None,
+    blockade_radius: float | None = None,
+    ccz: bool = False,
 ) -> None:
     """
     Raise ``ValueError`` for an ``entangler``, ``readout`` or (if given)
-    ``rotation`` outside the allowed values.
+    ``rotation`` outside the allowed values, or for an ``atom_register``,
+    ``blockade_radius`` or ``ccz`` that does not fit: a register without
+    ``n_qubits`` atoms or whose interaction graph is not connected, a radius
+    that is not a finite number ``> 0``, or any of the three with an
+    ``entangler`` other than ``"rydberg"`` (``TypeError`` for a ``ccz`` that
+    is not a ``bool``).
 
     The encoding builders call this eagerly: ``qml.AngleEmbedding`` only
     rejects the axis when the circuit first runs, which is a forward pass away
     from the constructor that was given it -- and past get_config and a
-    checkpoint.
+    checkpoint.  The same holds for a register whose graph is disconnected,
+    which :func:`~hqnn_forge.circuits.blockade_schedule` would only refuse
+    when the circuit is first recorded.
     """
     readout_wires(n_qubits, readout)
     _check_entangler(entangler)
     if rotation is not None and rotation not in ("X", "Y", "Z"):
         raise ValueError(f"rotation must be 'X', 'Y' or 'Z'; got {rotation!r}.")
+    resolve_neutral_atom_options(n_qubits, entangler, atom_register, blockade_radius, ccz)
+
+
+def resolve_neutral_atom_options(
+    n_qubits: int,
+    entangler: str,
+    atom_register: AtomRegisterLike | None = None,
+    blockade_radius: float | None = None,
+    ccz: bool = False,
+) -> tuple[AtomRegister | None, float | None, bool]:
+    """
+    Check the ``atom_register``, ``blockade_radius`` and ``ccz`` options and return them normalised.
+
+    They describe the register ``entangler="rydberg"`` runs on (#644), and
+    ``None`` means the default of #418: ``atom_register=None`` is
+    :func:`~hqnn_forge.circuits.rydberg_chain` ``(n_qubits)``,
+    ``blockade_radius=None`` is
+    :data:`~hqnn_forge.circuits.RYDBERG_BLOCKADE_RADIUS`, and the two default
+    independently of each other.  Positions and radius are in µm.
+
+    Checks, in order:
+
+    * With any ``entangler`` but ``"rydberg"``, all three must be at their
+      defaults (``None``, ``None``, ``False``): the other blocks have no
+      register, so a value would be recorded in a config and ignored.
+    * ``atom_register`` is anything :class:`~hqnn_forge.rydberg.AtomRegister`
+      accepts, and has exactly ``n_qubits`` atoms: atom ``i`` is wire ``i``,
+      and every wire of the circuit needs an atom.
+    * ``blockade_radius`` is a finite number ``> 0``.
+    * ``ccz`` is a ``bool`` (``TypeError`` otherwise).
+    * The interaction graph of the effective register at the effective radius
+      connects every atom (:func:`~hqnn_forge.circuits.blockade_schedule`
+      raises otherwise, naming the atoms cut off).
+
+    Returns
+    -------
+    tuple
+        ``(atom_register, blockade_radius, ccz)``: an
+        :class:`~hqnn_forge.rydberg.AtomRegister` or ``None``, a ``float`` or
+        ``None``, and a ``bool``.  ``None`` stays ``None``, so a layer or a
+        config records only what was asked for.
+
+    Raises
+    ------
+    TypeError
+        If ``atom_register`` holds complex or boolean values or something
+        other than real numbers, or ``ccz`` is not a ``bool``.
+    ValueError
+        For any other check above that fails, and for positions
+        :class:`~hqnn_forge.rydberg.AtomRegister` refuses.
+    """
+    if entangler != "rydberg":
+        given = [
+            name
+            for name, value, default in (
+                ("atom_register", atom_register, None),
+                ("blockade_radius", blockade_radius, None),
+                ("ccz", ccz, False),
+            )
+            if value is not default
+        ]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} {'apply' if len(given) > 1 else 'applies'} to "
+                f"entangler='rydberg' only; got entangler={entangler!r}, which has no atom "
+                f"register, so {'they' if len(given) > 1 else 'it'} would be recorded and ignored."
+            )
+        return None, None, False
+    register = (
+        None
+        if atom_register is None
+        else atom_register
+        if isinstance(atom_register, AtomRegister)
+        else AtomRegister(atom_register)
+    )
+    if register is not None and register.n_atoms != n_qubits:
+        raise ValueError(
+            f"atom_register has {register.n_atoms} atoms, but entangler='rydberg' puts atom i "
+            f"on wire i and needs one atom per qubit: n_qubits={n_qubits}."
+        )
+    radius = (
+        None
+        if blockade_radius is None
+        else _finite_number(blockade_radius, "blockade_radius", positive=True)
+    )
+    if not isinstance(ccz, bool):
+        raise TypeError(f"ccz must be True or False; got {ccz!r}.")
+    # Raises for a disconnected graph, naming the atoms cut off from atom 0
+    blockade_schedule(neutral_atom_register(n_qubits, register), neutral_atom_radius(radius))
+    return register, radius, ccz
+
+
+def neutral_atom_register(n_qubits: int, atom_register: AtomRegister | None) -> AtomRegister:
+    """The register ``entangler="rydberg"`` runs on: ``atom_register``, or ``rydberg_chain(n_qubits)``."""
+    return rydberg_chain(n_qubits) if atom_register is None else atom_register
+
+
+def neutral_atom_repr(layer: object) -> str:
+    """The ``extra_repr`` fragment of the neutral-atom options a layer was given, if any."""
+    options = ""
+    register = getattr(layer, "atom_register", None)
+    if register is not None:
+        options += f", atom_register={register.positions.tolist()}"
+    radius = getattr(layer, "blockade_radius", None)
+    if radius is not None:
+        options += f", blockade_radius={radius!r}"
+    if getattr(layer, "ccz", False):
+        options += ", ccz=True"
+    return options
+
+
+def neutral_atom_radius(blockade_radius: float | None) -> float:
+    """The blockade radius in µm: ``blockade_radius``, or :data:`~hqnn_forge.circuits.RYDBERG_BLOCKADE_RADIUS`."""
+    return RYDBERG_BLOCKADE_RADIUS if blockade_radius is None else blockade_radius
 
 
 def _check_entangler(entangler: str) -> None:
@@ -504,6 +676,18 @@ def validate_seed(seed: int | None) -> int | None:
     return seed
 
 
+def _device_takes_seed(device_name: DeviceName) -> bool:
+    """Whether the registered device constructor explicitly declares ``seed``."""
+    entry = qml.plugin_devices.get(device_name)
+    if entry is None:
+        return False
+    try:
+        device_class = entry.load()
+    except DEVICE_FAILURES:
+        return False
+    return "seed" in inspect.signature(device_class.__init__).parameters
+
+
 def backend_repr(qlayer: qml.qnn.TorchLayer) -> str:
     """
     The ``extra_repr`` fragment naming the device and method the QNode runs on.
@@ -549,13 +733,14 @@ def resolve_device(
         Number of qubits to allocate.
     seed:
         Seed of the device's own random generator, which draws the shot
-        samples.  ``None`` creates an unseeded private generator, without
-        drawing from NumPy's global RNG.  Neither ``torch.manual_seed`` nor
-        ``numpy.random.seed`` controls it: pass ``seed`` for repeatable
-        shot-based results.  ``default.qubit``,
-        ``default.mixed`` and the lightning devices honour it.  Other plugins
-        receive an explicit seed as given, while ``None`` leaves their default
-        unchanged (they need not accept a ``seed`` keyword).  See ``validate_seed``.
+        samples.  The seed, including ``None``, is passed only when the
+        registered device constructor explicitly declares a ``seed``
+        parameter.  ``None`` lets supported devices create an unseeded private
+        generator, without drawing from NumPy's global RNG.  Neither
+        ``torch.manual_seed`` nor ``numpy.random.seed`` controls it: pass
+        ``seed`` for repeatable shot-based results.  Devices without an
+        explicit ``seed`` parameter do not receive it; use their own seeding
+        option instead.  See ``validate_seed``.
 
     Returns
     -------
@@ -580,14 +765,26 @@ def resolve_device(
         at that step, and the last backend's own error if every step fails;
         ``default.qubit`` has no dependencies, so the latter means PennyLane
         itself is broken.
+
+    Warns
+    -----
+    UserWarning
+        After successful construction, if a non-``None`` seed is not forwarded
+        because the device constructor does not explicitly declare a ``seed``
+        parameter.
     """
     seed = validate_seed(seed)
-    kwargs: dict[str, object] = {"seed": seed}
-    if seed is None and device_name not in _SEED_NONE_DEVICES:
-        # A plugin need not accept a seed keyword: leave its default alone.
-        kwargs = {}
     if device_name not in KNOWN_DEVICES:
+        takes_seed = _device_takes_seed(device_name)
+        kwargs: dict[str, object] = {"seed": seed} if takes_seed else {}
         dev = qml.device(device_name, wires=n_qubits, **kwargs)
+        if seed is not None and not takes_seed:
+            warnings.warn(
+                f"The seed was not forwarded to device '{device_name}'; "
+                "use its own seeding option instead.",
+                UserWarning,
+                stacklevel=_stacklevel_outside_package(),
+            )
         logger.debug("Quantum device initialised: %s (%d qubits)", device_name, n_qubits)
         return dev
     start = FALLBACK_CHAIN.index(device_name) + 1 if device_name in FALLBACK_CHAIN else 0
@@ -598,6 +795,8 @@ def resolve_device(
             # Already failed and warned about in this process: go straight on.
             logger.debug("Skipping %s, which failed before: %r", name, _FAILED_BACKENDS[name])
             continue
+        takes_seed = _device_takes_seed(name)
+        kwargs = {"seed": seed} if takes_seed else {}
         try:
             dev = qml.device(name, wires=n_qubits, **kwargs)
         except DEVICE_FAILURES as exc:
@@ -623,6 +822,13 @@ def resolve_device(
             continue
         if attempt:
             logger.info("Quantum device fell back from %s to %s", device_name, name)
+        if seed is not None and not takes_seed:
+            warnings.warn(
+                f"The seed was not forwarded to device '{name}'; "
+                "use its own seeding option instead.",
+                UserWarning,
+                stacklevel=_stacklevel_outside_package(),
+            )
         logger.debug("Quantum device initialised: %s (%d qubits)", name, n_qubits)
         return dev
     raise AssertionError("unreachable: the fallback chain always ends in a raise or a return")

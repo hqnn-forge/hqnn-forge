@@ -66,9 +66,9 @@ flowchart TD
 `run_benchmark` stops at the scores and the test columns (`wilcoxon_p`, `wilcoxon_min_p`,
 `rank_biserial`); the outcomes at the bottom are how to read those columns at the α you choose.
 Its own `alpha` argument only sets the significance level of the noise sweep's summary. Folds
-where both models score the same MCC drop out of the test, so they do not count towards reaching
-α. When reading the per-dataset tests as a family, use `wilcoxon_p_holm`, which adjusts one
-p-value per dataset (the same on both model rows).
+where both models score the same MCC (to within 1e-12) drop out of the test, so they do not count
+towards reaching α. When reading the per-dataset tests as a family, use `wilcoxon_p_holm`, which
+adjusts one p-value per dataset (the same on both model rows).
 
 With several datasets, `result.cross_dataset` compares the two models over their per-dataset
 mean MCCs using a two-sided Wilcoxon test. It reports `wilcoxon_p`, `wilcoxon_min_p` and
@@ -111,6 +111,7 @@ The extras add optional parts; combine them as needed, e.g. `".[lightning,sklear
 | `lightning` | `pennylane-lightning` | the `lightning.qubit` backend and adjoint differentiation, which the default `"auto"` picks above 12 qubits |
 | `sklearn` | `scikit-learn` | the scikit-learn estimator in `hqnn_forge.sklearn` |
 | `examples` | `scikit-learn`, `matplotlib` | the scripts in `examples/` and the plots in `hqnn_forge.evaluation` |
+| `braket` | `amazon-braket-sdk` | exporting the Rydberg feature map's programs to Braket analog Hamiltonian simulation (`hqnn_forge.rydberg.to_braket_ahs`) and its local simulator |
 | `dev` | test and lint tools | development; see [Development Setup](https://github.com/hqnn-forge/hqnn-forge#development-setup) |
 
 pip installs the newest versions that `pyproject.toml` allows. To work on the project in the
@@ -205,8 +206,9 @@ device_arn = "arn:aws:braket:::device/qpu/..."
 
 An option that must be a Python object rather than a string cannot be passed this way, so a
 device that needs one, such as `"qiskit.remote"` (its `backend`), does not work here. The
-library passes `seed` to a plugin device as given, so the example seeds only the simulators in
-`KNOWN_DEVICES`.
+library passes `seed` only to devices whose registered constructor explicitly declares it;
+otherwise it warns that the device's own seeding option should be used. The example passes the
+seed directly.
 
 ---
 
@@ -386,9 +388,13 @@ Options shared by both models:
 
 - `encoding_type="angle"` (default), `"iqp"` (Havlíček-style feature map with pairwise
   `x_i x_j` phases), `"reuploading"` (the angle embedding repeated before every variational
-  layer, with optional `trainable_input_scaling`) or `"amplitude"` (the classical encoder maps
+  layer, with optional `trainable_input_scaling`), `"amplitude"` (the classical encoder maps
   to `2**n_qubits` amplitudes, which needs `diff_method="backprop"`; without the encoder, 1 to
-  `2**n_qubits` raw features are zero-padded).
+  `2**n_qubits` raw features are zero-padded) or `"analog"` (no gates: a Rydberg atom chain
+  under a trainable piecewise-constant pulse of `n_layers` segments, each feature in one atom's
+  local detuning; `AnalogRydbergLayer`). With `gamma=` (rad/µs) and `n_steps=` (splitting steps
+  per segment, required with `gamma > 0`) the atoms dephase during the pulse, `L_i = √γ n_i`
+  as in `docs/rydberg-model.md`, and the layer evolves the density matrix on `default.mixed`.
 - `init_strategy="restricted"` (one σ for the whole circuit), `"block_local"` (the same σ in
   the first layer, narrowing by up to √2 towards the last) or `"normal"` (plain
   `N(0, init_std²)`, `init_std=0.1` by default); see `hqnn_forge.initializers`.
@@ -400,9 +406,15 @@ Options shared by both models:
   (`qml.StronglyEntanglingLayers`: `Rot` first, then a CNOT ring whose range grows with the
   layer index), `"brickwork"` (nearest-neighbour CNOT pairs without wrap-around, so each
   ⟨Z_i⟩ readout depends on a few neighbouring qubits at shallow depth rather than on all of
-  them) or `"hardware_efficient"` (a nearest-neighbour `CZ` ladder then `RY` on every qubit,
+  them), `"hardware_efficient"` (a nearest-neighbour `CZ` ladder then `RY` on every qubit,
   Kandala et al. 2017: one angle per qubit per layer, so the weights have shape
-  `(n_layers, n_qubits)` instead of `(n_layers, n_qubits, 3)`).
+  `(n_layers, n_qubits)` instead of `(n_layers, n_qubits, 3)`) or `"rydberg"` (the blockade
+  `CZ` gates of a neutral-atom chain, 6 µm apart at a blockade radius of 8.69 µm, in their
+  parallel layers, then `Rot`; `circuit_summary` reports those layers as
+  `n_blockade_layers`). With `"rydberg"`, `atom_register=` (an `AtomRegister` or one `[x, y]`
+  row per qubit, in µm), `blockade_radius=` (µm) and `ccz=True` run the block on another
+  connected register, with `CCZ` on its blockade triangles; the config and checkpoints store
+  the positions.
 - `readout="all"` (default: ⟨Z_i⟩ on every qubit) or `"first"` (⟨Z_0⟩ only, so the head reads
   a single number).
 - `encoder_activation="tanh"` (default: `tanh(·)·π`, in (-π, π)) or `"sigmoid"`
@@ -457,7 +469,7 @@ The API reference documents each architecture's constructor and the pieces behin
 
 ```
 hqnn_forge/
-├── encoding/        Quantum feature maps (angle, IQP, amplitude, data re-uploading)
+├── encoding/        Quantum feature maps (angle, IQP, amplitude, data re-uploading, analog Rydberg)
 ├── circuits/        Reusable VQC ansatz primitives
 ├── initializers/    Small-angle (restricted-variance) weight initialisation
 ├── preprocessing/   PCA + normalisation, stratified folds, SMOTE (no sklearn runtime dep)
@@ -474,9 +486,10 @@ hqnn_forge/
 ├── rydberg/         Atom register (positions, C6/r⁶ couplings, blockade radius), the dense
 │                    Rydberg Hamiltonian of a small neutral-atom array, and its time evolution
 │                    under dephasing (Lindblad solver, excitation readout); a fixed feature map
-│                    from inputs to excitation probabilities, exact or from shots
+│                    from inputs to excitation probabilities, exact or from shots, and its
+│                    programs exported to Braket analog Hamiltonian simulation
 ├── kernels.py       Quantum kernel matrices from the encoding layers (QSVM)
-├── noise.py         Noise channels (depolarizing, damping, flips), post hoc or during training
+├── noise.py         Noise channels (depolarizing, damping, flips, atom loss), post hoc or during training
 └── sklearn.py       scikit-learn estimator wrapper (cross_val_score, GridSearchCV, Pipeline);
                      needs the `sklearn` extra
 ```
@@ -519,12 +532,12 @@ uvx pre-commit install
 ```
 
 `uv sync --all-extras` creates `.venv` with the project installed in editable mode and every
-extra (`lightning`, `sklearn`, `examples`, `dev`) at the versions pinned in `uv.lock`. It is
+extra (`lightning`, `sklearn`, `examples`, `braket`, `dev`) at the versions pinned in `uv.lock`. It is
 the environment the `test-locked` CI job builds with `uv sync --locked --all-extras`; `--locked`
 additionally fails instead of updating a `uv.lock` that no longer matches `pyproject.toml`.
 Run tools inside it with `uv run`, e.g. `uv run pytest`, or activate `.venv`.
 
-Without uv, `pip install -e ".[lightning,sklearn,examples,dev]"` installs the same extras at
+Without uv, `pip install -e ".[lightning,sklearn,examples,braket,dev]"` installs the same extras at
 the newest versions `pyproject.toml` allows, as the pip-based `test` CI job does. The pre-commit
 hooks below still need uv.
 
@@ -652,5 +665,8 @@ APA.
 - Bernien et al. (2017) — *Probing many-body dynamics on a 51-atom quantum simulator*
 - Wurtz et al. (2023) — *Aquila: QuEra's 256-qubit neutral-atom quantum computer*
 - Saffman, Walker & Mølmer (2010) — *Quantum information with Rydberg atoms*
+- Jaksch et al. (2000) — *Fast quantum gates for neutral atoms*
+- Levine et al. (2019) — *Parallel implementation of high-fidelity multiqubit gates with neutral atoms*
+- Henriet et al. (2020) — *Quantum computing with neutral atoms*
 - Fisher (1936) — *The use of multiple measurements in taxonomic problems*
 - Roy & Vetterli (2007) — *The effective rank: a measure of effective dimensionality*

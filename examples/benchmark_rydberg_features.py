@@ -24,9 +24,13 @@ number of atoms.
     → the same head.
 ``C``
     The inputs themselves → the same two heads: the linear one is then a
-    logistic regression (with the default loss), and the MLP has the
-    parameter count of the MLP head in A, because inputs and features both
-    have width ``N``.
+    logistic regression (with the default loss).  Its heads have the
+    parameter counts of A's when A reads once and without
+    ``--correlations``, because inputs and features then both have width
+    ``N``; with ``--readout-times`` of ``n_t`` times A's features have width
+    ``n_t · N``, with ``--correlations`` ``n_t · (N + N(N−1)/2)``, and its
+    heads more parameters than C's ("Readout times" and "Pair correlations"
+    below).
 ``D``
     ``⟨Z_i⟩`` of a frozen angle-embedding circuit of ``N`` qubits → the same
     head: the like-for-like gate-based feature map.  Its rotation angles are
@@ -44,21 +48,31 @@ each on A, B, C and D.
 
 What ``A − B`` measures, and what it does not
 ---------------------------------------------
-**Arm B is a classical model.**  With interactions off each feature is a
-closed-form function of the input on its own atom: at ``γ = 0``,
+**Arm B is a classical model.**  With interactions off each atom's feature
+is a closed-form function of the input on that atom: at ``γ = 0``,
 ``f(√(1 + 3 σ(x_i)²))`` with ``f(s) = sin²(π s/2)/s²``, and with dephasing
-the solution of that atom's two equations (``docs/rydberg-model.md``).  The
-difference between A and B is therefore **what the interaction-induced
-mixing of inputs adds to the features**: in A, feature ``i`` also depends on
-the inputs of the other atoms.  It is not a comparison of anything "quantum"
-against "classical".  Arm A is itself a classical simulation of at most a
-handful of atoms, and no line of the output supports a statement about
-computational advantage.
+the solution of that atom's two equations (``docs/rydberg-model.md``);
+with ``--correlations`` its pair columns are products of two of these
+("Pair correlations").  The difference between A and B is therefore
+**what the interaction-induced mixing of inputs adds to the features**: in
+A, feature ``i`` also depends on the inputs of the other atoms.  It is not
+a comparison of anything "quantum" against "classical".  Arm A is itself
+a classical simulation of at most a handful of atoms, and no line of the
+output supports a statement about computational advantage.
 
 **Parameter counts are recorded, not offered as proof of a fair
-comparison.**  The heads of A, B, C and D have the same count by
-construction; ``D-hybrid`` has more (its circuit weights), and the fixed
-maps differ in what they compute before the first trainable parameter.
+comparison.**  Without ``--readout-times`` and ``--correlations`` the heads
+of A, B, C and D have the same count by construction.  With ``n_t`` readout
+times (``n_t = 1`` without the option) and ``w`` features per readout,
+``w = N``, or ``N + N(N−1)/2`` with ``--correlations``, A and B have
+``d = n_t · w`` features and their heads ``d + 1`` and
+``hidden · (d + 2) + 1`` parameters, against ``N + 1`` and
+``hidden · (N + 2) + 1`` for C and D ("Readout times", "Pair
+correlations"): at ``N = 4``, ``hidden = 8`` and one readout, 11 and 97
+with the pairs against 5 and 49.  ``D-hybrid`` has
+more (its circuit weights), and the fixed maps differ in what they compute
+before the first trainable parameter.  Every line records its
+``n_parameters`` and ``feature_dim``.
 
 One fold, step by step
 ----------------------
@@ -75,8 +89,9 @@ For a dataset ``(X, y)`` and one outer fold of :func:`stratified_kfold`
    ``N`` components, each squashed to ``(−π, π)`` (``π · tanh`` of the
    standardised component).  Test rows enter neither fit.  **Component
    ``i`` is input ``i``, and input ``i`` sets the detuning of atom ``i``**,
-   the atom at position ``(i · a, 0)`` of the chain: neighbouring
-   components sit on neighbouring atoms.
+   atom ``i`` in the order of the register's constructor: on the default
+   chain the atom at ``(i · a, 0)``, so that neighbouring components sit on
+   neighbouring atoms (the other geometries are under "Geometry" below).
 3. **Oversampling.**  :func:`smote` on the training rows' inputs.  The
    synthetic rows are made once, in input space, so every arm trains on the
    same samples; validation and test rows are real rows only.
@@ -113,15 +128,21 @@ For a dataset ``(X, y)`` and one outer fold of :func:`stratified_kfold`
    validation rows at the best epoch, applied unchanged to the test rows
    for ``mcc``; ``pr_auc`` is threshold-free.
 
+Steps 5 and 6 are those of ``run_benchmark``: :func:`fit_and_score` trains
+and scores every trial and every final fit through
+:func:`hqnn_forge.benchmark.fit_and_predict`, the function behind every
+model ``run_benchmark`` trains.
+
 The outer folds, the validation split, the SMOTE draw, the initialisation
 seed, the batch order and the tuning seed belong to the fold, not to the
 arm: every line of a fold records the same row indices and seeds.
 
 The grid
 --------
-A grid point is ``(V/Ω, γ/Ω)`` at a fixed pulse area ``ΩT`` (default π);
-``--v-over-omega`` and ``--gamma-over-omega`` list the values and the grid is
-their product.  The default γ list starts with ``γ = 0``, the noiseless map.
+A grid point is ``(V/Ω, γ/Ω)`` at a fixed pulse area ``ΩT`` (default π,
+``--omega-t``, "Readout times" below); ``--v-over-omega`` and
+``--gamma-over-omega`` list the values and the grid is their product.  The
+default γ list starts with ``γ = 0``, the noiseless map.
 
 * **``V/Ω`` is set through the spacing.**  The nearest-neighbour interaction
   of a chain at spacing ``a`` is ``V = C6/a⁶``, and the blockade radius
@@ -131,21 +152,88 @@ their product.  The default γ list starts with ``γ = 0``, the noiseless map.
 
       V/Ω = (R_b/a)⁶,        a = R_b · (V/Ω)^(−1/6)        [µm]
 
-  (:func:`spacing`).  The full ``1/r⁶`` tail is kept.
+  (:func:`spacing`).  The full ``1/r⁶`` tail is kept.  ``V`` is the
+  nearest-neighbour interaction in every geometry (below), so ``a`` is the
+  same function of ``V/Ω`` in all three.
 * **``γ/Ω``** is the dephasing rate of the collapse operators ``√γ n_i`` in
   units of Ω: ``γ = (γ/Ω) · Ω`` rad/µs.
 * **Solver steps.**  With ``γ > 0`` the Lindblad solver needs an explicit
   step count and has no default (#507).  ``--n-steps`` (default 200) is
-  passed to every map and recorded in its config.  At ``ΩT = π``, 200 steps
+  passed to every map and recorded in its config.  It is the count over the
+  whole pulse, ``T = ΩT/Ω``, so its step ``T/n_steps`` grows with ``ΩT`` (*A
+  longer pulse* under "Readout times").  At ``ΩT = π``, 200 steps
   left the features within ``2.8e-6`` of a reference at ``γ = Ω`` and within
   ``1.0e-4`` at ``γ = 10 Ω`` (#507); the error grows about as ``γ²``, so
   raise the count for larger rates.  With ``γ = 0`` the evolution is exact
-  and the count is not used.
+  and the count is not used.  A ramped drive keeps the count on every
+  segment longer than ``T/2``, its plateau when ``t_ramp < T/2``, and takes
+  fewer steps on the shorter ones (#782), and the check of 200 for the
+  ramped and jittered maps is under *Step counts* in "Device realism".
 * **Arms C and D have no grid.**  They are run once per fold, with ``null``
   in the grid fields.  Arm B does not depend on ``V/Ω`` (its Hamiltonian has
   no interaction term): its non-interacting features are computed once per
   dephasing rate and fold and reused across the interaction grid, so every
-  A line has its B line.
+  A line has its B line.  Nor does it depend on the geometry: each feature
+  is a function of its own atom's input only (a pair column of
+  ``--correlations``, of its two atoms' inputs; "Pair correlations"),
+  wherever the atom sits, so B is computed at the first geometry and
+  ``V/Ω`` of the run and reused for every other (``reused_from_geometry``),
+  never recomputed per geometry, as long as the label is the same: the
+  positive control's follows the geometry, so B is trained per label there
+  (below).
+
+Geometry
+--------
+``--geometry`` lists one or more of :data:`GEOMETRIES`; every geometry is
+run over the whole ``(V/Ω, γ/Ω)`` grid, geometry varying slowest.  The
+default is ``chain`` alone, the geometry of every run before #733, and a
+chain map's cache entry has the same key as before (below).
+
+**``V/Ω`` means the same in every geometry**: ``V = C6/a⁶`` is the
+interaction of the nearest neighbours, all at the spacing ``a`` of
+:func:`spacing`, and no pair is closer.  **Component ``i`` goes to atom
+``i`` in the order of the constructor** (:func:`atom_register`).  What
+changes is how many neighbours an atom has, which components they hold,
+and how far the next-nearest pairs are:
+
+``chain`` (:meth:`~hqnn_forge.rydberg.AtomRegister.chain`)
+    Atom ``i`` at ``(i · a, 0)``.  Neighbours: components ``i ± 1``, one at
+    each end, two inside.  Next-nearest: ``i ± 2`` at ``2a``, ``V/64``.
+``ring`` (:meth:`~hqnn_forge.rydberg.AtomRegister.ring`)
+    The corners of a regular ``N``-gon of side ``a``, counterclockwise.
+    Neighbours: ``i ± 1`` modulo ``N``, two for every atom, so components
+    ``0`` and ``N − 1`` are neighbours as well.  Atoms ``k`` steps apart are
+    the chord ``a · sin(πk/N)/sin(π/N)`` apart; the next-nearest, ``k = 2``,
+    at ``2a cos(π/N)``, with ``V/(2 cos(π/N))⁶``: ``√2 a`` and ``V/8`` for
+    ``N = 4`` (the square's diagonals), ``√3 a`` and ``V/27`` for ``N = 6``.
+    ``N >= 3``: a ring of two atoms is a chain.
+``grid`` (:meth:`~hqnn_forge.rydberg.AtomRegister.grid`)
+    ``rows × cols`` atoms on a square lattice, row-major: component
+    ``k = r · cols + c`` on the atom at ``(c · a, r · a)``.  Neighbours:
+    ``k ± 1`` in the same row and ``k ± cols``, two to four per atom; the
+    components ``k`` and ``k + 1`` at the end of one row and the start of
+    the next are not neighbours.  Next-nearest: the diagonals at ``√2 a``,
+    ``V/8``.  The shape is :func:`grid_shape`: ``--grid-cols`` columns, or
+    by default the most nearly square shape with ``rows <= cols``
+    (``2 × 2`` for 4 atoms, ``2 × 3`` for 6); a column count that does not
+    divide ``N``, or a shape with a single row or column (a chain), is
+    refused.
+
+**The positive control's label follows the geometry** (#738): it is the
+sign of the sum of ``z_j z_k`` over the nearest-neighbour bonds of the
+run's geometry, :func:`control_bonds`, so it asks for exactly the products
+the interactions of that geometry form.  The chain's bonds are
+``(i, i + 1)`` and its label is the one from before ``--geometry``,
+sample by sample, so chain results stay comparable with earlier ones; the
+inputs do not depend on the geometry, only the label does.  **A run of
+several geometries runs the control once per geometry** (#741): a ring and
+a chain label the same inputs differently, and the outer folds are
+stratified on the label, so every arm, B, C and D included, is trained per
+label.  Each label is run as a run of that one geometry would run it (same
+``data_seed`` and inputs, same seeds, its own folds) and writes the same
+lines but for ``settings``, which is the run's; ``label_bonds`` tells the
+labels apart.  B is shared across the geometries of a UCI dataset only,
+whose label does not depend on the geometry.
 
 Units: ħ = 1, angular frequencies (Ω, γ, ``C6/r⁶``) in rad/µs, lengths in
 µm, times in µs; inputs and features are dimensionless.
@@ -155,26 +243,645 @@ Measurement
 By default every feature is an exact expectation value
 (``"measurement": "exact"``).  With ``--shots S`` the features of A, B and D
 are estimated from ``S`` sampled bitstrings per sample
-(``"measurement": "shots"``), drawn with the recorded ``shot_seed``.  Every
-feature matrix of A and B is drawn from the start of that one stream, so the
-shot noise of two of them (the other arm, another grid point or fold) is not
-independent: these are common random numbers.  Arm D's device is seeded
-with the same number and starts its own stream anew for every matrix, so
-its noise is shared between D's matrices but not with A and B.
-``D-hybrid`` is always trained and scored on exact expectation values, and
-arm C has nothing to measure.
+(``"measurement": "shots"``).  ``D-hybrid`` is always trained and scored on
+exact expectation values, and arm C has nothing to measure.
+
+**Every feature matrix draws from a shot stream of its own** (#523).  A
+matrix is what one fetch from the feature cache returns: the features of one
+arm at one grid point and geometry for the rows of one fold, or of one
+tuning fold (its training rows with the synthetic ones, its validation rows
+and, for a fold, its test rows, stacked into one input matrix).  Its
+generator is seeded with
+(:func:`shot_stream_seed`)::
+
+    seed = int.from_bytes(sha256(json({"config": config,
+                                       "inputs": inputs_sha256}))[:4], "big")
+
+``config`` is the matrix's ``Representation.config``, which holds the map's
+``get_config()`` (or arm D's circuit settings), ``shots``, the run's
+``shot_seed`` (:func:`run_seeds`) and ``"shot_stream": "per-matrix"``;
+``inputs_sha256`` is the SHA-256 over the shape and float64 bytes of the
+input matrix (:func:`inputs_sha256`, the ``X`` half of the data fingerprint,
+without the labels); ``json`` is the canonical text of :func:`cache_key`;
+and the first four bytes of the digest, big-endian, are the seed.  Arms A
+and B seed a ``torch.Generator`` with it for
+:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.transform`; arm D builds its
+circuit per matrix on a ``default.qubit`` device seeded with it.  So:
+
+* **folds and tuning folds** have their own streams (their inputs differ);
+* **grid points and geometries** have their own streams (the config
+  differs);
+* **arms A and B** have their own streams at the same grid point and fold
+  (the ``interactions`` flag differs), and so does arm D;
+* **the same matrix** (the same inputs under the same config) is drawn from
+  the same stream wherever and whenever it is computed: by another head, on
+  a cache miss, in a repeated or a resumed run, in any order.  An arm B line
+  reused at another ``V/Ω`` or geometry carries the features, and so the
+  draws, of the line it was reused from.
+
+The features of a matrix are thus a function of its inputs and its config
+alone, ``shot_seed`` included, which is what the cache key already says;
+the labels do not enter.
+
+*Why.*  Before #523 every matrix of A and B was drawn from the start of the
+one ``shot_seed`` stream, so row ``r`` of any two of them consumed the same
+uniforms: common random numbers across arms, grid points and folds.
+
+* **Across folds** that is wrong for this script's statistics.  The fold
+  spread of :func:`summarise`, the intervals and the paired Wilcoxon tests
+  over folds of ``examples/summarise_rydberg_benchmark.py`` treat the folds
+  as separate units; with one shot-noise realisation shared by all of them
+  the spread leaves out the part of the shot noise they share and
+  understates it.
+* **Across grid points** the same holds for a trend over ``V/Ω`` or ``γ/Ω``
+  and for the Spearman correlation across grid points of the *Mechanism*
+  tables.
+* **A against B on one fold.**  Common draws would reduce the variance of
+  the paired difference ``A − B`` and are defensible on their own.  They
+  are not possible here without breaking one of the two rules above: arm B
+  is computed once per ``γ/Ω`` and fold and reused across ``V/Ω`` and the
+  geometries (*The grid*), so it could share draws with arm A at the first
+  ``V/Ω`` only, unless arm A shared one stream across ``V/Ω`` too.  ``A −
+  B`` would then carry less shot noise at the first ``V/Ω`` than at the
+  others, and its trend over ``V/Ω`` would mix any effect with that change
+  of variance.  Arms A and B therefore get their own streams as well; each
+  paired difference then holds the shot noise of both arms in full (the
+  sum of their variances, with no covariance to subtract), so its variance
+  is larger than common draws would give and the paired test over folds
+  has less power; the folds stay independent units, so it remains valid.
+
+The seed has 32 bits, as the script's other seeds: a ``torch.Generator``
+uses only the low 32 bits of its seed (two seeds that differ above them
+give the same stream), so a wider one would only seem to give more
+streams.  Two different matrices of a run therefore share a seed with a
+probability of about ``n²/2³³`` for ``n`` matrices (about 2e-4 for the
+roughly 1,300 matrices of a default 10-fold run with tuning); such a pair
+would draw coupled, not equal, estimates, since their probabilities differ.
+
+Each line records the seed of its fold's matrix as ``shot_stream_seed`` and
+those of its tuning folds' matrices as ``tuning["shot_stream_seeds"]``
+(``null`` for exact features, arm C and ``D-hybrid``), so a line's features
+can be drawn again as ``transform(inputs, shots=S,
+generator=torch.Generator().manual_seed(shot_stream_seed))``.  A line with
+shots written before #523 records neither, and its ``feature_map`` has no
+``shot_stream``: its arms A and B were drawn from the start of the
+``shot_seed`` stream itself, arm D from a device seeded with ``shot_seed``
+for every matrix, so its fold spread understates the shot noise as above.
+Such lines are still read and summarised as before, but not pooled with
+lines measured otherwise (#763): :func:`summarise` and
+``examples/summarise_rydberg_benchmark.py`` refuse a row whose lines differ
+in ``(measurement, shots, feature_map["shot_stream"])``
+(:func:`feature_measurement`), such as a shots line from before #523 and
+one since, or an exact line and a shots line, read together.
+
+Device realism
+--------------
+By default every map is the idealised model of ``docs/rydberg-model.md``: a
+square pulse, a free detuning per atom, fixed positions and a readout
+without error.  Each idealisation that its *Hardware realism* table names a
+model for has an option here, every one off by default (#775).  The
+formulas are the model page's and are only referred to:
+
+``--readout-error P01 P10`` (``Settings.readout_error``)
+    Every atom read through the confusion matrix ``[[1 − p01, p01], [p10,
+    1 − p10]]`` (*Readout*): ``p01`` = P(read ``r`` | ``g``), ``p10`` =
+    P(read ``g`` | ``r``), independently per atom, so the exact features
+    become ``⟨n̂_i⟩ = p01 + c ⟨n_i⟩``, ``c = 1 − p01 − p10``, and with
+    ``--shots`` every bit of every shot is flipped after the bitstrings are
+    drawn.  The error acts before the standardisation of step 4, as on a
+    device.  With exact features it maps each column of ``⟨n_i⟩`` to
+    ``a + c F[·, j]`` with ``c > 0`` (``p01 + p10 < 1``, as for any
+    device), which that step removes (*Why (#518)*): with
+    ``--standardise``, the default, the heads of A, B and D get the same
+    input with and without the error, to rounding.  Their scores then
+    show the error only with ``--shots``, whose spread
+    ``√(F̂(1 − F̂)/S)`` it changes against the contrast ``c``; without
+    shots it shows only in the ``separation`` distances.  **Not so for the
+    pair columns of ``--correlations``**: a pair is read as ``p01² + p01 c
+    (⟨n_i⟩ + ⟨n_j⟩) + c² ⟨n_i n_j⟩`` ("Pair correlations"), an affine map
+    of the whole block but not of the column alone, so step 4 leaves the
+    error in it, and with the option the exact scores of A and B can show
+    it.
+``--position-jitter σ --jitter-samples K``
+    Each coordinate of each atom displaced by an independent ``N(0, σ²)``
+    (σ in µm) in ``K`` registers drawn once, when the map is built, from
+    :func:`jitter_seed`; the features are read from the mixture
+    ``ρ̄ = (1/K) Σ_k ρ_k(T)``, the detection error after it (*Geometry*).
+    ``K`` has no default, as in the library, and is refused without σ.
+``--encoding global-drive --levels L --t-ramp τ [--n-ramp-segments n]``
+    ``Δ_i = Δ_local · h_i``, ``h_i = round(σ(x_i)(L − 1))/(L − 1)``,
+    ``Δ_local = √3 Ω`` (*Encoding*), under a global trapezoid ``Ω(t)``
+    with edges of ``τ`` µs that keeps the pulse area ``ΩT`` over
+    ``T + τ``, each edge evolved as ``n`` midpoint segments with an error
+    of second order in ``1/n`` (*Pulse*); :func:`pulse_encoding`.
+    ``--levels`` has no default, as in the library: the device's pattern
+    resolution was never verified, so a run states it, ``continuous``
+    (``h_i = σ(x_i)``) included.  ``--t-ramp`` has none either (0 is the
+    square pulse).  ``--levels continuous --t-ramp 0`` gives the square
+    pulse's features bit for bit.
+
+Each option is part of the map's ``get_config()``, so of ``feature_map`` and
+the cache key: realistic and ideal entries never collide.  **A run without
+any of them writes the lines, features and cache keys of a run before
+#775**: the map's config already recorded ``readout_error``,
+``position_jitter``, ``jitter_samples`` and ``jitter_seed`` with their
+defaults, arm D's records ``readout_error`` only with one, and ``seeds``
+records ``jitter_seed`` only with jitter.  ``settings`` gains the new fields,
+at their defaults.  A line's ``evolution_time_us`` is the whole pulse,
+``T + t_ramp`` with a ramp.
+
+**Arm B keeps its definition**: the map of arm A with the same encoding,
+detection error and jitter (the jitter seed included), and
+``interactions=False`` (:func:`feature_map`).  Its reuse across ``V/Ω`` and
+the geometries (*The grid*) rests on each of its features depending on its
+own atom's input alone (a pair column of ``--correlations`` on its two
+atoms' inputs, "Pair correlations"), which still holds:
+
+* *The drive and the levels act on each atom alone.*  Without interactions
+  each segment of the drive has ``H_k = Σ_i (Ω_k/2 X_i − Δ_i n_i)``, a sum
+  of single-atom terms: ``Ω_k`` is the drive's, the same for every atom and
+  sample, and ``Δ_i = Δ_local h_i(x_i)`` depends on input ``i`` only, since
+  the levels quantise each input on its own.  The dephasing
+  ``Σ_i D[√γ n_i]`` is a sum of single-atom terms too.  So each segment's
+  generator is a sum of commuting single-atom generators and keeps a
+  product state a product: from ``|g…g⟩``, ``ρ(T) = ⊗_i ρ_i(T)`` through
+  the whole chain of segments, and so for the splitting of ``evolve``, both
+  of whose factors are products over the atoms.  ``⟨n_i⟩`` is therefore a
+  function of ``x_i``, the drive and γ only.
+* *Jitter has no effect without interactions.*  The positions enter the
+  Hamiltonian only through ``V_ij n_i n_j``, which arm B does not have:
+  every displaced register gives the same matrix, and the library evolves
+  the register once, bit for bit the map without jitter.
+* *The detection error acts per atom*: ``p01 + c ⟨n_i⟩`` is a function of
+  ``⟨n_i⟩`` alone.
+
+So B's features do not depend on ``V/Ω`` or the geometry, and B is still
+computed once per ``γ/Ω`` and fold; with ``--shots`` a reused line carries
+the draws of its source ("Measurement").
+
+**Arm D reads through the same detection error** (decided here).  Its
+``⟨Z_i⟩`` are read with ``hqnn_forge.noise.apply_readout_error`` and the run's
+``(p01, p10)`` (the frozen circuit runs in eval mode, where the layer's own
+``readout_error`` would not act): ``⟨Z⟩ → c ⟨Z⟩ + (p10 − p01)``, which for
+``n = (1 − Z)/2`` is ``⟨n̂⟩ = p01 + c ⟨n⟩``, the model of A and B, bit 1 the
+excited state in both; with ``--shots`` every shot is flipped, from the
+device's generator, seeded with the matrix's stream.  Why: "Measurement"
+compares A, B and D on one measurement (with ``--shots`` all three are
+sampled), and D is the like-for-like gate-based map; exact D beside A and B
+read through the error would credit D with a cleaner readout, and an A − D
+or D − C difference would mix the maps with the measurement.  D records
+``readout_error`` in its config only with the option.  ``D-hybrid`` stays
+exact, as it does with ``--shots`` (it trains its map end to end), and arm
+C has nothing to measure.
+
+**The jitter seed** is a fourth seed of the run, :func:`jitter_seed`: one
+for every map, so A and B share it at every grid point, also where B is
+reused.  The ``K`` displacement patterns are therefore common to the grid
+points and the folds of a run, and the Monte Carlo error of ``ρ̄`` (of order
+``1/√K``) is common to them as well and not in the fold spread; ``K``, not
+the folds, controls it.  It is recorded in ``seeds["jitter_seed"]`` and in
+``feature_map["config"]["jitter_seed"]``.
+
+**Device limits.**  Every map of a global drive is checked with
+``device_violations(AQUILA_LIMITS)`` (``Ω``, ``max |Δ_i| = Δ_local``,
+``T + t_ramp``, the slope ``Ω/t_ramp``, and the edges ``t_ramp`` and a
+plateau ``T − t_ramp`` other than 0 against the 0.05 µs between two
+waveform points, #836), and its ``feature_map`` records
+the list as ``device_violations``, empty when compatible.  Without
+``--device`` a run outside the limits is simulated as given.  A square pulse
+records no list (decided in #781), so its config, and with it a default
+run's cache keys and shot streams, is the one from before: the list would be
+the same at every Ω within the device's other bounds, and never empty.  The
+square pulse is the global drive
+with ``levels`` continuous and ``t_ramp = 0`` (their features agree bit for
+bit), and that drive's slope ``Ω/t_ramp`` is infinite over edges of 0 µs, so
+its list always holds ``omega_slew_max`` and ``min_time_step``; its other
+entries follow from the line's ``omega`` and ``omega_t`` (``Δ_max = √3 Ω``,
+``T = ΩT/Ω``).  A run that wants the
+list recorded for the ideal pulse runs ``--encoding global-drive --levels
+continuous --t-ramp 0``, which has the same features under cache entries of
+its own.
+
+**Register limits** (#783).  Next to it each such ``feature_map`` records
+``register_violations``, the map's register checked with
+``AtomRegister.device_violations(AQUILA_LIMITS)``: sites at least
+``min_spacing = 4`` µm apart, within ``region = (75, 76)`` µm, the
+largest difference of the ``x`` and of the ``y`` coordinates of two atoms,
+and in rows ``min_row_spacing = 4`` µm apart (#794), a row being the atoms
+whose ``y`` are equal at Aquila's ``position_resolution`` of 0.01 µm
+(*Hardware realism* in ``docs/rydberg-model.md``).  The check is of the
+**nominal positions**, the register of :func:`atom_register`, never of the
+displaced registers of ``--position-jitter``: the device's bounds are on the
+sites a program asks for, and the 0.2 µm spread about them is the device's
+own, not a setting of the run.  At ``V/Ω = 100`` the nearest neighbours are
+4.03 µm apart and keep the bound, although a realisation can bring a pair
+closer than 4 µm, as the device itself would.  On the default grid the
+chain and the grid pass: ``a = R_b (V/Ω)^(−1/6) >= 4.03`` µm is the closest
+pair of each shape, the widest register, the chain of 4, is ``3a <= 38.3``
+µm long, the chain is one row and the grid's rows are ``a`` apart.  The
+bounds give way at ``V/Ω > (R_b/4)⁶ = 105.3`` at the reference Ω, and for a
+row of 6 below ``(R_b/15)⁶ = 0.0379``.  The ring of 4, a square on a
+corner, has rows ``a/√2`` apart, under 4 µm from
+``V/Ω = (R_b/(4√2))⁶ = 13.2`` on, so the preset refuses it at ``V/Ω = 30``
+and 100; the ring of 6 has rows ``a√3/2`` apart and gives way above
+``(R_b √3/8)⁶ = 44.4``.  The preset refuses the ring as :func:`atom_register`
+builds it and does not turn it onto rows (#797).  Turned by 45° the square
+stands on a side, the 2 × 2 grid's square with its atoms in another order,
+which ``--geometry grid`` already runs.  A turn under the preset alone would
+give a ring line another ``register``, cache key and jitter realisation than
+the same grid point without ``--device``.
+
+**The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
+every value the model page documents for the device: the detection error
+``(0.01, 0.08)``; ``σ = 0.2`` µm; ``global-drive`` with ``t_ramp`` the longer
+of the edge at the slew bound, ``Ω/400`` µs rounded up to ``10⁻⁴`` µs
+(:func:`ramp_at_slew_bound`), and Aquila's 0.05 µs between two waveform
+points (#836), which binds at every ``Ω <= 15.8`` rad/µs: ``0.05`` µs, a
+slope of 251.33 rad/µs² at the reference Ω (#838; ``Ω/250`` rounded up
+before, ``0.0503`` µs there), and :data:`AQUILA_RAMP_SEGMENTS` segments per
+edge; and ``--shots 100``.  An
+option it sets is refused beside it.  It still requires ``--levels``, as
+above, and ``--jitter-samples``: ``K`` is the number of Monte Carlo
+realisations, a numerical choice like ``levels`` is a resolution nobody
+verified, not a value of the device.  The pulse is the same at every grid
+point (Ω, T and ``t_ramp`` are settings of the run), so a pulse that breaks
+the device's limits is refused before any dataset is loaded, naming each
+bound broken.  A pulse that keeps them is also checked as the SDK's
+``discretize`` rounds its exported times to Aquila's 1 ns
+``timeResolution`` (#857, as the readout programs are, #853), and refused,
+naming Ω and the step, when two points of Ω are then less than 0.05 µs
+apart: at ``Ω = π/0.2035`` rad/µs, ``T = 0.2035`` µs, the falling edge
+has both ends half way between two ns and becomes 49 ns, while at the
+reference Ω (``T + t_ramp = 0.3`` µs) every point is on the grid.  The
+register changes with the geometry and ``V/Ω``, so the preset checks each
+of those grid points (with arm A or B) and refuses the
+run, also before any dataset is loaded, if a register breaks a bound,
+naming every such grid point and its bounds.
+
+**Step counts.**  Both discretisations of a preset map are held to
+``tol = 1e-4``, about a hundredth of the smallest shot standard error of a
+preset feature ``⟨n_i⟩``: with the detection error every one read lies in
+``[p01, 1 − p10] = [0.01, 0.92]``, so ``√(F(1 − F)/100) >= 0.0099``.  A
+pair column of ``--correlations`` is read in ``[p01², (1 − p10)²] =
+[0.0001, 0.8464]`` ("Pair correlations"), so its error can be as small as
+0.001, and ``tol`` is a tenth of that.
+Measured on the default grid (a chain of 4 atoms, ``V/Ω`` 0.1 to 100),
+with ``levels`` continuous and the preset's ``t_ramp`` before #838,
+``0.0503`` µs, on the largest difference over ``⟨n_i⟩`` and ``⟨n_i n_j⟩``
+and the inputs (the 0.05 µs edge since then: the last item of the list):
+
+* *Segments per edge.*  At ``γ = 0`` (exact evolution, so the segments are
+  the only error), on 64 random inputs in ``(−π, π)``, with and without
+  ``σ = 0.2`` µm (``K = 4``), and on five inputs at the bounds of the
+  pattern (``h_i`` 0 and 1) without it, ``|F_n − F_2n|`` fell by 4.0 per
+  doubling from ``n = 1`` to 64, the second order of the midpoint rule, so
+  the error of ``n`` segments is ``(4/3) |F_n − F_2n|``: 0.038, 9.5e-3,
+  2.4e-3, 5.9e-4, 1.5e-4 and 3.7e-5 for ``n`` = 1, 2, 4, 8, 16 and 32.
+  32 is the first power of two within ``tol``.
+* *Solver steps.*  The default ``n_steps = 200`` is kept.  It is the
+  count of the plateau; each edge segment of ``0.0503/32`` µs, in the band
+  ``2^7 τ <= T < 2^8 τ``, takes ``ceil(200/128) = 2`` (*Solver steps per
+  segment* in ``hqnn_forge.rydberg.feature_map``, #782).  On 14 random
+  inputs in ``(−π, π)`` and two at the bounds, with 32 segments per edge
+  and ``σ = 0.2`` µm (``K = 2``), at ``γ/Ω`` 0.1, 1 and 10, the features
+  at 200 were off by at most 4.1e-7, 2.5e-6 and 5.6e-5 over the whole
+  grid, against the Richardson value of runs at 3200 and 6400 (multiples
+  of ``2^7``, so every segment doubles).  A third of ``|F_100 − F_200|``
+  (one and two steps per edge segment) agreed with these within 1 %.
+  With 200 steps on every segment, the rule before #782, the same
+  measurement gave 6.9e-7, 3.5e-6 and 5.1e-5 (#781 had 6.8e-7, 3.5e-6 and
+  5.1e-5 from its estimate), and the square pulse has 6.4e-7, 3.2e-6 and
+  1.0e-4 at 200 steps (#507 has 6.7e-7, 2.8e-6 and 1.0e-4 against the
+  Liouvillian).  That is within ``tol`` everywhere, so the preset uses
+  200, and the two errors together stay below ``1e-4``
+  (``3.7e-5 + 5.6e-5``).  ``RydbergFeatureMap.step_count(X, tol=1e-4)``,
+  which runs the whole chain of 65 segments and the ``K`` registers and
+  whose counts are multiples of 256 here, returned 256 at ``γ/Ω`` 0.1 and
+  1 and ``V/Ω <= 3``, 512 at ``γ = 10 Ω``, and from ``V/Ω = 10`` on, its
+  doubling from a starting count that resolves the interaction
+  (``dt · (W + Nγ/2) <= 1/2``, ``W`` the largest spread of the energies
+  over the ``K`` displaced registers and the inputs).  Re-measured at the 0.05 µs
+  edge (#851) in arm A at the default ``random_state`` 0 (``--seed``), that
+  is 512, 512 and 768 at ``γ/Ω`` 0.1, 1 and 10 and ``V/Ω = 10``, 1024, 1024
+  and 1280 at 30, and 3328, 3328 and 3584 at 100: 512 to 3584.  From
+  ``V/Ω = 10`` on the count varies with the jitter seed (:func:`jitter_seed`
+  of ``random_state``), whose displacements move the atoms and with them
+  ``W`` through ``V ∝ 1/r⁶``: over ``random_state`` 0 to 9 it was 512 to
+  768 at ``V/Ω = 10``, 1024 to 1536 at 30 and 3072 to 5120 at 100, 512 to
+  5120 in all, while up to ``V/Ω = 3`` every seed gave the counts above.
+  **These figures hold at ``ΩT = π`` only** (decided in #810).  Runs at
+  other Ω, ``ΩT`` (``--omega-t``) or rates are not covered by this check;
+  ``step_count`` gives their count.  A longer pulse at 200 steps takes
+  longer steps everywhere, and the square pulse's own error alone exceeds
+  ``tol`` at ``5π`` and ``γ = 10 Ω`` (1.0e-3 read at the end, *A longer
+  pulse* under "Readout times"), so the 200 steps checked here do not
+  carry over to it.
+* *The 0.05 µs edge* (#838).  At ``γ = 0`` without ``σ``, on 64 random
+  inputs in ``(−π, π)`` and five at the bounds of the pattern, the error
+  of ``n`` segments, ``(4/3) |F_n − F_2n|``, was 1.46e-4 at 16 and 3.66e-5
+  at 32, against 1.48e-4 and 3.70e-5 at ``0.0503`` µs on the same inputs,
+  so 32 is still the first power of two within ``tol``.  An edge segment of
+  ``0.05/32`` µs is in the same band, ``T/τ = 160``, so every segment takes
+  the step count it took before.  On 14 other random inputs in ``(−π, π)``
+  and two at the bounds, with ``σ = 0.2`` µm (``K = 2``), the features at
+  200 steps were off the Richardson value of 3200 and 6400 by at most
+  4.1e-7, 1.9e-6 and 5.6e-5 at ``γ/Ω`` 0.1, 1 and 10 over the whole grid,
+  at either edge, and ``step_count`` returned the same count at both edges
+  at every grid point and in both arms, so the solver-step figures above
+  hold for the 0.05 µs edge.  That is at ``random_state`` 0; over 1 to 9,
+  arm A's count at ``0.0503`` µs was 256 more at one or two grid points of
+  ``V/Ω >= 30`` with 1, 2, 3 and 5, and the same elsewhere (#851).
+
+**Cost.**  Jitter evolves arm A ``K`` times (not arm B).  The ramp evolves
+each register through ``2n + 1`` segments, 65 instead of one for the preset,
+with ``n_steps`` steps on the plateau and fewer on each edge segment when
+``γ > 0``: ``200 + 64 · 2 = 328`` steps for the preset instead of the square
+pulse's 200, and 65 eigendecompositions instead of one.
+
+**Not pooled.**  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
+refuse a row whose lines differ in the detection error, the jitter
+(``σ`` or ``K``) or the encoding (:func:`feature_realism`), as they refuse
+lines measured differently.
+
+Readout times
+-------------
+By default every map of arms A and B reads once, at the end of its pulse.
+``--readout-times t_1 … t_n`` (``Settings.readout_times``, #805) reads it
+at each of ``n_t`` times instead, in the form of
+:class:`~hqnn_forge.rydberg.RydbergFeatureMap`'s ``readout_times`` (#804):
+absolute times in µs from the start of the drive, strictly increasing,
+``0 <= t_1 < … < t_n <= T`` (``T + t_ramp`` with a ramped drive, the line's
+``evolution_time_us``), and with a ramp ``t_1 >= 2 t_ramp``.  Each time is
+a program of its own, as a device reads destructively: the square pulse of
+``t_k``, or the ramped drive with both edges kept and its plateau
+shortened to last ``t_k``
+(:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`; *Readout times*
+in :mod:`hqnn_forge.rydberg.feature_map`).  The features are the blocks of
+the times side by side, time-major: column ``k · N + i`` is ``⟨n_i⟩`` at
+``t_(k+1)``, ``n_t · N`` features in all, which a line records as
+``feature_dim`` (with ``--correlations`` blocks of ``w = N + N(N−1)/2``,
+column ``k · w + i``, "Pair correlations").  With ``--shots`` every time is read from ``S`` bitstrings
+per sample of its own.
+
+* *No time after the end of the pulse.*  A later time is refused, by
+  :class:`Settings` before any dataset is loaded, as by the map.  **The
+  times never change the pulse** (decided in #805): ``omega_t``, ``T`` and
+  a line's ``evolution_time_us`` are those of the run without them.  To
+  read later, the pulse is lengthened to the last time with a larger pulse
+  area, ``--omega-t`` (below), and each block is then the features of the
+  same program (#804).  Without the option the times end at ``T = π/Ω``,
+  0.25 µs at the reference Ω (0.3 µs with the preset's ramp).  The
+  refusal names ``--omega-t`` and the smallest value that reads the last
+  time, :func:`omega_t_to_read`: not ``Ω (t − t_ramp)`` itself, which
+  rounds below the bound for some times (``(Ω t)/Ω < t`` for 10 of the 200
+  times 0.05, 0.10, …, 10 µs at the reference Ω).  Under ``--device aquila``
+  it also says when the pulse of that value breaks the device's 4 µs bound,
+  ``duration_max``: then no ``--omega-t`` reads the time on the device
+  (#819).
+* *A longer pulse: ``--omega-t``* (``Settings.omega_t``, #810).  The pulse
+  area ``ΩT`` in rad, finite and ``> 0``, the same at every grid point:
+  ``T = ΩT/Ω``, the whole pulse ``T + t_ramp``.  Its default is π, the
+  pulse of every run before the option, so without it the lines, features
+  and cache keys are those of before bit for bit; every line already
+  records ``omega_t`` and ``evolution_time_us``, and the map's config, so
+  the cache key and the shot stream, holds the encoding's ``t``.  #804's
+  grid of five π pulses at the reference Ω is ``--omega-t 15.707963267948966
+  --readout-times 0.25 0.5 0.75 1 1.25`` (``5π``, ``T = 1.25`` µs); without
+  readout times a run reads once, at the end of the longer pulse.
+* *Steps of a longer pulse.*  **``--n-steps`` stays the count over the
+  whole pulse** (decided in #810): the map's longest step is
+  ``T/n_steps``, and every piece between two readout times takes
+  ``ceil(n_steps / 2^p)`` with ``2^p τ <= T``, so at the same count a
+  pulse ``k`` times as long takes steps up to ``k`` times as long at every
+  time, with an error of second order in the step.  Measured on the chain
+  of 4 at ``V/Ω = 1``, 16 random inputs in ``(−π, π)``, 200 steps, the
+  largest error against the same pulse at ``12800 k`` steps, at ``γ/Ω``
+  0.1, 1 and 10:
+
+  ======================  ==================  ==================  ==================
+  read                    ``ΩT = π``          ``2π``              ``5π``
+  ======================  ==================  ==================  ==================
+  once, at the end        6.4e-7, 3.0e-6,     2.3e-6, 5.5e-6,     6.4e-6, 6.0e-6,
+                          1.0e-4              4.2e-4              1.0e-3
+  at 0.125 and 0.25 µs    9.4e-7, 8.4e-6,     3.8e-6, 3.4e-5,     1.5e-5, 1.3e-4,
+                          1.0e-4              4.0e-4              1.6e-3
+  ======================  ==================  ==================  ==================
+
+  (the second row against ``ΩT = π`` at 12800 steps, #805's measurement:
+  4 and 16 times the error of ``π``, the steps of a 0.125 µs piece being 2
+  and 4 times as long).  #804's grid at ``5π``, read at 0.25, …, 1.25 µs,
+  is off by 1.0e-5, 4.8e-5 and 1.7e-3 at 200 steps (reference 64000).
+  The count is kept rather than scaled with ``ΩT``, because a run records
+  the count it passes: ``n_steps`` is a field of ``settings``, of every
+  map's config, so of the cache key, and of every line, and a count the
+  map derived from ``--omega-t`` would make two options write one quantity,
+  the pattern #805 rejected for the pulse.  **To keep the step of ``ΩT =
+  π``, pass ``--n-steps`` of at least ``200 · ΩT/π``** (rounded up): then
+  ``T/n_steps`` is at most the ``(π/Ω)/200`` of the default, and on the
+  measurements above every error is at or below that of ``π`` (at the end
+  of the pulse 2.5e-7, 2.4e-7 and 4.2e-5 at ``5π`` and 1000 steps; at
+  #804's grid 4.1e-7, 1.9e-6 and 6.7e-5).  The preset's *Step counts* in
+  "Device realism" are figures of ``ΩT = π`` only.
+* *What stops holding at ``ΩT ≠ π``* in ``docs/rydberg-model.md``, whose
+  statements about the pulse are made for a π pulse:
+
+  - *Pulse*: the single-atom feature is ``sin²(ΩT s/2)/s²``, not
+    ``f(s) = sin²(π s/2)/s²``, and so is arm B's closed form at ``γ = 0``
+    ("What ``A − B`` measures" above).  ``f`` falling strictly from 1 at
+    ``Δ = 0`` to 0 at ``Δ_max`` holds at π alone.  Below π the feature still
+    falls strictly over ``s ∈ [1, 2]``, so the control stays injective, but
+    from ``sin²(ΩT/2) < 1`` and not to 0 (0.0245 to 0.0239 at ``0.1π``).
+    Above π it vanishes at some ``s = 2mπ/ΩT < 2`` (``m`` an integer) and is
+    not monotone, so two inputs give one feature and the injectivity is
+    lost: at ``ΩT = kπ`` with an integer ``k >= 2`` it vanishes wherever
+    ``k s`` is even, at ``s = 1`` and ``s = 2`` for ``k = 2`` and inside
+    ``(1, 2)`` for ``k >= 3``.  *Why
+    ``Δ_max = √3 Ω``* (``s = 2`` the first zero of ``f``), *Why ``ΩT = π``*
+    and the flat ends ``f ≈ 1 − (Δ/Ω)²`` and ``(3π²/64)(√3 − Δ/Ω)²`` are
+    statements about ``π`` as well.
+  - *Noise*: ``⟨n⟩ ≈ 1 − πγ/(8Ω)`` after the π pulse is the π pulse's, and
+    so are the control's range under dephasing (0.72 to 0.21 at ``γ = Ω``)
+    and its observed strict decrease in ``Δ_i`` at every rate checked.  The
+    neglect of decay needs ``T ≪ τ_r``; ``T`` grows with ``ΩT``, and
+    ``T <= τ_r/100 = 1.5`` µs holds for ``Ω >= 2.1 · ΩT/π`` rad/µs, at the
+    reference Ω up to ``ΩT = 6π``, instead of ``Ω >= 2.1`` rad/µs.
+  - *Readout*: says the same of the injectivity and the decay.  *Hardware
+    realism*: Aquila's 4 µs bound the whole pulse, so under ``--device
+    aquila`` at the reference Ω ``ΩT <= Ω (4 − t_ramp) = 49.63`` rad,
+    about ``15.8π``, refused before any dataset is loaded above it; the
+    ratio ``T/τ_r`` of its *No decay* row grows as ``ΩT/π``.  The ``T =
+    0.25`` µs of its *Pulse bounds* row is the π pulse's at the reference Ω
+    (``T = ΩT/Ω``, 1.25 µs at ``5π``), and so is the ``T`` of which the
+    0.05 µs edge of its *Constant pulse* row is "about a fifth".  "The
+    slowest π pulse within 4 µs, ``Ω = π/4`` rad/µs" of its *Dephasing
+    rate* row is a π pulse as well: the slowest pulse of area ``ΩT``
+    within 4 µs is ``Ω = ΩT/4`` rad/µs, so the ``γ/Ω`` of 0.22 to 0.68 read
+    there and the lowest ``V/Ω`` a row of 6 atoms reaches, 0.6, both
+    ``∝ 1/Ω``, fall as ``π/ΩT``.  *Quantum reservoir learning*: "the pulse
+    is ``ΩT = π``, the area of one of the paper's MNIST steps" describes the
+    default; ``--omega-t 15.707963267948966`` (``5π``) with five readout
+    times is #804's grid of five such steps.
+
+  The statements that do not involve ``T`` (the Hamiltonian, the
+  dephasing's rate, the strong-dephasing limit, the readout and the
+  detection error) hold at any ``ΩT``.
+* *Records.*  The times are part of the map's ``get_config()``, so of every
+  A and B line's ``feature_map``, of its cache key and, with shots, of its
+  shot stream; ``settings`` records them on every line.  Without the option
+  neither holds the key (the map's ``get_config()`` leaves it out at
+  ``None``, and so does :meth:`Settings.as_dict`): a run writes the lines,
+  features, cache keys and shot streams of a run before #805.  The pulse's
+  own duration as the one time gives the same features bit for bit, under a
+  config and cache entries of its own.
+* *Arm B keeps its reuse* (*The grid*): without interactions each block is
+  still the single-atom solution, now at ``t_k`` (#804), a function of its
+  own atom's input alone (a pair column of ``--correlations``, of its two
+  atoms' inputs; "Pair correlations").
+* *Arms C and D* read no Rydberg map: their features, width ``N``, do not
+  change with the option, and their heads keep their parameter counts
+  (*Arms*).  No count is matched (decided in #805): A − B, the difference
+  the benchmark is for, compares heads of the same count at any ``n_t``,
+  and C's or D's lines would otherwise change with an option their
+  ``feature_map`` does not record.
+* *Device limits.*  Under ``--device`` every program is checked against the
+  device's limits as the pulse is, and a run with a program that breaks one
+  is refused before any dataset is loaded, naming its time; the programs
+  are settings of the run, the same at every grid point.  A program
+  differs from the pulse only in a shorter plateau, ``t_k − 2 t_ramp``, so
+  the one bound it can break where the pulse keeps it is the 0.05 µs
+  between two waveform points (#836): at the reference Ω a time ``t_k``
+  with ``0.1 < t_k < 0.15`` µs is refused, while ``t_k = 0.1`` µs, the two
+  edges without a plateau, is not (#807; ``0.1006 < t_k < 0.1506`` µs with
+  the edge of ``Ω/250`` before #838).  A device runs each program as the
+  SDK's ``discretize`` rounds its times to Aquila's 1 ns ``timeResolution``,
+  so a program that keeps the bound is also checked on Ω's points as
+  :func:`~hqnn_forge.rydberg.to_braket_ahs` exports them, rounded so, and
+  refused when two of them are then less than 0.05 µs apart, naming that
+  step (decided in #853, ``Settings._check_programs``): a time whose
+  falling edge has both ends half way between two ns can lose 1 ns there,
+  0.1505 µs among them (49 ns), while 0.151 µs, on the grid, is kept.  Other
+  times off the grid are not refused for being off it.  The pulse itself
+  is checked so too, whatever the readout times (#857, *The Aquila
+  preset*).  A line's ``device_violations`` stay the pulse's.
+* *Steps and cost.*  With dephasing each piece between two times takes
+  ``ceil(n_steps / 2^p)`` steps, ``p`` measured against ``T``, so no step is
+  longer than ``T / n_steps`` at any time, as with one readout (#804).  The
+  square pulse is evolved once and read at the times, the cost of its longest
+  program; a ramped drive adds a falling edge per time.  ``feature_seconds``
+  (and ``tuning["feature_seconds"]``) is the time of the whole matrix, every
+  time included.  Measured with ``--quick`` (#805), five times against one:
+  arms A and B's fold matrices took 0.08 s against 0.03 s on the square
+  pulse, and 3.8 s against 1.3 s under ``--device aquila --levels 8
+  --jitter-samples 2`` (its 32 segments per edge, so 4 more falling edges).
+* *Not pooled.*  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
+  refuse a row whose lines differ in their readout times
+  (:func:`feature_readout`), as they refuse lines of different device models,
+  and one whose lines differ in the pulse, ``(omega_t, T)``
+  (:func:`feature_pulse`, #810): two runs that differ only in ``--omega-t``
+  pass every other guard.  A line without ``omega_t`` has ``ΩT = π``.
+
+Pair correlations
+-----------------
+By default every map of arms A and B reads ``⟨n_i⟩``, ``N`` features per
+readout.  ``--correlations`` (``Settings.correlations``, #820) passes
+``correlations=True`` to both, and each readout then also holds the pair
+correlations ``⟨n_i n_j⟩``, ``i < j``, after the atoms, in the order
+``(0, 1), (0, 2), …, (0, N−1), (1, 2), …, (N−2, N−1)`` of
+:class:`~hqnn_forge.rydberg.RydbergFeatureMap` (*Readout and its order* in
+:mod:`hqnn_forge.rydberg.feature_map`).  A readout is then
+``w = N + N(N−1)/2`` features, 10 at ``N = 4``, and pair ``(i, j)`` is its
+entry ``N + iN − i(i+1)/2 + (j − i − 1)``: the ``N`` atoms, then the
+``Σ_{r<i} (N − 1 − r) = iN − i(i+1)/2`` pairs of the rows before ``i``, then
+``j − i − 1`` pairs of row ``i``.  With ``n_t`` readout times the blocks of
+the times stand side by side, time-major as in "Readout times": column
+``k · w + c`` is entry ``c`` at ``t_(k+1)``, and a line's ``feature_dim`` is
+``n_t · (N + N(N−1)/2)``.  The heads are built on that width (their counts
+are under *Arms*).  The readout of Kornjača, Hu et al. (arXiv:2407.02553),
+``⟨Z_j⟩`` and ``⟨Z_j Z_k⟩`` of every pair of its chains, is an invertible
+affine map of these features at each time (*Quantum reservoir learning* in
+``docs/rydberg-model.md``); with ``--omega-t 15.707963267948966
+--readout-times 0.25 0.5 0.75 1 1.25 --correlations`` a run reads both at
+#804's grid of five π pulses.
+
+* *Arm B's pairs are products.*  Without interactions the state is a
+  product of single-atom states at every time (*Arm B keeps its
+  definition* under "Device realism"), so ``⟨n_i n_j⟩ = ⟨n_i⟩⟨n_j⟩``,
+  through the detection error too: the map's ``p01² + p01 c (⟨n_i⟩ +
+  ⟨n_j⟩) + c² ⟨n_i n_j⟩`` is then ``(p01 + c⟨n_i⟩)(p01 + c⟨n_j⟩)``, the
+  product of the two atoms' features read.  With ``--shots`` the pair is
+  the mean of ``b_i b_j``, unbiased for that product.  Each of B's pair
+  columns thus depends on inputs ``i`` and ``j``, but only through two of
+  its own single-atom features, while A's also carry the part
+  ``⟨n_i n_j⟩ − ⟨n_i⟩⟨n_j⟩`` that the interactions make.
+* *The positive control.*  Its argument for the ``linear`` head (*Data*
+  below) rests on every feature of B being a function of one input, which
+  B's pair columns are not: the label is the sign of a sum of products over
+  the bonds, and ``⟨n_i⟩⟨n_j⟩`` of a bond follows that product.  On 2000
+  samples of the chain's control at ``N = 4``, with the inputs of step 2
+  fitted on all of them and B's features at ``γ = 0`` and ``ΩT = π``, the
+  class means of B's pair ``(0, 1)`` were 0.31 and 0.15, of ``(1, 2)`` and
+  ``(2, 3)`` 0.28 and 0.17, 0.29 and 0.15, against differences below 0.04
+  for its atoms and below 0.002 for the pair ``(0, 2)``, which is no bond.
+  With ``--correlations``, ``A − B`` on the control is therefore no check
+  of the pipeline for the linear head either, as it is not for the MLP.
+* *Arm B keeps its reuse* (*The grid*): pair ``(i, j)`` depends on inputs
+  ``i`` and ``j``, which sit on atoms ``i`` and ``j`` in every geometry and
+  at every ``V/Ω``, and on nothing else of the register.
+* *Records.*  The map's ``get_config()`` records ``correlations`` always,
+  ``false`` without the option, as on every line before it, so the option
+  is in every A and B line's ``feature_map``, its cache key and, with
+  shots, its shot stream; ``settings`` records ``correlations: true`` with
+  the option and leaves the key out without it (:meth:`Settings.as_dict`).
+  Without the option a run writes the lines, features, cache keys and shot
+  streams of a run before #820.  The atoms of each block are the features
+  without the option bit for bit; only the pairs are added.
+* *Arms C and D* read no Rydberg map: their features, width ``N``, and
+  their heads do not change with the option, and no count is matched, as
+  decided for the readout times on #809 (*Arms C and D* under "Readout
+  times").
+* *Device limits.*  Under ``--device`` nothing new is checked.  A device
+  reads every atom of every shot, and the pairs are means of products of
+  those same bits, so the programs, the ``S`` shots per sample and time and
+  the register are those of the run without the option, and so are a
+  line's ``device_violations`` and ``register_violations``.
+* *Cost.*  The evolution, the part that takes the time, is the same; the
+  readout sums ``N(N−1)/2`` more columns over the diagonal of each state or
+  over the counts of the bitstrings.
+* *Not pooled.*  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
+  refuse a row whose lines differ in ``correlations``
+  (:func:`feature_correlations`): two runs that differ only in the option
+  pass every other guard.
+* *What holds for the atoms only.*  Each statement elsewhere in this
+  docstring that an arm-B feature depends on its own atom's input alone,
+  or that follows from it, is about the ``⟨n_i⟩`` and gives the pair
+  columns' case in place: *What ``A − B`` measures*, *The grid*, *Arm B
+  keeps its definition* ("Device realism"), *Arm B keeps its reuse*
+  ("Readout times"), the positive control under "Data" and
+  :func:`positive_control`.  So does each one made of the ``⟨n_i⟩``
+  alone: the detection error that step 4 removes and the shot error of
+  *Step counts* ("Device realism"), the column ``k · N + i`` and width
+  ``n_t · N`` of "Readout times", and the width ``n_t · N`` of A's
+  features under *Arms* and of ``feature_dim`` under "What a line
+  records".  A statement about arm B's features, the width of A's and
+  B's, or what ``A − B`` checks that is added elsewhere belongs on this
+  list.
 
 Feature cache
 -------------
 A fixed map has nothing to fit, so its features are a function of the input
 matrix, the map's settings and the code that computes them.  They are
 computed once and stored under ``--cache-dir``, keyed by the SHA-256
-(:func:`cache_key`) of four parts:
+(:func:`cache_key`) of five parts:
 
 * ``data``: the data fingerprint, :func:`hqnn_forge.benchmark.fingerprint`
   of the input matrix handed to the map and its labels;
 * ``config``: the map's ``get_config()``, with the number of shots and the
-  shot seed;
+  shot seed (with shots also ``"shot_stream"``, "Measurement" above), and
+  for a ring or a grid the geometry (``"geometry"``, and
+  ``"grid_shape"`` as ``[rows, cols]``).  A chain's config has no such entry
+  and is exactly the config from before ``--geometry`` existed, so its
+  entries are still hit; a ring and a chain at the same grid point never
+  share one, even where their positions could coincide;
 * ``environment``: the entries of :func:`hqnn_forge.experiment.environment`
   that :func:`hqnn_forge.experiment.compare_environment` compares, i.e. the
   Python version and implementation, the version of ``hqnn_forge`` and those
@@ -182,7 +889,10 @@ computed once and stored under ``--cache-dir``, keyed by the SHA-256
   (:func:`key_environment`);
 * ``code``: a SHA-256 over the name and content of every ``*.py`` file of
   the installed ``hqnn_forge`` package and of this script
-  (:func:`code_fingerprint`).
+  (:func:`code_fingerprint`);
+* ``distributions``: the name and version of every installed distribution
+  (:func:`installed_distributions`, #542), read when the cache is built, as
+  the environment is.
 
 A later request with the same inputs and settings under the same versions
 and code (another head, another tuning trial, a repeated run) reads the
@@ -191,21 +901,39 @@ file; a change in any part of the key is a miss.  A fix in
 therefore compute anew, also between two commits of one development
 version, in a working tree with uncommitted edits and without git.  The
 digest does not tell which module a feature depends on: an edit anywhere in
-the package or in this script, a comment included, is a miss.  The files
-are read once, when this script is imported (:data:`CODE_SHA256`): an edit
-made while the datasets load or the features are computed does not rename
-the entries of the code the run has loaded.  The digest is taken after the
-imports, though, so an edit saved while they run (the script is read before
-``torch`` is imported, the package while PennyLane is) still files the old
-code's features under the new code's key (#574).  A package without source
+the package or in this script, a comment included, is a miss.  Nor do the
+distributions tell which of them a feature is computed with: an upgrade of
+any of them is a miss, of a dependency of PennyLane that ``environment()``
+does not record (autoray, through which ``default.qubit`` computes for arm
+D) as of one that computes nothing (ruff, say).  The files
+are read while this script is imported, twice: before the imports of numpy,
+torch and ``hqnn_forge``, which follow the standard-library ones
+(:data:`CODE_SHA256_BEFORE_IMPORTS`, the package found with
+:func:`importlib.util.find_spec`, which does not execute it), and after them
+(:data:`CODE_SHA256`, the digest in the key).  An edit made while the
+datasets load or the features are computed does not rename the entries of
+the code the run has loaded.  One saved while the imports run (the package
+is read while PennyLane is imported) makes the two digests differ, and a
+directory is refused with a message that names ``--no-cache``;
+``--prune-cache`` stops with one that says why (#574).  What is left is an
+edit of this script between Python reading it and the first digest: both
+digests then hash the new script while the process runs the old one.  So is
+an edit undone before the second digest (a checkout of another branch and
+back while the imports run): both digests hash the files as they were, the
+process may have read the other version.  In a
+process that imported ``hqnn_forge`` before this script (as the tests do),
+the package was read before either digest too.  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
-(:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``
-or key environment differs from the running process, reports the files and
+(:meth:`FeatureCache.prune`) removes stale entries whose stored ``code_sha256``,
+key environment or distributions differ from the running process (and entries
+from before #542, which store none), reports the files and
 bytes removed, and exits without running the benchmark; files it cannot read as
 an entry (such as ``*.part`` files or entries from before #543) are listed and
-left untouched (#575).
+left untouched (#575).  A ``--cache-dir`` that is not an existing directory is
+refused, and stale entries that cannot be removed are listed separately
+(:attr:`PruneReport.not_removed`) and left in place (#634).
 
 A power loss shortly after ``os.replace`` can still leave the final ``.npz`` entry empty or
 partially written.  On the next request, ``fetch`` treats an unreadable entry as a cache
@@ -214,15 +942,46 @@ recomputation but does not return a false cache hit.  Calling ``fsync`` on every
 temporary file and the cache directory would add overhead to every write to guard
 against this rare failure, so the cache does not do so.
 
-What the key does not see: the platform string (as ``compare_environment``),
-the packages ``environment()`` does not record, such as a dependency of
-PennyLane or the BLAS behind NumPy, and a change of a recorded package that
-keeps its version string (an editable or git install of a development
-version).  Every entry therefore also stores the
-full ``environment()`` it was computed in, and each line of an arm with a
-fixed map records it as ``feature_environment``, beside the ``environment``
-of the run that wrote the line.  The two differ only on a hit from another
-platform.
+An entry with a member that does not decode (a damaged deflate, LZMA or Zstandard
+stream, an encrypted member) is unreadable too, for ``fetch`` as for ``--prune-cache``;
+the cache writes uncompressed entries, so only a file placed there by something else has
+one (#800).
+
+An entry that reads but whose ``features`` cannot be the request's is a miss
+too: ``fetch`` warns, recomputes and replaces it when they are not a matrix,
+have another number of rows than the input matrix, or hold a NaN or an
+infinity.  The key makes such an entry unlikely (it has to be copied in,
+edited by hand or written by a buggy version), but one with extra rows would
+otherwise pass silently, the heads indexing it with the split's rows.  The
+number of columns is not checked: it is known only once the map has run
+(#640).  ``--prune-cache`` does not read the features: whether they fit
+depends on the rows of a request, which it does not have, and only
+``fetch`` hands them on.  It removes such an entry when it is stale, keeps
+it when it is current, and does not list it as unreadable.
+
+The features a map returns are held to the same rule before they are
+stored: ``fetch`` refuses them with a ``ValueError`` that names the map's
+config, and writes no entry, so a map that returns a NaN or the wrong
+number of rows stops the run instead of leaving an entry that every later
+request rejects and computes again (#799).  It does so with ``--no-cache``
+too, so the heads never see such features, standardised or not.
+
+What the key does not see: the platform string (as ``compare_environment``);
+a library that is not installed as a distribution, such as a system BLAS
+that a NumPy or torch built from source links against (the wheels bundle
+theirs, which therefore changes with their versions); a change of a
+distribution that keeps its version string (an editable or git install of a
+development version); and an upgrade between the import of this script and
+the moment the cache is built, whose versions are read then while the
+process computes with the modules it has already imported (#874).  Every entry
+therefore also stores the full ``environment()`` it was computed in, and
+each line of an arm with a fixed map records it as ``feature_environment``,
+beside the ``environment`` of the run that wrote the line.  The two differ
+only on a hit from another platform.  The distributions are not on the
+line: those of a hit are the running process's, since they are in the key.
+The experiment records of ``run_benchmark`` do not hold them either
+(``load_record`` compares the versions ``environment()`` records and no
+others; ``docs/methodology.md``, "Reproducibility").
 
 The inputs are fitted per fold (step 2), so each fold has its own entries:
 "once" is once per grid point and input matrix.  An entry holds the
@@ -230,13 +989,21 @@ features as the map returns them; the standardisation of step 4 is applied
 after it is read, so the key does not hold ``standardise`` and a run with
 ``--no-standardise`` reads the entries of one without it.  The recorded
 ``feature_seconds`` is the simulation time measured when the features were
-computed, also on a cache hit; on a reused arm B line it is 0.
+computed, also on a cache hit; on a reused arm B line it is 0.  The tuning
+folds' matrices are entries of their own, and ``tuning["feature_seconds"]``
+records their times the same way, one per tuning fold (#785).  Each holds
+the training part of the fold, so together they have about
+``--inner-folds`` times the rows of the fold's own matrix, and the
+simulation time behind a line is ``feature_seconds`` plus their sum
+(:func:`total_feature_seconds`), not ``feature_seconds`` alone.
 
 Tuning
 ------
 Every arm and head gets the same random-search budget: the same
 ``--trials`` configurations, drawn once per fold from one search space of
-training settings (``lr``, ``batch_size``), each scored by the mean MCC
+training settings (``lr``, ``batch_size``) by
+:func:`hqnn_forge.benchmark.sample_configs`, the draw of ``run_benchmark``'s
+``Tuning``, with the fold's ``tune_seed``, each scored by the mean MCC
 over the same ``--inner-folds`` stratified folds of the fold's training
 part.  Inside an inner fold everything is refitted on its fitting rows
 (standardisation, PCA, SMOTE, and the feature standardisation of step 4 on
@@ -248,47 +1015,97 @@ Data
 ----
 ``positive-control`` (:func:`positive_control`)
     A synthetic task whose label is the sign of
-    ``Σ_i z_i z_{i+1}``, a sum of products of latent variables that end up,
-    in this order, on neighbouring atoms.  No single input carries any
-    information about the label, so the class means of arm B's features
-    (and of the inputs) coincide, while those of arm A's features do not:
-    arm A can in principle beat arm B there.  It tells a null result on real
-    data ("interactions do not help") from a pipeline that could not have
-    shown an effect.  That holds for the ``linear`` head.  An ``mlp`` head
-    can form products of its inputs itself, on arm B's features as on the
-    inputs, so its ``A − B`` on this task is no check of the pipeline.
+    ``Σ_{(j, k)} z_j z_k`` over the bonds of the run's geometry
+    (:func:`control_bonds`; ``Σ_i z_i z_{i+1}`` on the chain), a sum of
+    products of latent variables that end up on neighbouring atoms.  On the
+    chain, a grid and a ring of even ``N`` no single input carries any
+    information about the label, so the class means of arm B's ``⟨n_i⟩``
+    (and of the inputs) coincide, while those of arm A's features do not,
+    nor, with ``--correlations``, those of B's pair columns of a bond
+    ("Pair correlations"): arm A can in principle beat arm B there.  On a ring of odd ``N`` only
+    the class means of the inputs are sure to coincide, and the classes are
+    unbalanced: a weaker check (:func:`positive_control`).  The control
+    tells a null result on real data ("interactions do not help") from a
+    pipeline that could not have shown an effect.  That holds for the
+    ``linear`` head.  An ``mlp`` head can form products of its inputs
+    itself, on arm B's features as on the inputs, so its ``A − B`` on this
+    task is no check of the pipeline; nor is the linear head's with
+    ``--correlations``, whose pair columns hand B such products ("Pair
+    correlations").
     It has ``2^N − 1`` raw columns, so ``N`` is at most
     :data:`POSITIVE_CONTROL_MAX_ATOMS` (12) on it with any arms: each PCA
     fit of a fold takes their covariance, about 0.7 GiB at 12 atoms and
     2.6 GiB at 13.
 ``iranian-churn``, ``taiwanese-bankruptcy``, ``cervical-cancer-risk``
     The UCI loaders of :mod:`hqnn_forge.data`, read from ``--data-path``
-    (``--download`` fetches a missing file).
+    (``--download`` fetches a missing file).  The Iranian Churn file repeats
+    300 earlier rows exactly (:func:`~hqnn_forge.data.load_iranian_churn`).
+    By default they are kept, 3,150 rows, so one customer record can sit in
+    both the training and the test rows of a fold, which inflates the
+    absolute scores.  Paired differences between arms are less affected,
+    since every arm is scored on the same folds.  ``--drop-duplicates``
+    (``settings.drop_duplicates``) keeps the first of each, 2,850 rows, and
+    the line's ``data_sha256`` and ``n_samples`` change with it.  The default
+    stays as it was, so lines written before the option existed, such as
+    those of ``docs/results/rydberg-features-benchmark.md``, compare with
+    default runs, not with runs with the option.  The other datasets have no
+    such option, and it leaves them unchanged.
 
 What a line records
 -------------------
 ``arm``, ``head``, ``representation``, ``feature_map_trained``; the grid
-point (``v_over_omega``, ``gamma_over_omega``, ``spacing_um``, ``omega``,
-``omega_t``, ``evolution_time_us``, ``n_steps``) and the map's
-``get_config()`` (``feature_map``); ``reused_from_v_over_omega`` (identifying
-the interaction-grid value from which an arm B record was reused across the
-grid, or ``null`` if the record was computed rather than reused; for reused
+point (``geometry``, ``grid_shape`` as ``[rows, cols]`` for a grid and
+``null`` otherwise, ``v_over_omega``, ``gamma_over_omega``, ``spacing_um``,
+``omega``, ``omega_t``, ``evolution_time_us`` (the whole pulse, ``T`` or
+``T + t_ramp``), ``n_steps``; all ``null`` for arms C, D and ``D-hybrid``)
+and the map's ``get_config()`` (``feature_map``, for a global drive with its
+``device_violations`` and ``register_violations``, "Device realism",
+with ``--readout-times`` its ``readout_times``, "Readout times", and its
+``correlations``, ``true`` with ``--correlations``, "Pair correlations");
+``reused_from_v_over_omega`` and ``reused_from_geometry``
+(identifying the interaction-grid value and the geometry from which an arm B
+record was reused across the grid, both ``null`` if the record was computed
+rather than reused; for reused
 records, ``feature_seconds``, ``train_seconds``, and ``tuning_seconds`` are
-all zero, and ``feature_cache_hit``, ``feature_environment`` and the
-``feature_cache_hits`` and ``feature_environments`` of ``tuning`` are those
-of the record it was reused from: they say how the features both lines
-rest on were obtained when that record was computed.  Nothing is fetched
-for a reused line, and the cache holds no entry under its own
+all zero, and ``feature_cache_hit``, ``feature_environment``,
+``shot_stream_seed`` and the ``feature_cache_hits``,
+``feature_environments``, ``feature_seconds`` and ``shot_stream_seeds`` of
+``tuning`` are those of the record it was reused from: they say how the
+features both lines rest on were obtained when that record was computed.
+So ``tuning["feature_seconds"]`` of a reused line is not zero, and a total
+over lines leaves the reused ones out, as :func:`summarise` does.  Nothing
+is fetched for a reused line, and the cache holds no entry under its own
 ``feature_map``, so its ``feature_cache_hit`` is ``false`` on a cold cache
-and ``true`` on a warm one, as its source line's is); ``measurement`` and
-``shots``; the fold (``fold``, ``n_splits``,
+and ``true`` on a warm one, as its source line's is); ``measurement``,
+``shots`` and ``shot_stream_seed`` (the seed of the fold's matrix,
+"Measurement" above; ``null`` without shots, for arm C and ``D-hybrid``,
+and absent from lines written before #523); the fold (``fold``, ``n_splits``,
 ``train_idx``, ``val_idx``, ``test_idx`` as sorted row indices into the
-dataset, ``n_synthetic``); every seed (``seeds``); ``feature_dim``,
+dataset, ``n_synthetic``); ``pca``, the degeneracy of the fold's PCA fit
+of step 2 (:func:`pca_degeneracy`: the relative eigenvalue gaps among the
+retained components and at the cutoff, the smallest of them, the
+threshold and the flag ``degenerate``; a degenerate fit makes the
+assignment of components to atoms, and with it ``A − B``, arbitrary);
+every seed (``seeds``, with jitter also ``jitter_seed``); ``feature_dim``
+(``n_t · N`` for arms A and B with ``n_t`` readout times,
+``n_t · (N + N(N−1)/2)`` with ``--correlations``),
+``raw_constant_columns`` (raw column indices only centred in step 2 despite
+nonzero computed variance) and ``feature_constant_columns`` (the analogous
+indices for step 4, empty when that standardisation is off);
 ``n_parameters`` (trainable) and ``n_frozen_parameters``; the model's class
 and config; the chosen ``hyperparameters`` and the ``tuning`` candidates
-with their scores, and per tuning fold whether its features were a cache hit
-and the ``environment()`` they were computed in (``feature_cache_hits``,
-``feature_environments``, like the fields of the fold below); ``mcc``, ``pr_auc``, ``threshold`` and ``epochs``;
+with their scores, the analogous ``raw_constant_columns`` and
+``feature_constant_columns`` per tuning fold, its ``pca`` per tuning fold
+(the tuning folds' fits give the inputs every trial is trained and scored
+on, so a degenerate one can change which candidate is chosen, but not the
+inputs of the fold itself), and whether its features were a cache hit,
+the ``environment()`` they were computed in and the seconds their
+simulation took (``feature_cache_hits``, ``feature_environments``,
+``feature_seconds``, one per tuning fold in the order of ``pca``, like the
+fields of the fold below; ``0.0`` for arm C and ``D-hybrid``; lines written
+before #785 have no ``feature_seconds`` there) and the seeds of their
+matrices' shot streams (``shot_stream_seeds``, like ``shot_stream_seed``);
+``mcc``, ``pr_auc``, ``threshold`` and ``epochs``;
 ``feature_seconds`` (the actual computation time simulating the fold's
 features, or 0.0 for reused records), ``feature_cache_hit`` and
 ``feature_environment`` (the ``environment()`` the fold's features were
@@ -323,7 +1140,13 @@ at a limit of 20), which the line does not show; the Notes of
 :func:`hqnn_forge.diagnostics.separation_measures` say what that does to
 the measures.
 ``separation[part]['n_samples']`` records the actual number of rows used;
-the dataset's size and SHA-256; ``settings`` and ``environment``.
+the dataset's size and SHA-256 (``data_sha256``, over the inputs and the
+labels); ``label_bonds``, the bonds ``[j, k]`` the positive control's label
+was drawn with (:func:`control_bonds`; ``null`` for a UCI dataset).  The
+control's ``data_seed`` is the seed of its latents and inputs and is the
+same for every geometry, so ``label_bonds`` is what says which label a
+line was trained on; a control line written before the field existed used
+the chain's.  ``settings`` and ``environment``.
 
 **The file is strict JSON.**  A NaN is written as ``null`` (as
 :mod:`hqnn_forge.experiment` does) and an infinity as the string ``"inf"``
@@ -345,7 +1168,13 @@ one small grid point) on the positive control, explicitly selecting
 ``positive-control`` and ignoring conflicting grid, model, dataset-selection,
 and training options; only ``--out``, ``--cache-dir``, ``--no-cache``,
 ``--seed``, ``--standardise``/``--no-standardise``, ``--max-separation-rows``,
-and ``--separation-seed`` still apply.
+``--separation-seed``, ``--geometry``, ``--grid-cols``, the device options
+of "Device realism", ``--omega-t``, ``--readout-times`` and ``--correlations``
+still apply.  With several
+geometries it runs the control once per geometry, as above.  ``--quick
+--device aquila --levels L --jitter-samples K`` is one fold of the preset, to
+time a run under it, and ``--quick --readout-times …`` one of several
+readout times.
 """
 
 from __future__ import annotations
@@ -355,20 +1184,157 @@ import contextlib
 import dataclasses
 import errno
 import hashlib
+import importlib
+import importlib.metadata
+import importlib.util
 import itertools
 import json
+import lzma
 import math
 import numbers
 import os
+import re
 import stat
 import tempfile
 import time
 import warnings
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TextIO
+
+# The code digest is taken twice, once here, before the imports of numpy, torch
+# and hqnn_forge below (whose modules import PennyLane), and once after them
+# (CODE_SHA256).  So the functions that take it stand between the
+# standard-library imports and the others.  An edit saved while those imports
+# run gives two digests, and FeatureCache refuses a directory (#574).
+
+#: Suffixes of modules Python imports without source: their code does not enter
+#: :func:`code_fingerprint`, so a package that holds one is refused.
+COMPILED_SUFFIXES: Final = frozenset({".pyc", ".pyo", ".so", ".pyd"})
+
+
+def source_package(origin: str | None) -> Path:
+    """
+    The directory of the package ``hqnn_forge`` whose ``__init__`` is ``origin``.
+
+    Raises
+    ------
+    RuntimeError
+        If ``origin`` is not a ``*.py`` file (compiled files only, a zip
+        archive, no origin): the package's code cannot be fingerprinted.
+    """
+    path = Path(origin or "")
+    if path.suffix != ".py" or not path.is_file():
+        raise RuntimeError(
+            f"hqnn_forge was not imported from Python source files ({path}), so the "
+            f"feature cache cannot tell which code computed its entries; run with "
+            f"--no-cache (cache_dir=None)."
+        )
+    return path.parent
+
+
+def code_files(package: Path | None = None, script: Path | None = None) -> dict[str, Path]:
+    """
+    The source files whose content enters the cache key, by name.
+
+    Parameters
+    ----------
+    package:
+        A package directory.  Default: the directory of the imported
+        ``hqnn_forge``, wherever it is installed.
+    script:
+        A script.  Default: this file.
+
+    Returns
+    -------
+    dict
+        ``"<package directory name>/<path below it, with />"`` → path, for
+        every ``*.py`` file below ``package`` at any depth, and
+        ``"<file name of the script>"`` → ``script``.  Names do not depend
+        on where the package or the script is installed.
+
+    Raises
+    ------
+    RuntimeError
+        If the default package was not imported from a ``*.py`` file below
+        its directory (compiled files only, a zip archive), or if the
+        package holds a module that is not source (a ``*.pyc`` outside
+        ``__pycache__``, an extension module): its code cannot be
+        fingerprinted.
+    """
+    if package is None:
+        package = source_package(hqnn_forge.__file__)
+    compiled = sorted(
+        path
+        for path in package.rglob("*")
+        if path.suffix in COMPILED_SUFFIXES
+        and "__pycache__" not in path.relative_to(package).parts
+        and path.is_file()
+    )
+    if compiled:
+        raise RuntimeError(
+            f"{package} holds modules that are not Python source ({compiled[0]}), so the "
+            f"feature cache cannot tell which code computed its entries; run with "
+            f"--no-cache (cache_dir=None)."
+        )
+    script = Path(__file__) if script is None else script
+    files = {
+        f"{package.name}/{path.relative_to(package).as_posix()}": path
+        for path in package.rglob("*.py")
+        if path.is_file()
+    }
+    files[script.name] = script
+    return files
+
+
+def code_fingerprint(files: Mapping[str, Path] | None = None) -> str:
+    """
+    SHA-256 over the names and contents of the files that compute features.
+
+    ::
+
+        code = sha256(json({name: sha256(bytes of the file) as hex, ...}))
+
+    with ``json`` the canonical form of :func:`cache_key` (keys sorted, so
+    the files enter in the order of their names, whatever order they are
+    read in) and the names those of :func:`code_files`, the default for
+    ``files``.  A changed byte, a new, removed, renamed or moved file each
+    give another digest.  No attempt is made to find the modules a feature
+    map really uses; the whole package and the script enter.
+    """
+    files = code_files() if files is None else files
+    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def _code_before_imports() -> str | None:
+    """
+    :func:`code_fingerprint` of the package ``import hqnn_forge`` is about to
+    load and of this script, or ``None`` where it cannot be had.
+
+    The package is found with :func:`importlib.util.find_spec`, which locates
+    it without executing it; where ``hqnn_forge`` is imported already (a
+    process that imports this script after it, as the tests do), it returns
+    the spec of that module.
+    """
+    try:
+        spec = importlib.util.find_spec("hqnn_forge")
+        if spec is None:
+            return None
+        return code_fingerprint(code_files(source_package(spec.origin)))
+    except (RuntimeError, OSError, ValueError):
+        return None
+
+
+#: The code digest before the imports of numpy, torch and ``hqnn_forge``
+#: (:func:`_code_before_imports`), the first of the two that
+#: :data:`CODE_SHA256` is compared with (#574).  ``None`` where the code
+#: cannot be fingerprinted.
+CODE_SHA256_BEFORE_IMPORTS: str | None = _code_before_imports()
+
 
 import numpy as np
 import numpy.typing as npt
@@ -376,7 +1342,7 @@ import torch
 import torch.nn as nn
 
 import hqnn_forge
-from hqnn_forge.benchmark import fingerprint
+from hqnn_forge.benchmark import fingerprint, fit_and_predict, sample_configs
 from hqnn_forge.data import (
     load_cervical_cancer_risk,
     load_iranian_churn,
@@ -384,23 +1350,34 @@ from hqnn_forge.data import (
 )
 from hqnn_forge.diagnostics import separation_measures
 from hqnn_forge.encoding import AUTO_BACKPROP_MAX_QUBITS, QuantumEncodingLayer
-from hqnn_forge.evaluation import matthews_corrcoef, pr_auc
-from hqnn_forge.experiment import COMPARED_VERSIONS, _plain, environment
+from hqnn_forge.evaluation import pr_auc
+from hqnn_forge.experiment import COMPARED_VERSIONS, environment, plain_data
 from hqnn_forge.models import (
     BinaryClassifierBase,
     ClassicalBaseline,
     HybridBinaryClassifier,
     LinearClassifier,
 )
-from hqnn_forge.preprocessing import PCANormalizer, smote, stratified_kfold
+from hqnn_forge.noise import apply_readout_error, validate_readout_error
+from hqnn_forge.preprocessing import (
+    EIGENVALUE_GAP_WARN,
+    PCANormalizer,
+    smote,
+    standardise_features,
+    standardise_with_centred_columns,
+    stratified_kfold,
+)
 from hqnn_forge.rydberg import (
+    AQUILA_LIMITS,
     DEFAULT_C6,
     MAX_ATOMS,
     AtomRegister,
+    DeviceLimits,
+    GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
+    shortest_drive_step,
 )
-from hqnn_forge.training import train_model
 from hqnn_forge.utils import FocalLoss
 
 FloatArray = npt.NDArray[np.float64]
@@ -418,6 +1395,8 @@ DATASETS: tuple[str, ...] = (
     "taiwanese-bankruptcy",
     "cervical-cancer-risk",
 )
+#: Shapes of the atom array that ``--geometry`` can select ("Geometry" in the module docstring).
+GEOMETRIES: tuple[str, ...] = ("chain", "ring", "grid")
 #: Losses by name.  ``bce`` makes the linear head on the inputs a logistic regression.
 LOSSES: dict[str, Callable[[], nn.Module]] = {"bce": nn.BCEWithLogitsLoss, "focal": FocalLoss}
 
@@ -429,6 +1408,10 @@ MIN_SEPARATION_ROWS = 3
 
 def _positive_integer(value: Any) -> bool:
     return isinstance(value, numbers.Integral) and not isinstance(value, bool) and not value < 1
+
+
+def _integer(value: Any) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
 def _positive_real(value: Any) -> bool:
@@ -460,6 +1443,149 @@ _CIRCUIT_CHUNK = 1024
 _CIRCUIT_ROTATION: Final = "X"
 #: Second entry of the seed sequence of the seeds that belong to the run, not to a fold.
 _RUN_STREAM = 1 << 16
+#: How a sampled matrix's stream is seeded, recorded as ``"shot_stream"`` in the config of
+#: every map with shots: :func:`shot_stream_seed` ("Measurement" in the module docstring, #523).
+SHOT_STREAM: Final = "per-matrix"
+#: Pulse encodings that ``--encoding`` can select ("Device realism" in the module docstring).
+ENCODINGS: tuple[str, ...] = ("square", "global-drive")
+#: The ``levels`` of a continuous pattern, ``h_i = σ(x_i)``: the library's ``levels=None``.
+#: Spelled out because ``levels`` has no default, so ``None`` in :class:`Settings` means
+#: "not stated", which the global drive refuses.
+CONTINUOUS: Final = "continuous"
+#: Devices that ``--device`` can select, with the limits of their preset (:func:`device_preset`):
+#: the pulse's and the register's.
+DEVICES: dict[str, DeviceLimits] = {"aquila": AQUILA_LIMITS}
+#: Aquila's detection error ``(p01, p10)``: *Hardware realism* in ``docs/rydberg-model.md``.
+AQUILA_READOUT_ERROR: Final = (0.01, 0.08)
+#: Aquila's shot-to-shot position spread in µm: *Hardware realism* in ``docs/rydberg-model.md``.
+AQUILA_POSITION_JITTER: Final = 0.2
+#: Shots per sample of the Aquila preset: "about 100 shots are typical" (*Hardware realism*).
+AQUILA_SHOTS: Final = 100
+#: Segments per edge of the Aquila preset's ramp ("Device realism", *Step counts*): the
+#: smallest power of two whose segmentation error was at most ``1e-4`` on the default grid.
+AQUILA_RAMP_SEGMENTS: Final = 32
+#: A preset's edge at the slew bound is a whole number of ``1/10⁴`` µs: the 0.0503 µs that
+#: ``docs/rydberg-model.md`` gives for the datasheet's slew bound at the reference Ω
+#: (:func:`ramp_at_slew_bound`).
+RAMP_STEPS_PER_US: Final = 10_000
+
+
+def ramp_at_slew_bound(omega: float, slew: float) -> float:
+    """
+    The shortest edge, in µs, whose slope ``Ω / t_ramp`` is at most ``slew``.
+
+    ``t_ramp = k / 10⁴`` with the smallest integer ``k`` such that
+    ``Ω / t_ramp <= slew``: ``k = ceil(10⁴ Ω / slew)``, raised by one where
+    the division, rounded in ``float64``, would still put ``Ω / t_ramp``
+    above ``slew`` (``Ω = 4.325``: ``Ω / 0.0173`` rounds to just above 250),
+    and lowered by one where the product rounded up past a whole ``k``
+    (``Ω = 3.05 + 1 ulp``: ``10⁴ Ω / 250`` rounds to ``122.00000000000001``,
+    and ``Ω / 0.0122`` is ``250``), with the comparison ``device_violations``
+    makes.  Rounding up, never to the nearest, so that the edge
+    does not break the bound it is set to.  At the reference
+    ``Ω = 4π`` rad/µs and Aquila's ``400`` rad/µs² this is ``0.0315`` µs
+    (``Ω/400 = 0.031416`` µs), a slope of ``398.93`` rad/µs², shorter than
+    the 0.05 µs the preset takes instead (:func:`device_preset`); at the
+    datasheet's ``250`` rad/µs², the preset's bound before #838, it is
+    ``0.0503`` µs (``Ω/250 = 0.050265`` µs), a slope of ``249.83`` rad/µs².
+
+    Parameters
+    ----------
+    omega:
+        Peak Rabi frequency Ω in rad/µs, finite and ``> 0``.
+    slew:
+        Largest ``|dΩ/dt|`` in rad/µs², finite and ``> 0``.
+    """
+    k = math.ceil(RAMP_STEPS_PER_US * omega / slew)
+    while omega / (k / RAMP_STEPS_PER_US) > slew:
+        k += 1
+    while k > 1 and omega / ((k - 1) / RAMP_STEPS_PER_US) <= slew:
+        k -= 1
+    return k / RAMP_STEPS_PER_US
+
+
+def omega_t_to_read(time: float, omega: float, t_ramp: float = 0.0) -> float:
+    """
+    The smallest pulse area ``ΩT``, in rad, whose pulse lasts until ``time`` µs (#810).
+
+    A readout time ``t`` is read when it is at most the pulse's duration,
+    ``t <= ΩT/Ω + t_ramp`` (``t_ramp = 0`` for the square pulse), the sum
+    :class:`Settings` and the map compare, in ``float64``.  In exact
+    arithmetic the bound is ``ΩT >= Ω (t − t_ramp)``.  Each operation rounds,
+    though: at ``Ω = 4π`` rad/µs, ``(Ω t)/Ω`` is one ulp below ``t`` for 10 of
+    the 200 times ``0.05, 0.10, …, 10`` µs (2.75 µs among them), and a
+    suggestion of ``Ω t`` would be refused again.  So the value starts at the
+    rounded ``Ω (t − t_ramp)``, steps up one double at a time while the bound,
+    evaluated as the check evaluates it, still fails, and down while the
+    double below it still passes.  ``ΩT/Ω`` and the sum round monotonically,
+    so every ``ΩT`` at or above the result passes too.
+
+    Parameters
+    ----------
+    time:
+        The last readout time in µs, ``> t_ramp``.
+    omega:
+        Rabi frequency Ω in rad/µs, finite and ``> 0``.
+    t_ramp:
+        Edge of a ramped drive in µs, ``0`` for the square pulse.
+    """
+
+    def reads(area: float) -> bool:
+        return not time > area / omega + t_ramp
+
+    area = omega * (time - t_ramp)
+    while not reads(area):
+        area = math.nextafter(area, math.inf)
+    while reads(below := math.nextafter(area, 0.0)) and below > 0:
+        area = below
+    return area
+
+
+def device_preset(device: str, omega: float) -> dict[str, Any]:
+    """
+    The :class:`Settings` fields ``--device`` sets, for a run at Rabi frequency ``omega``.
+
+    ``"aquila"``, from *Hardware realism* in ``docs/rydberg-model.md``:
+
+    * ``readout_error``: ``(0.01, 0.08)``, ground read as excited and
+      excited read as ground;
+    * ``position_jitter``: ``0.2`` µm;
+    * ``encoding``: ``"global-drive"`` with ``t_ramp`` the longer of the
+      edge at the slew bound, :func:`ramp_at_slew_bound` of Ω and
+      ``omega_slew_max`` = 400 rad/µs², and ``min_time_step``, the 0.05 µs
+      between two waveform points (#836): an edge is one linear segment
+      between two points, so it lasts at least that whatever the slope.
+      ``Ω/400 <= 15.8/400 = 0.0395`` µs, so the step binds and the edge is
+      ``0.05`` µs at every ``Ω <= 15.8`` rad/µs, the reference Ω among
+      them (#838).  Earlier preset runs used ``Ω/250`` rounded up, the
+      datasheet's slew bound (#824): ``0.0503`` µs at the reference Ω and
+      ``0.0632`` µs at ``Ω = 15.8``, and from #836 on at least ``0.05`` µs.
+      :data:`AQUILA_RAMP_SEGMENTS` (32) segments per edge;
+    * ``shots``: ``100``.
+
+    It does not set ``levels`` or ``jitter_samples``: the resolution of the
+    device's pattern was never verified, and the number of displaced
+    registers is a Monte Carlo choice, not a device value, so a run states
+    both, as without the preset ("Device realism" in the module docstring).
+    Nor does it set ``n_steps``, whose default it was checked against
+    (*Step counts* there).
+
+    Raises
+    ------
+    ValueError
+        For a ``device`` not in :data:`DEVICES`.
+    """
+    if device not in DEVICES:
+        raise ValueError(f"device must be one of {list(DEVICES)}; got {device!r}.")
+    limits = DEVICES[device]
+    return {
+        "readout_error": AQUILA_READOUT_ERROR,
+        "position_jitter": AQUILA_POSITION_JITTER,
+        "encoding": "global-drive",
+        "t_ramp": max(ramp_at_slew_bound(omega, limits.omega_slew_max), limits.min_time_step),
+        "n_ramp_segments": AQUILA_RAMP_SEGMENTS,
+        "shots": AQUILA_SHOTS,
+    }
 
 
 @dataclass(frozen=True)
@@ -467,10 +1593,18 @@ class Settings:
     """
     Every setting of a run; recorded in each line as ``settings``.
 
+    The counts (``n_atoms``, ``shots``, ``hidden``, ``circuit_layers``,
+    ``n_splits``, ``max_folds``, ``validation_folds``, ``max_epochs``,
+    ``batch_size``, ``patience``, ``n_trials``, ``inner_folds`` and
+    ``max_separation_rows``) are each a :class:`numbers.Integral` other than
+    ``bool`` (a NumPy integer is stored as given), or ``None`` where stated,
+    within the bound given below.  A count whose bound binds only with an arm
+    or with tuning must still be an integer without it (#638).
+
     Attributes
     ----------
     n_atoms:
-        Atoms ``N`` of the chain: the number of PCA components, of inputs
+        Atoms ``N >= 1`` of the array: the number of PCA components, of inputs
         and of qubits of arm D.  At most :data:`~hqnn_forge.rydberg.MAX_ATOMS`
         (10) with arm A or B, the Rydberg maps' limit, and at most
         :data:`~hqnn_forge.encoding.AUTO_BACKPROP_MAX_QUBITS` (12) with arm
@@ -487,29 +1621,111 @@ class Settings:
     omega:
         Rabi frequency Ω in rad/µs.  Default: the reference ``4π``.
     omega_t:
-        Pulse area ``ΩT``, the same at every grid point.  Default π.
+        Pulse area ``ΩT`` in rad, the same at every grid point, a finite
+        number ``> 0`` (no ``bool``), stored as a float; ``--omega-t``.
+        Default π.  ``T = omega_t / omega``; a longer pulse reads later
+        (``readout_times``) but at the same ``n_steps`` takes longer steps,
+        and some statements of ``docs/rydberg-model.md`` hold for ``π`` only
+        (*A longer pulse* and the items after it under "Readout times" in the
+        module docstring, #810).
     c6:
         ``C6`` in rad/µs · µm⁶.
     v_over_omega, gamma_over_omega:
-        The values whose product is the grid; ``V/Ω > 0``, ``γ/Ω >= 0``.
+        The values whose product is the grid, each finite; ``V/Ω > 0``,
+        ``γ/Ω >= 0``.
+    geometries:
+        A non-empty tuple of distinct :data:`GEOMETRIES`, each run over the
+        whole grid.  Default ``("chain",)``.  With arm A or B, ``"ring"``
+        needs ``n_atoms >= 3`` and ``"grid"`` a shape :func:`grid_shape`
+        accepts.
+    grid_cols:
+        Columns of the grid geometry, ``None`` for the default shape of
+        :func:`grid_shape`; only with ``"grid"`` in ``geometries``.
     n_steps:
-        Solver steps of every map with ``γ > 0``.
+        Solver steps of every map with ``γ > 0``: the square pulse's count
+        over the whole pulse ``T``, which a global drive's plateau keeps and
+        its short edge segments scale down (*Step counts* in the module
+        docstring).  Not scaled with ``omega_t``: ``200 · omega_t/π`` keeps
+        the step of the default (#810).
     shots:
-        ``None`` for exact features, or the bitstrings per sample.
+        ``None`` for exact features, or the bitstrings per sample (``>= 1``),
+        each feature matrix drawn from a stream of its own ("Measurement" in the
+        module docstring).
+    readout_error:
+        ``None`` (default) for a readout without error, or the detection
+        error ``(p01, p10)`` of every atom of arms A and B and every qubit of
+        arm D: ``p01`` = P(read 1 | state 0), ``p10`` = P(read 0 | state 1),
+        each a number in ``[0, 1]`` (the rule of
+        :func:`hqnn_forge.noise.validate_readout_error`), stored as a tuple of
+        two floats.  "Device realism" in the module docstring.
+    position_jitter, jitter_samples:
+        ``σ`` in µm, a finite number ``>= 0`` (default ``0.0``: fixed
+        positions), and ``K``, the number of displaced registers, an integer
+        ``>= 1``, required with ``σ > 0`` and refused with ``σ = 0``, as by
+        :class:`~hqnn_forge.rydberg.RydbergFeatureMap`.  The displacements
+        are drawn from :func:`jitter_seed`.
+    encoding:
+        A value of :data:`ENCODINGS`: ``"square"`` (default,
+        :class:`~hqnn_forge.rydberg.PulseEncoding`) or ``"global-drive"``
+        (:class:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding`), built by
+        :func:`pulse_encoding`.
+    levels, t_ramp, n_ramp_segments:
+        The global drive's pattern resolution ``L``, an integer ``>= 2`` or
+        :data:`CONTINUOUS` (``h_i = σ(x_i)``, the library's ``levels=None``);
+        its edge in µs, a finite number in ``[0, T]`` with
+        ``T = omega_t / omega``; and its segments per edge, an integer
+        ``>= 1``, required with ``t_ramp > 0`` and refused with
+        ``t_ramp = 0``.  ``levels`` and ``t_ramp`` have no default and are
+        required with ``"global-drive"``; all three are refused with
+        ``"square"``.  ``None`` means not given.
+    device:
+        ``None`` (default) or a key of :data:`DEVICES`.  The preset's fields
+        (:func:`device_preset`) must hold its values, and the pulse must
+        keep the device's limits: a violation of any of them, named by
+        :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`,
+        is refused.  With arm A or B, so must the nominal register of every
+        geometry and ``V/Ω``: a violation of ``min_spacing``, ``region`` or
+        ``min_row_spacing``,
+        named by :meth:`~hqnn_forge.rydberg.AtomRegister.device_violations`
+        with its grid point, is refused too.  So must every program of
+        ``readout_times`` (:meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`),
+        also once the SDK's ``discretize`` has rounded its times to Aquila's
+        1 ns ``timeResolution`` (#853), and so must the pulse (#857).
+    readout_times:
+        ``None`` (default): every map of arms A and B reads once, at the
+        end of its pulse.  Or ``n_t >= 1`` strictly increasing times in µs
+        from the start of the drive, each a finite number ``>= 0`` (no
+        ``bool``), at most the duration of the pulse (``T = omega_t / omega``,
+        ``T + t_ramp`` with a ramped drive) and, with a ramp, at least
+        ``2 t_ramp``: the form and the bounds of
+        :class:`~hqnn_forge.rydberg.RydbergFeatureMap`'s ``readout_times``
+        (#804), stored as a tuple of floats.  The maps then read at each, and
+        their features are ``n_t`` blocks of ``N`` (of ``N + N(N−1)/2`` with
+        ``correlations``), time-major ("Readout times" in the module
+        docstring).  The times never change the pulse: a later time needs a
+        larger ``omega_t`` (#805).
+    correlations:
+        ``False`` (default): every map of arms A and B reads ``⟨n_i⟩``.
+        ``True`` (``--correlations``, #820): each readout also holds the pair
+        correlations ``⟨n_i n_j⟩``, ``i < j``, the map's ``correlations``, so
+        a block of ``N + N(N−1)/2`` ("Pair correlations" in the module
+        docstring).  A ``bool``, as the map takes it.
     arms:
         A subset of :data:`ARMS`.
     hidden:
-        Hidden width of the MLP head.
+        Hidden width of the MLP head, ``>= 1``.
     standardise:
         Whether every head except ``D-hybrid``'s sees its features
         standardised on the fold's real training rows (step 4 of the
         module docstring) or as the map returns them.  Default ``True``.
     circuit_layers:
-        Variational layers of arm D's circuit.
+        Variational layers of arm D's circuit, ``>= 1`` with arm D.
     n_splits, max_folds:
-        Outer folds, and how many of them are run (``None``: all).
+        Outer folds, ``>= 2``, and how many of them are run, in
+        ``[1, n_splits]`` (``None``: all).
     validation_folds:
-        One ``validation_folds``-th of a training part is the validation split.
+        One ``validation_folds``-th of a training part is the validation
+        split, ``>= 2``.
     loss:
         A key of :data:`LOSSES`.
     lr, max_epochs, batch_size, patience:
@@ -520,10 +1736,15 @@ class Settings:
         (``--patience 0``, recorded as ``null``; a negative ``--patience`` is a
         command-line error).
     n_trials, inner_folds, search_space:
-        The tuning budget (0 trials: no tuning) and its search space; its
-        values are held to the bounds above.
+        The tuning budget, ``>= 0`` (0 trials: no tuning), its inner folds,
+        ``>= 2`` with ``n_trials >= 1``, and its search space; its values are
+        held to the bounds above.
     n_samples:
         Samples of the positive control.
+    drop_duplicates:
+        Load Iranian Churn without the 300 rows that repeat an earlier one
+        (``Data`` in the module docstring).  No effect on the other
+        datasets.  Default ``False``, the file as published.
     random_state:
         Root seed of every split, draw, initialisation and batch order.
     max_separation_rows:
@@ -541,8 +1762,20 @@ class Settings:
     c6: float = DEFAULT_C6
     v_over_omega: tuple[float, ...] = (0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0)
     gamma_over_omega: tuple[float, ...] = (0.0, 0.1, 1.0, 10.0)
+    geometries: tuple[str, ...] = ("chain",)
+    grid_cols: int | None = None
     n_steps: int = 200
     shots: int | None = None
+    readout_error: tuple[float, float] | None = None
+    position_jitter: float = 0.0
+    jitter_samples: int | None = None
+    encoding: str = "square"
+    levels: int | str | None = None
+    t_ramp: float | None = None
+    n_ramp_segments: int | None = None
+    device: str | None = None
+    readout_times: tuple[float, ...] | None = None
+    correlations: bool = False
     arms: tuple[str, ...] = ARMS
     hidden: int = 8
     standardise: bool = True
@@ -561,50 +1794,108 @@ class Settings:
         default_factory=lambda: {"lr": (0.003, 0.01, 0.03), "batch_size": (32, 128)}
     )
     n_samples: int = 600
+    drop_duplicates: bool = False
     random_state: int = 0
     max_separation_rows: int | None = 2000
     separation_seed: int = 0
 
     def __post_init__(self) -> None:
+        # First: T = omega_t / omega enters the checks of the ramp and the readout times.
+        if not _positive_real(self.omega_t):
+            raise ValueError(
+                f"omega_t, the pulse area ΩT, must be a finite number > 0 (rad); "
+                f"got {self.omega_t!r}."
+            )
+        object.__setattr__(self, "omega_t", float(self.omega_t))
         # The limit of the Rydberg maps, arm D's register and arm D's depth bind only where
         # those arms run.
         bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
         if "D" in self.arms:
             bounds.append(AUTO_BACKPROP_MAX_QUBITS)
-        if self.n_atoms < 1 or (bounds and self.n_atoms > min(bounds)):
+        # A count is a numbers.Integral, not a bool (#638): NaN and floats fail the type check,
+        # where a comparison with the bound would let NaN through.  A bound that binds only with
+        # an arm or with tuning leaves the type check in place.
+        if not _positive_integer(self.n_atoms) or (bounds and self.n_atoms > min(bounds)):
             raise ValueError(
                 f"n_atoms must be >= 1, <= {MAX_ATOMS} with arm A or B and "
-                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms}."
+                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms!r}."
             )
-        if self.shots is not None and self.shots < 1:
-            raise ValueError(f"shots must be None or >= 1; got {self.shots}.")
-        if self.hidden < 1:
-            raise ValueError(f"hidden must be >= 1; got {self.hidden}.")
-        if "D" in self.arms and self.circuit_layers < 1:
-            raise ValueError(f"circuit_layers must be >= 1; got {self.circuit_layers}.")
+        if self.shots is not None and not _positive_integer(self.shots):
+            raise ValueError(f"shots must be >= 1 or None; got {self.shots!r}.")
+        if not isinstance(self.correlations, bool):
+            # A TypeError, as the map raises it; named before any dataset is loaded.
+            raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
+        if not _positive_integer(self.hidden):
+            raise ValueError(f"hidden must be >= 1; got {self.hidden!r}.")
+        layers = self.circuit_layers
+        if not _integer(layers) or ("D" in self.arms and layers < 1):
+            raise ValueError(
+                f"circuit_layers must be an integer, >= 1 with arm D; got {layers!r}."
+            )
         # Also where tuning overrides them: a refused default should not depend on --trials.
         defaults = self.defaults
         for key, (predicate, bound) in TRAINING_SETTING_RULES.items():
             value = defaults[key]
             if not predicate(value):
                 raise ValueError(f"{key} must be {bound}; got {value!r}.")
-        if not self.v_over_omega or min(self.v_over_omega) <= 0:
-            raise ValueError(f"v_over_omega needs values > 0; got {self.v_over_omega}.")
-        if not self.gamma_over_omega or min(self.gamma_over_omega) < 0:
-            raise ValueError(f"gamma_over_omega needs values >= 0; got {self.gamma_over_omega}.")
+        # isfinite first: a comparison with NaN is false, so NaN would pass either bound.
+        if not self.v_over_omega or not all(math.isfinite(v) and v > 0 for v in self.v_over_omega):
+            raise ValueError(f"v_over_omega needs finite values > 0; got {self.v_over_omega}.")
+        if not self.gamma_over_omega or not all(
+            math.isfinite(g) and g >= 0 for g in self.gamma_over_omega
+        ):
+            raise ValueError(
+                f"gamma_over_omega needs finite values >= 0; got {self.gamma_over_omega}."
+            )
         unknown = sorted(set(self.arms) - set(ARMS))
         if unknown or not self.arms:
             raise ValueError(f"arms must be a non-empty subset of {list(ARMS)}; got {self.arms}.")
+        geometries = tuple(self.geometries)
+        if (
+            not geometries
+            or not set(geometries) <= set(GEOMETRIES)
+            or len(set(geometries)) != len(geometries)
+        ):
+            raise ValueError(
+                f"geometries must be distinct values of {list(GEOMETRIES)}, at least one; "
+                f"got {self.geometries}."
+            )
+        if self.grid_cols is not None and "grid" not in geometries:
+            raise ValueError(
+                f"grid_cols is the shape of the grid geometry; got grid_cols={self.grid_cols} "
+                f"with geometries {self.geometries}."
+            )
+        # Like the atom limits, the shapes bind only where a Rydberg map is built.
+        if {"A", "B"} & set(self.arms):
+            if "ring" in geometries and self.n_atoms < 3:
+                raise ValueError(
+                    f"the ring geometry needs n_atoms >= 3 (a ring of {self.n_atoms} is a "
+                    f"chain); got {self.n_atoms}."
+                )
+            if "grid" in geometries:
+                grid_shape(self.n_atoms, self.grid_cols)
         if self.loss not in LOSSES:
             raise ValueError(f"loss must be one of {sorted(LOSSES)}; got {self.loss!r}.")
-        if self.n_splits < 2 or self.validation_folds < 2:
-            raise ValueError("n_splits and validation_folds must be >= 2.")
-        if self.max_folds is not None and not 1 <= self.max_folds <= self.n_splits:
-            raise ValueError(f"max_folds must lie in [1, {self.n_splits}]; got {self.max_folds}.")
-        if self.n_trials < 0:
-            raise ValueError(f"n_trials must be >= 0; got {self.n_trials}.")
-        if self.n_trials and self.inner_folds < 2:
-            raise ValueError(f"inner_folds must be >= 2; got {self.inner_folds}.")
+        for name, folds in (
+            ("n_splits", self.n_splits),
+            ("validation_folds", self.validation_folds),
+        ):
+            if not (_integer(folds) and folds >= 2):
+                raise ValueError(f"{name} must be >= 2; got {folds!r}.")
+        max_folds = self.max_folds
+        if max_folds is not None and not (
+            _positive_integer(max_folds) and max_folds <= self.n_splits
+        ):
+            raise ValueError(
+                f"max_folds must lie in [1, {self.n_splits}] or be None; got {max_folds!r}."
+            )
+        if not (_integer(self.n_trials) and self.n_trials >= 0):
+            raise ValueError(f"n_trials must be >= 0; got {self.n_trials!r}.")
+        inner = self.inner_folds
+        if not _integer(inner) or (self.n_trials and inner < 2):
+            raise ValueError(
+                f"inner_folds must be an integer, >= 2 with n_trials >= 1; got {inner!r}."
+            )
         untunable = sorted(set(self.search_space) - TUNABLE)
         if untunable:
             raise ValueError(f"{untunable} cannot be tuned; choose from {sorted(TUNABLE)}.")
@@ -625,6 +1916,340 @@ class Settings:
                 f"max_separation_rows must be an integer >= {MIN_SEPARATION_ROWS} or None; "
                 f"got {rows!r}."
             )
+        self._check_realism()
+
+    def _check_realism(self) -> None:
+        """
+        The detection error, the jitter, the encoding and the device ("Device realism").
+
+        Each value as :class:`~hqnn_forge.rydberg.RydbergFeatureMap` and its
+        encodings would take it, checked here so that a refused run names
+        the field before any dataset is loaded; then the combinations: ``K``
+        only with jitter, the global drive's settings only with it, and a
+        device's preset values and limits.  ``readout_error`` is stored as a
+        tuple of two floats.
+        """
+        object.__setattr__(self, "readout_error", validate_readout_error(self.readout_error))
+        sigma = self.position_jitter
+        if not (
+            isinstance(sigma, numbers.Real)
+            and not isinstance(sigma, bool)
+            and math.isfinite(sigma)
+            and sigma >= 0
+        ):
+            raise ValueError(f"position_jitter must be a finite number >= 0 (µm); got {sigma!r}.")
+        count = self.jitter_samples
+        if sigma == 0 and count is not None:
+            raise ValueError(
+                f"jitter_samples is the number of displaced registers of the position jitter; "
+                f"got jitter_samples={count!r} with position_jitter={sigma!r}."
+            )
+        if sigma > 0 and count is None:
+            raise ValueError(
+                f"jitter_samples is required with position_jitter > 0: no number of displaced "
+                f"registers is assumed; got position_jitter={sigma!r} without it."
+            )
+        if count is not None and not _positive_integer(count):
+            raise ValueError(f"jitter_samples must be an integer >= 1; got {count!r}.")
+        if self.encoding not in ENCODINGS:
+            raise ValueError(f"encoding must be one of {list(ENCODINGS)}; got {self.encoding!r}.")
+        drive = {
+            "levels": self.levels,
+            "t_ramp": self.t_ramp,
+            "n_ramp_segments": self.n_ramp_segments,
+        }
+        if self.encoding == "square":
+            for name, value in drive.items():
+                if value is not None:
+                    raise ValueError(
+                        f"{name} is a setting of the global-drive encoding; got {name}={value!r} "
+                        f"with encoding='square'."
+                    )
+        else:
+            self._check_global_drive()
+        self._check_readout_times()
+        if self.device is not None:
+            self._check_device()
+
+    def _check_readout_times(self) -> None:
+        """
+        ``readout_times`` as :class:`~hqnn_forge.rydberg.RydbergFeatureMap` takes them (#804).
+
+        A tuple or a list of finite numbers ``>= 0``, at least one, strictly
+        increasing, each at most the duration of the pulse, ``T + t_ramp``
+        (``t_ramp = 0`` for the square pulse), the same sum as the maps'
+        ``evolution_time`` and the line's ``evolution_time_us``, and with a
+        ramp at least ``2 t_ramp``, the program of both edges without a
+        plateau; stored as a tuple of floats.  Checked here, after the
+        encoding, so that a refused run names the field and the index before
+        any dataset is loaded.
+
+        A time after the pulse is refused naming ``--omega-t`` and
+        :func:`omega_t_to_read` of the last time, ``ΩT_min``.  Under a
+        ``device`` of :data:`DEVICES` the refusal also says when the pulse of
+        ``ΩT_min`` breaks the device's ``duration_max`` (#819), which
+        :meth:`_check_device` would refuse next: its whole duration is
+        ``ΩT_min/Ω + t_ramp`` µs, the same ``float64`` operations as ``T +
+        t_ramp`` of the encoding (``t = ΩT/Ω``) that
+        :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`
+        compares, and the message is that method's.  ``ΩT/Ω + t_ramp`` rounds
+        monotonically in ``ΩT``, and ``ΩT_min`` is the smallest area that
+        reads the time, so every area that reads it lasts at least as long:
+        when ``ΩT_min``'s pulse exceeds the bound, no ``--omega-t`` reads the
+        time on that device.  ``ΩT`` changes no other bound of the pulse, nor
+        the register.
+        """
+        times = self.readout_times
+        if times is None:
+            return
+        if not isinstance(times, (tuple, list)):
+            # A TypeError, as the map raises it.
+            raise TypeError(
+                f"readout_times must be None or a tuple or list of times in µs; got {times!r}."
+            )
+        if not times:
+            raise ValueError(
+                "readout_times must hold at least one time; leave it out (None) to read once, "
+                "at the end of the pulse."
+            )
+        for k, t in enumerate(times):
+            if not (
+                isinstance(t, numbers.Real)
+                and not isinstance(t, bool)
+                and math.isfinite(t)
+                and t >= 0
+            ):
+                raise ValueError(
+                    f"readout_times[{k}] must be a finite number >= 0 (µs); got {t!r}."
+                )
+        for k in range(1, len(times)):
+            if times[k] <= times[k - 1]:
+                raise ValueError(
+                    f"readout_times must be strictly increasing; got readout_times[{k - 1}]="
+                    f"{times[k - 1]!r} and readout_times[{k}]={times[k]!r}."
+                )
+        # None with the square pulse, which _check_realism has already required.
+        t_ramp = 0.0 if self.t_ramp is None else float(self.t_ramp)
+        duration = self.evolution_time + t_ramp
+        for k, t in enumerate(times):
+            if t > duration:
+                last = len(times) - 1
+                needed = omega_t_to_read(float(times[last]), self.omega, t_ramp)
+                device = self.device
+                limits = DEVICES.get(device) if isinstance(device, str) else None
+                bound = ""
+                # The whole pulse of ``needed``, as the encoding's ``T + t_ramp`` is computed.
+                longer = needed / self.omega + t_ramp
+                if limits is not None and longer > limits.duration_max:
+                    bound = (
+                        f"  device={device!r} refuses that pulse (duration_max: T + t_ramp = "
+                        f"{longer:.6g} µs exceeds {limits.duration_max:.6g} µs), and every "
+                        f"larger omega_t lasts at least as long: no --omega-t reads until "
+                        f"readout_times[{last}] under device={device!r}."
+                    )
+                raise ValueError(
+                    f"readout_times[{k}] must be at most the duration of the pulse, "
+                    f"{duration!r} µs (T = omega_t / omega = {self.evolution_time!r}, plus "
+                    f"t_ramp with a ramp); got {t!r}.  The readout times never change the "
+                    f"pulse: a later time needs a longer one, --omega-t (Settings.omega_t) of "
+                    f"at least {needed!r} to read until readout_times[{last}] = "
+                    f"{times[last]!r} µs.{bound}"
+                )
+            if t < 2 * t_ramp:
+                raise ValueError(
+                    f"readout_times[{k}] must be at least 2 * t_ramp = {2 * t_ramp!r} µs, the "
+                    f"program of both edges without a plateau; got {t!r}."
+                )
+        object.__setattr__(self, "readout_times", tuple(float(t) for t in times))
+
+    def _check_global_drive(self) -> None:
+        """``levels``, ``t_ramp`` and ``n_ramp_segments`` of ``encoding="global-drive"``."""
+        levels = self.levels
+        if levels is None:
+            raise ValueError(
+                "levels is required with encoding='global-drive', without a default: the "
+                "resolution of a device's pattern was never verified (docs/rydberg-model.md), "
+                f"so a run states it, an integer >= 2 or {CONTINUOUS!r}."
+            )
+        if levels != CONTINUOUS and not (_integer(levels) and int(levels) >= 2):
+            raise ValueError(f"levels must be an integer >= 2 or {CONTINUOUS!r}; got {levels!r}.")
+        t_ramp = self.t_ramp
+        if t_ramp is None:
+            raise ValueError(
+                "t_ramp is required with encoding='global-drive', without a default (0 is the "
+                "square pulse)."
+            )
+        T = self.evolution_time
+        if not (
+            isinstance(t_ramp, numbers.Real)
+            and not isinstance(t_ramp, bool)
+            and math.isfinite(t_ramp)
+            and 0 <= t_ramp <= T
+        ):
+            raise ValueError(
+                f"t_ramp must be a finite number in [0, T] µs, T = omega_t / omega = {T!r}, so "
+                f"that the pulse keeps its area; got {t_ramp!r}."
+            )
+        segments = self.n_ramp_segments
+        if t_ramp == 0 and segments is not None:
+            raise ValueError(
+                f"n_ramp_segments is used only with t_ramp > 0; got "
+                f"n_ramp_segments={segments!r} with t_ramp={t_ramp!r}."
+            )
+        if t_ramp > 0 and segments is None:
+            raise ValueError(
+                f"n_ramp_segments is required with t_ramp > 0: each edge is evolved as that many "
+                f"constant segments, and no count is assumed; got t_ramp={t_ramp!r} without it."
+            )
+        if segments is not None and not _positive_integer(segments):
+            raise ValueError(f"n_ramp_segments must be an integer >= 1; got {segments!r}.")
+
+    def _check_device(self) -> None:
+        """
+        A device's preset values (:func:`device_preset`), then its limits.
+
+        On the pulse, and with arm A or B on the programs of the readout
+        times (:meth:`_check_programs`) and on the register of every grid point.
+
+        The pulse is checked with its own
+        :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`,
+        and, when it passes, also as the device runs it (#857), as
+        :meth:`_check_programs` checks a program (#853): Ω's points as
+        :func:`~hqnn_forge.rydberg.to_braket_ahs` exports them, each time
+        rounded as the SDK's ``discretize`` rounds it to Aquila's 1 ns
+        ``timeResolution``, :func:`~hqnn_forge.rydberg.shortest_drive_step`
+        (in µs, compared with ``min_time_step`` exactly, as its docstring
+        derives).  The run is refused when two points of Ω are then less than
+        ``min_time_step`` apart, naming Ω, exact, and that step.  The preset's
+        edge is 0.05 µs, so the pulse's points are on the grid when ``T`` is
+        (``T + t_ramp = 0.3`` µs at the reference Ω), but ``T = ΩT/Ω`` is
+        another duration at every Ω: at ``Ω = π/0.2035`` rad/µs (``ΩT = π``,
+        ``T = 0.2035`` µs) the falling edge, from ``0.051 + 0.2035`` to
+        ``0.051 + 0.2535`` µs, has both ends half way between two ns and
+        becomes 49 ns.  This is checked whatever the readout times and arms,
+        as the pulse's other bounds are; it is the pulse a run without
+        readout times reads.
+        """
+        device = self.device
+        if device not in DEVICES:
+            raise ValueError(f"device must be None or one of {list(DEVICES)}; got {device!r}.")
+        for name, value in device_preset(device, self.omega).items():
+            if getattr(self, name) != value:
+                raise ValueError(
+                    f"device={device!r} sets {name}={value!r}; got {name}={getattr(self, name)!r}."
+                )
+        encoding = pulse_encoding(self)
+        assert isinstance(encoding, GlobalDrivePulseEncoding)
+        limits = DEVICES[device]
+        violations = encoding.device_violations(limits)
+        if not violations and (step := shortest_drive_step(encoding)) < limits.min_time_step:
+            violations = [
+                (
+                    f"min_time_step: at Ω = {self.omega!r} rad/µs, two points of Ω are {step:g} "
+                    "µs apart once the SDK's discretize rounds the exported pulse's times to "
+                    f"Aquila's 1 ns timeResolution, below {limits.min_time_step:.6g} µs"
+                )
+            ]
+        if violations:
+            raise ValueError(
+                f"device={device!r} refuses the pulse of every grid point (Ω, T and t_ramp are "
+                f"settings of the run, the same at each): {'; '.join(violations)}."
+            )
+        # The register changes with the geometry and V/Ω (not γ/Ω), and is built only where
+        # arm A or B runs, as the shapes above are checked; so are the readout programs.
+        if not {"A", "B"} & set(self.arms):
+            return
+        self._check_programs(device)
+        refused = [
+            f"{geometry} at V/Ω = {v:g}: {'; '.join(found)}"
+            for geometry in self.geometries
+            for v in self.v_over_omega
+            if (found := atom_register(self, geometry, v).device_violations(DEVICES[device]))
+        ]
+        if refused:
+            points = "grid point" if len(refused) == 1 else "grid points"
+            raise ValueError(
+                f"device={device!r} refuses the register of {len(refused)} {points}, at its "
+                f"nominal positions (the position jitter is the device's own spread about "
+                f"them, not a setting): {'; '.join(refused)}."
+            )
+
+    def _check_programs(self, device: str) -> None:
+        """
+        Every program of ``readout_times`` against the device's limits (#805).
+
+        A device reads destructively, so time ``t_k`` is a run of its own,
+        the program of :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.programs`
+        (#804): the ramped drive with both edges kept and the plateau
+        shortened to last ``t_k``.  Each is checked with its own
+        :meth:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding.device_violations`,
+        and the run is refused naming the time of every program that breaks a
+        bound.  The programs depend on Ω, ``T``, ``t_ramp`` and the times
+        alone, settings of the run, so they are the same at every grid point,
+        as the pulse is: they are read off the map of the first one.  A
+        program differs from the pulse only in a shorter plateau, so after the
+        pulse's own check the one bound of :data:`DEVICES` it can break is
+        ``min_time_step``, by a plateau ``t_k − 2 t_ramp`` between 0 and
+        0.05 µs (#836).
+
+        A device runs a program as the SDK's ``discretize`` rounds it, each
+        time of Ω to Aquila's 1 ns ``timeResolution`` on its own, which can
+        take 1 ns off a step whose two ends lie half way between two ns
+        (*The drive on the device's grid* in
+        :mod:`hqnn_forge.rydberg.braket_ahs`, #842).  So a program that
+        passes ``device_violations`` is also checked as
+        :func:`~hqnn_forge.rydberg.to_braket_ahs` exports it and the device
+        rounds it, :func:`~hqnn_forge.rydberg.shortest_drive_step` (in µs,
+        and compared with ``min_time_step`` exactly, as its docstring
+        derives), and refused when two points of its Ω are then less than
+        ``min_time_step`` apart, naming that step (#853): read at 0.1505 µs
+        at the reference Ω, the falling edge from ``0.051 + 0.1005`` to
+        ``0.051 + 0.1505`` µs becomes 49 ns.  Only that bound: a step of at
+        least ``min_time_step − 1`` ns at ``Ω <= omega_max`` has a slope of
+        at most ``15.8/0.049 = 322 <= 400`` rad/µs², and no two points of
+        different Ω, the ends of an edge of 0.05 µs, round to one ns.
+        Readout times off the 1 ns grid are not refused as such: the device
+        runs most of them as written (372 of the 400 times ``0.15 + 0.0005 k``
+        µs at the reference Ω).
+        """
+        if self.readout_times is None:
+            return
+        programs = feature_map(
+            self,
+            self.v_over_omega[0],
+            self.gamma_over_omega[0],
+            interactions=False,
+            geometry=self.geometries[0],
+        ).programs()
+        limits = DEVICES[device]
+        refused = []
+        for k, (t, program) in enumerate(zip(self.readout_times, programs, strict=True)):
+            assert isinstance(program, GlobalDrivePulseEncoding)
+            found = program.device_violations(limits)
+            if not found and (step := shortest_drive_step(program)) < limits.min_time_step:
+                found = [
+                    (
+                        f"min_time_step: two points of Ω are {step:g} µs apart "
+                        "once the SDK's discretize rounds the exported program's times to "
+                        f"Aquila's 1 ns timeResolution, below {limits.min_time_step:.6g} µs"
+                    )
+                ]
+            if found:
+                refused.append(f"readout_times[{k}] = {t:g} µs: {'; '.join(found)}")
+        if refused:
+            times = "readout time" if len(refused) == 1 else "readout times"
+            raise ValueError(
+                f"device={device!r} refuses the programs of {len(refused)} {times} at every "
+                f"grid point (Ω, T, t_ramp and the readout times are settings of the run, the "
+                f"same at each): {'; '.join(refused)}."
+            )
+
+    @property
+    def grid_shape(self) -> tuple[int, int] | None:
+        """``(rows, cols)`` of the grid geometry (:func:`grid_shape`), ``None`` without it."""
+        if "grid" not in self.geometries:
+            return None
+        return grid_shape(self.n_atoms, self.grid_cols)
 
     @property
     def evolution_time(self) -> float:
@@ -642,9 +2267,24 @@ class Settings:
         }
 
     def as_dict(self) -> dict[str, Any]:
-        """Every field as plain data."""
+        """
+        Every field as plain data; ``readout_times`` only when given, ``correlations`` only when on.
+
+        Without readout times the record is that of a run before #805, as the
+        map's ``get_config()`` leaves the key out then (#804); without
+        correlations that of a run before #820.
+        """
         plain: dict[str, Any] = dataclasses.asdict(self)
         plain["search_space"] = {k: list(v) for k, v in self.search_space.items()}
+        plain["geometries"] = list(self.geometries)
+        if self.readout_error is not None:
+            plain["readout_error"] = list(self.readout_error)
+        if self.readout_times is None:
+            del plain["readout_times"]
+        else:
+            plain["readout_times"] = list(self.readout_times)
+        if not self.correlations:
+            del plain["correlations"]
         return plain
 
 
@@ -708,28 +2348,56 @@ class PositiveControl(NamedTuple):
     latent: FloatArray
 
 
-def product_labels(latent: npt.ArrayLike) -> IntArray:
+def product_labels(
+    latent: npt.ArrayLike, bonds: Sequence[Sequence[int]] | None = None
+) -> IntArray:
     """
-    ``y = 1`` where ``Σ_{i=0}^{N−2} z_i z_{i+1} > 0``, else 0.
+    ``y = 1`` where ``S = Σ_{(j, k) ∈ bonds} z_j z_k > 0``, else 0.
 
-    The sum runs over the bonds of an open chain: each term is the product
-    of two latent variables that sit on neighbouring atoms.
+    Each term is the product of the latent variables of two atoms that are
+    nearest neighbours.  Without ``bonds``, the bonds of an open chain,
+    ``S = Σ_{i=0}^{N−2} z_i z_{i+1}``, computed as before ``bonds`` existed;
+    :func:`nearest_neighbour_bonds` ``(N, "chain")`` gives the same labels,
+    sample by sample.
 
     Parameters
     ----------
     latent:
         Shape ``(n_samples, N)`` with ``N >= 2``; column ``i`` belongs to
         atom ``i``.
+    bonds:
+        Pairs ``(j, k)`` of distinct atoms in ``[0, N)``, at least one, for
+        instance :func:`nearest_neighbour_bonds` of a geometry.  The sum
+        runs over them in the order given.
     """
     z = np.asarray(latent, dtype=np.float64)
     if z.ndim != 2 or z.shape[1] < 2:
         raise ValueError(f"latent must have shape (n_samples, N >= 2); got {z.shape}.")
-    bonds: FloatArray = (z[:, :-1] * z[:, 1:]).sum(axis=1)
-    return (bonds > 0).astype(np.int64)
+    if bonds is None:
+        total: FloatArray = (z[:, :-1] * z[:, 1:]).sum(axis=1)
+        return (total > 0).astype(np.int64)
+    n = z.shape[1]
+    pairs = [tuple(bond) for bond in bonds]
+    if not pairs:
+        raise ValueError("bonds must hold at least one bond.")
+    if not all(
+        len(pair) == 2 and all(_integer(j) and 0 <= j < n for j in pair) and pair[0] != pair[1]
+        for pair in pairs
+    ):
+        raise ValueError(f"bonds must be pairs of distinct atoms in [0, {n}); got {pairs}.")
+    first = [int(pair[0]) for pair in pairs]
+    second = [int(pair[1]) for pair in pairs]
+    total = (z[:, first] * z[:, second]).sum(axis=1)
+    return (total > 0).astype(np.int64)
 
 
 def positive_control(
-    n_atoms: int, n_samples: int, seed: int, *, noise: float = 0.1
+    n_atoms: int,
+    n_samples: int,
+    seed: int,
+    *,
+    noise: float = 0.1,
+    bonds: Sequence[Sequence[int]] | None = None,
 ) -> PositiveControl:
     """
     A task that needs products of inputs on neighbouring atoms.
@@ -737,7 +2405,11 @@ def positive_control(
     Construction
     ------------
     ``z`` holds ``N`` independent standard normal latent variables per
-    sample, and the label is :func:`product_labels` of them.  The raw
+    sample, and the label is :func:`product_labels` of them over ``bonds``:
+    the sign of ``S = Σ_{(j, k)} z_j z_k``.  Without ``bonds``, those of the
+    open chain, ``(i, i + 1)``, and the control is the one from before
+    ``bonds`` existed, bit for bit.  The latents, the raw features and so
+    the inputs do not depend on ``bonds``: only the label does.  The raw
     features are noisy copies: latent ``i`` appears in ``m_i = 2^(N−1−i)``
     columns, each ``z_i + noise · ε`` with its own standard normal ε.  The
     columns are in the order of the latents (``m_0`` copies of ``z_0``
@@ -766,18 +2438,31 @@ def positive_control(
 
     Why a single input says nothing about the label
     -----------------------------------------------
-    Fix an atom ``i`` and flip the sign of every latent whose index has the
-    other parity.  Each bond ``(j, j+1)`` joins one index of each parity, so
-    every product ``z_j z_{j+1}`` changes sign and the label flips, while
-    ``z_i`` is unchanged and the distribution of ``z`` is the same.  Hence
-    ``P(y = 1 | z_i) = ½`` for every ``i``: the label is independent of each
-    single latent, and so of each single input.  For any functions ``g_i``,
+    This holds where the bonds are **bipartite**: where the atoms can be
+    coloured with two colours so that every bond joins one atom of each.
+    The bonds of :func:`nearest_neighbour_bonds` are: on the chain and on a
+    ring of even ``N``, colour by the parity of the index (the ring's
+    closing bond ``(N − 1, 0)`` joins an odd and an even index when ``N`` is
+    even); on a grid, atom ``k = r · cols + c`` by the parity of ``r + c``,
+    since a bond changes ``r`` or ``c`` by one.  (Not by the parity of
+    ``k``: with an even ``cols`` the column bond ``(k, k + cols)`` joins two
+    indices of one parity.)  A ring of odd ``N`` is not bipartite (below).
+
+    Fix an atom ``i`` and flip the sign of every latent of the other colour
+    than ``i``'s.  Every product ``z_j z_k`` changes sign, so ``S → −S``
+    and the label flips (``S = 0`` has probability 0), while ``z_i`` is
+    unchanged and the distribution of ``z``, independent and symmetric, is
+    the same.  Hence ``P(y = 1 | z_i) = ½`` for every ``i``: the label is
+    independent of each single latent, and so of each single input.  In
+    particular ``P(y = 1) = ½``.  For any functions ``g_i``,
 
     ::
 
         Cov( y, Σ_i g_i(x_i) ) = 0
 
-    Arm B's features are each a function of one input, so their class means
+    Arm B's features are each a function of one input (without
+    ``--correlations``; its pair columns are products of two, "Pair
+    correlations" in the module docstring), so their class means
     coincide, as those of the inputs do: the Fisher discriminant ratio of
     either is 0 in the population (on ``M`` samples it sits at its
     no-information level, about ``d · M/(n0 n1)`` for ``d`` features), and
@@ -786,9 +2471,56 @@ def positive_control(
     single-input functions, and a half-space far from the centre can isolate
     a corner in which two neighbouring inputs share a sign, so a linear head
     on such features can still score above zero.  The interactions of arm A
-    make feature ``i`` depend on ``x_{i−1}`` and ``x_{i+1}`` as well, and
-    the class means of its features differ.  The classes are balanced, so
-    SMOTE adds at most a few rows.
+    make feature ``i`` depend on the inputs of its neighbours as well
+    (``x_{i−1}`` and ``x_{i+1}`` on the chain), and the class means of its
+    features differ.  The classes are balanced, so SMOTE adds at most a few
+    rows.
+
+    A ring of odd ``N``
+    -------------------
+    Going round the ring, the colours of a bipartite colouring would have to
+    alternate ``N`` times and end where they started, which an odd ``N``
+    does not allow: every choice of signs keeps the sign of at least one
+    bond, and no flip turns ``S`` around.  What holds and what does not:
+
+    * **Odd functions of one input are still blind.**  The global flip
+      ``z → −z`` keeps every product and so every label, and maps ``z_i`` to
+      ``−z_i``: ``P(y = 1 | z_i = t) = P(y = 1 | z_i = −t)``, and
+      ``Cov(y, g(z_i)) = 0`` for every odd ``g``.  In the population input
+      ``i`` is an odd function of ``z_i`` (``π tanh`` of a centred mean of
+      copies with symmetric noise), so **the class means of every input
+      still coincide**, on any bonds.
+    * **Other functions of one input are not.**  At ``z_i = 0`` the two
+      bonds of atom ``i`` vanish, ``S`` is the sum over the open chain of
+      the other ``N − 1`` atoms, which is bipartite, and
+      ``P(y = 1 | z_i = 0) = ½``.  But ``P(y = 1) ≠ ½``: ``S = ½ zᵀ A z``
+      with ``A`` the ring's adjacency matrix, whose eigenvalues
+      ``2 cos(2πk/N)`` are not symmetric about 0 for odd ``N`` (2 is one,
+      −2 is not), so ``S`` and ``−S`` are not equally distributed.  For
+      ``N = 3`` (eigenvalues 2, −1, −1), ``S = w_1² − (w_2² + w_3²)/2`` with
+      independent standard normal ``w``, and ``w_2² + w_3²`` is exponential
+      with mean 2, so
+
+      ::
+
+          P(y = 1) = P(w_2² + w_3² < 2 w_1²) = 1 − E[e^{−w_1²}] = 1 − 1/√3 ≈ 0.423
+
+      and Imhof's formula gives 0.516, 0.4965, 0.5008 and 0.4998 for
+      ``N = 5, 7, 9, 11``.  As ``P(y = 1)`` is the mean of
+      ``P(y = 1 | z_i)``, which is ½ at ``z_i = 0``, ``P(y = 1 | z_i)`` is
+      not constant: on the triangle it is 0.397 at ``|z_0| = 0.5`` and
+      0.438 at 2.  A function of one input that is not odd can therefore
+      correlate with the label, arm B's features (functions of
+      ``σ(x_i)``) among them, and their class means need not coincide.
+      ``z_i²`` happens to be blind as well: ``S`` is quadratic, so the label
+      depends only on the direction ``z/|z|``, which is independent of
+      ``|z|`` for a standard normal ``z``, and by the ring's rotation
+      symmetry ``E[z_i² | y] = E[|z|²]/N = 1`` in both classes.
+
+    The leak shrinks with ``N`` as ``P(y = 1)`` tends to ½, and the classes
+    are not balanced either (42 % positives at ``N = 3``, so SMOTE adds more
+    rows there).  On an odd ring the control is therefore a weaker check of
+    the pipeline than on the bipartite geometries.
 
     Parameters
     ----------
@@ -801,6 +2533,10 @@ def positive_control(
         Seed of the generator the latents and the noise are drawn from.
     noise:
         Standard deviation of the noise on each copy, ``> 0``.
+    bonds:
+        The bonds of the label (:func:`product_labels`), for instance
+        :func:`nearest_neighbour_bonds` of a geometry; ``None`` for the
+        open chain's.
 
     Returns
     -------
@@ -814,7 +2550,7 @@ def positive_control(
     copies = [2 ** (n_atoms - 1 - i) for i in range(n_atoms)]
     owner = np.repeat(np.arange(n_atoms), copies)
     X = latent[:, owner] + noise * rng.standard_normal((n_samples, owner.size))
-    return PositiveControl(np.ascontiguousarray(X), product_labels(latent), latent)
+    return PositiveControl(np.ascontiguousarray(X), product_labels(latent, bonds), latent)
 
 
 def check_positive_control_atoms(n_atoms: int) -> None:
@@ -846,11 +2582,16 @@ def load_dataset(
 
     ``data_seed`` is the seed the positive control was drawn with, derived
     from ``settings.random_state``, and ``None`` for a UCI dataset, which is
-    read from ``path`` as its loader documents.
+    read from ``path`` as its loader documents.  The control's label is over
+    :func:`control_bonds` of ``settings``, the bonds of its first geometry;
+    with several geometries, :func:`run` draws the other labels itself from
+    ``data_seed``.
+    ``settings.drop_duplicates`` reaches the Iranian Churn loader only.
     """
     if name == "positive-control":
+        bonds = control_bonds(settings)
         data_seed = run_seeds(settings.random_state)["data_seed"]
-        control = positive_control(settings.n_atoms, settings.n_samples, data_seed)
+        control = positive_control(settings.n_atoms, settings.n_samples, data_seed, bonds=bonds)
         return control.X, control.y, data_seed
     loaders = {
         "iranian-churn": load_iranian_churn,
@@ -859,7 +2600,12 @@ def load_dataset(
     }
     if name not in loaders:
         raise ValueError(f"unknown dataset {name!r}; choose from {list(DATASETS)}.")
-    data = loaders[name](path, download=download)
+    if name == "iranian-churn":
+        data = load_iranian_churn(
+            path, download=download, drop_duplicates=settings.drop_duplicates
+        )
+    else:
+        data = loaders[name](path, download=download)
     return data.X, data.y, None
 
 
@@ -878,6 +2624,86 @@ def run_seeds(random_state: int) -> dict[str, int]:
         np.random.SeedSequence([random_state, _RUN_STREAM]), 3
     )
     return {"data_seed": data_seed, "shot_seed": shot_seed, "circuit_seed": circuit_seed}
+
+
+def jitter_seed(random_state: int) -> int:
+    """
+    The seed of the position jitter's displacements: a fourth seed of the run.
+
+    The fourth child of the seed sequence ``[random_state, 2^16]`` whose first
+    three children are :func:`run_seeds`: ``spawn`` numbers its children
+    ``0, 1, 2, 3`` in order, so spawning a fourth leaves the first three, and
+    every seed a run records without jitter, as they are.  Its first 32-bit
+    word, ``0 <= seed < 2³²``, as for the other seeds.
+
+    One seed per run, not per grid point, geometry or fold: arm B is computed
+    once per ``γ/Ω`` and fold and reused at every ``V/Ω`` and geometry (*The
+    grid*), so a seed that changed with them would give a reused B line
+    another ``jitter_seed`` than the A line it is paired with; and the map
+    must be a function of its config for the feature cache (#731).  Every
+    map of the run therefore displaces its atoms by the same ``K`` patterns
+    ``z_k`` (scaled by σ, at each grid point's own positions), and every fold
+    reads the same ``K`` realisations: the Monte Carlo error of ``ρ̄``, of
+    order ``1/√K``, is common to the folds and the grid points of a run, and
+    the fold spread does not contain it ("Device realism" in the module
+    docstring).
+    """
+    return _draw(np.random.SeedSequence([random_state, _RUN_STREAM]), 4)[3]
+
+
+def inputs_sha256(inputs: npt.ArrayLike) -> str:
+    """
+    SHA-256 over the shape and bytes of ``inputs`` as C-ordered float64, in hexadecimal.
+
+    The half of :func:`hqnn_forge.benchmark.fingerprint` that covers ``X``,
+    without the labels: ``sha256(repr(shape) ‖ bytes)``, the bytes in rows
+    as given and in the machine's byte order, as there.
+    """
+    contiguous = np.ascontiguousarray(inputs, dtype=np.float64)
+    digest = hashlib.sha256(repr(contiguous.shape).encode())
+    digest.update(contiguous.tobytes())
+    return digest.hexdigest()
+
+
+def shot_stream_seed(config: Mapping[str, Any], inputs: npt.ArrayLike) -> int:
+    """
+    The seed of the shot stream of one feature matrix (#523).
+
+    ::
+
+        seed = int.from_bytes(sha256(json({"config": config,
+                                           "inputs": inputs_sha256(inputs)}))[:4], "big")
+
+    with ``json`` the canonical JSON text of :func:`cache_key` (keys sorted
+    at every level, Python's default separators, no NaN), UTF-8 encoded,
+    and the first four bytes of the digest read as a big-endian unsigned
+    integer: ``0 <= seed < 2³²``.
+
+    Parameters
+    ----------
+    config:
+        The matrix's ``Representation.config``: the map's settings, the
+        number of shots, the run's ``shot_seed`` and ``"shot_stream"``.
+    inputs:
+        The input matrix handed to the map (:func:`inputs_sha256`).
+
+    Raises
+    ------
+    ValueError
+        If ``config`` has no number of shots or no integer ``shot_seed``:
+        exact features draw nothing.
+    """
+    if config.get("shots") is None or not _integer(config.get("shot_seed")):
+        raise ValueError(
+            f"a shot stream needs a config with shots and an integer shot_seed; got "
+            f"shots={config.get('shots')!r}, shot_seed={config.get('shot_seed')!r}."
+        )
+    text = json.dumps(
+        {"config": plain_data(config), "inputs": inputs_sha256(inputs)},
+        sort_keys=True,
+        allow_nan=False,
+    )
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:4], "big")
 
 
 def fold_seeds(random_state: int, dataset: str, n_splits: int) -> tuple[int, list[dict[str, int]]]:
@@ -908,6 +2734,52 @@ def preprocess(X: FloatArray, fit_rows: RowArray, n_components: int) -> FloatArr
     """
     The bounded inputs of every row of ``X``, fitted on ``fit_rows`` only.
 
+    The inputs of :func:`fit_inputs`, without the record of the PCA fit.
+    """
+    return fit_inputs(X, fit_rows, n_components)[0]
+
+
+def pca_degeneracy(normalizer: PCANormalizer) -> dict[str, Any]:
+    """
+    Whether a fitted :class:`PCANormalizer` is degenerate, as a line records it (``pca``).
+
+    Read off :attr:`PCANormalizer.eigenvalue_gaps_`, never from the text of
+    the warning :meth:`PCANormalizer.fit` emits on the same condition.  With
+    ``λ_0 ≥ λ_1 ≥ …`` the eigenvalues of the fit's covariance and ``N`` the
+    number of components:
+
+    * ``relative_gaps``: ``(λ_i − λ_{i+1}) / λ_0`` for ``i = 0 … N − 1``,
+      dimensionless and ``≥ 0`` (the eigenvalues are sorted); entries
+      ``0 … N − 2`` are among the retained components (entry ``i`` is the
+      pair of inputs ``i`` and ``i + 1``, on atoms ``i`` and ``i + 1``),
+      and entry ``N − 1`` is the gap at the cutoff to the first excluded
+      eigenvalue.  Data with exactly ``N`` raw columns has no cutoff, and
+      the list then ends at ``N − 2``.
+    * ``min_relative_gap``: the smallest of them.
+    * ``gap_threshold``: :data:`~hqnn_forge.preprocessing.EIGENVALUE_GAP_WARN`
+      (``1e-12``), the bound below which the warning is issued.
+    * ``degenerate``: ``min_relative_gap < gap_threshold``.  The components
+      of a degenerate pair are then any rotation within their eigenspace,
+      chosen by the LAPACK build, and at the cutoff which component is kept
+      at all: **which input, and so which atom, a direction of the data
+      drives is arbitrary**, and with it ``A − B``.
+    """
+    gaps = np.asarray(normalizer.eigenvalue_gaps_, dtype=np.float64)
+    return {
+        "relative_gaps": [float(g) for g in gaps],
+        "min_relative_gap": float(gaps.min()),
+        "gap_threshold": EIGENVALUE_GAP_WARN,
+        "degenerate": bool(gaps.min() < EIGENVALUE_GAP_WARN),
+    }
+
+
+def fit_inputs(
+    X: FloatArray, fit_rows: RowArray, n_components: int
+) -> tuple[FloatArray, dict[str, Any]]:
+    """
+    The bounded inputs of every row of ``X``, fitted on ``fit_rows`` only,
+    and the degeneracy of that fit (:func:`pca_degeneracy`).
+
     Each raw column is standardised by :func:`standardise_features` with
     ``fit_rows``: centred and divided by its population standard deviation
     on ``X[fit_rows]``.  A column constant on those rows, which by the rule
@@ -922,10 +2794,13 @@ def preprocess(X: FloatArray, fit_rows: RowArray, n_components: int) -> FloatArr
 
     Returns
     -------
-    numpy.ndarray
+    inputs : numpy.ndarray
         Shape ``(n_samples, n_components)``, float64, in ``(−π, π)`` (at
         the float32 precision ``PCANormalizer`` returns).  Column ``i`` is
         component ``i``, in order of decreasing variance.
+    pca : dict
+        :func:`pca_degeneracy` of the fitted normaliser.  The fit's
+        ``RuntimeWarning`` on a degenerate fit is issued as well, not hidden.
 
     Raises
     ------
@@ -933,11 +2808,25 @@ def preprocess(X: FloatArray, fit_rows: RowArray, n_components: int) -> FloatArr
         As :func:`standardise_features` (a value on ``fit_rows`` that is not
         finite, say) and :meth:`PCANormalizer.fit`.
     """
-    scaled = standardise_features(X, fit_rows)
+    inputs, pca, _ = _preprocess(X, fit_rows, n_components)
+    return inputs, pca
+
+
+def _preprocess(
+    X: FloatArray, fit_rows: RowArray, n_components: int
+) -> tuple[FloatArray, dict[str, Any], list[int]]:
+    """
+    :func:`fit_inputs`, and the raw columns its standardisation only centred.
+
+    The list is that of :func:`standardise_with_centred_columns` for the call
+    that scaled ``X``, so it names the columns of the standardisation actually
+    applied.
+    """
+    scaled, centred = standardise_with_centred_columns(X, fit_rows)
     normalizer = PCANormalizer(n_components=n_components, scale_to_pi=True)
     normalizer.fit(scaled[fit_rows])
     inputs: FloatArray = normalizer.transform(scaled).double().numpy()
-    return inputs
+    return inputs, pca_degeneracy(normalizer), centred
 
 
 @dataclass(frozen=True)
@@ -956,6 +2845,16 @@ class Split:
     n_train, n_synthetic, n_val, n_test:
         Block sizes; ``n_train`` includes the synthetic rows.  With
         ``n_test = 0`` (a tuning fold) the validation rows are scored.
+    pca:
+        The degeneracy of the PCA fit behind ``inputs``
+        (:func:`pca_degeneracy`); ``None`` for a split not made by
+        :func:`make_split`.
+    raw_constant_columns:
+        The raw columns (indices into the columns of ``X``) that the
+        standardisation of step 2 only centred although their computed
+        variance on the fitting rows is nonzero, in increasing order: those
+        of the :func:`standardise_features` call :func:`make_split` prepared
+        the inputs with, recorded as a line's ``raw_constant_columns``.
     """
 
     inputs: FloatArray
@@ -964,6 +2863,8 @@ class Split:
     n_synthetic: int
     n_val: int
     n_test: int
+    pca: Mapping[str, Any] | None = None
+    raw_constant_columns: tuple[int, ...] = ()
 
     @property
     def train(self) -> slice:
@@ -1010,12 +2911,15 @@ def make_split(
     """
     Steps 2 and 3 of the module docstring for one set of rows.
 
-    The inputs are fitted on ``fit_rows`` (:func:`preprocess`) and the
-    training rows oversampled with :func:`smote` in input space.  An outer
-    fold passes its training part as ``fit_rows``; a tuning fold passes its
-    fitting rows as both ``fit_rows`` and ``train_rows`` and no test rows.
+    The inputs are fitted on ``fit_rows`` (:func:`fit_inputs`, whose record
+    of the fit is kept as :attr:`Split.pca`) and the training rows
+    oversampled with :func:`smote` in input space.  An outer fold passes
+    its training part as ``fit_rows``; a tuning fold passes its fitting
+    rows as both ``fit_rows`` and ``train_rows`` and no test rows.
+    The raw columns only centred on ``fit_rows`` are kept with the split
+    (:attr:`Split.raw_constant_columns`).
     """
-    inputs = preprocess(X, fit_rows, n_components)
+    inputs, pca, raw_constant_columns = _preprocess(X, fit_rows, n_components)
     oversampled = smote(inputs[train_rows], y[train_rows], random_state=smote_seed)
     blocks = [oversampled.X, inputs[val_rows]]
     labels = [np.asarray(oversampled.y, dtype=np.int64), y[val_rows]]
@@ -1029,6 +2933,8 @@ def make_split(
         n_synthetic=int(oversampled.sources.shape[0]),
         n_val=int(val_rows.size),
         n_test=0 if test_rows is None else int(test_rows.size),
+        pca=pca,
+        raw_constant_columns=tuple(raw_constant_columns),
     )
 
 
@@ -1060,25 +2966,211 @@ def spacing(v_over_omega: float, omega: float, c6: float) -> float:
     return AtomRegister.blockade_radius(c6, omega) * v_over_omega ** (-1.0 / 6.0)
 
 
+def grid_shape(n_atoms: int, cols: int | None = None) -> tuple[int, int]:
+    """
+    ``(rows, cols)`` of the grid geometry of ``n_atoms`` atoms.
+
+    With ``cols`` given, ``rows = n_atoms / cols``.  Without, the most nearly
+    square shape with ``rows <= cols``: ``cols`` is the smallest divisor of
+    ``n_atoms`` with ``cols² >= n_atoms``, so 4 atoms are ``2 × 2``, 6 are
+    ``2 × 3``, 8 are ``2 × 4``, 9 are ``3 × 3`` and 12 are ``3 × 4``.
+
+    Raises
+    ------
+    ValueError
+        If ``cols`` is not an integer ``>= 1`` or does not divide
+        ``n_atoms``, or if the shape has a single row or column: that is the
+        chain, which ``"chain"`` already runs.  A prime ``n_atoms`` has no
+        other shape.
+    """
+    if cols is None:
+        cols = next(d for d in range(1, n_atoms + 1) if n_atoms % d == 0 and d * d >= n_atoms)
+    elif not _positive_integer(cols):
+        raise ValueError(f"grid_cols must be an integer >= 1; got {cols!r}.")
+    if n_atoms % cols:
+        raise ValueError(f"grid_cols={cols} does not divide n_atoms={n_atoms}.")
+    rows = n_atoms // cols
+    if rows < 2 or cols < 2:
+        raise ValueError(
+            f"a grid of {rows} × {cols} atoms is a chain; the grid geometry needs at least "
+            f"two rows and two columns (n_atoms={n_atoms}, grid_cols={cols})."
+        )
+    return rows, int(cols)
+
+
+def atom_register(settings: Settings, geometry: str, v_over_omega: float) -> AtomRegister:
+    """
+    The register of ``geometry`` with nearest neighbours at :func:`spacing`.
+
+    ``chain`` is ``AtomRegister.chain(N, a)``, ``ring`` is
+    ``AtomRegister.ring(N, a)`` and ``grid`` is
+    ``AtomRegister.grid(rows, cols, a)`` with ``settings.grid_shape``, so
+    atom ``i``, and with it component ``i``, is atom ``i`` of the
+    constructor; "Geometry" in the module docstring says where each sits.
+    Every constructor puts its nearest neighbours exactly ``a`` apart and no
+    pair closer, so ``max_ij V_ij / Ω = (R_b/a)⁶ = V/Ω`` in each.
+    """
+    a = spacing(v_over_omega, settings.omega, settings.c6)
+    return _register(settings.n_atoms, geometry, a, settings.grid_cols)
+
+
+def _register(n_atoms: int, geometry: str, a: float, grid_cols: int | None) -> AtomRegister:
+    """``n_atoms`` atoms of ``geometry`` with nearest neighbours ``a`` µm apart."""
+    if geometry == "chain":
+        return AtomRegister.chain(n_atoms, a)
+    if geometry == "ring":
+        return AtomRegister.ring(n_atoms, a)
+    if geometry == "grid":
+        rows, cols = grid_shape(n_atoms, grid_cols)
+        return AtomRegister.grid(rows, cols, a)
+    raise ValueError(f"unknown geometry {geometry!r}; choose from {list(GEOMETRIES)}.")
+
+
+#: Radius of :func:`nearest_neighbour_bonds` in units of the spacing ``a``: halfway
+#: between ``a`` and ``√2 a``, the closest any other pair of every geometry gets.
+_BOND_RADIUS: Final = (1.0 + math.sqrt(2.0)) / 2.0
+
+
+def nearest_neighbour_bonds(
+    n_atoms: int, geometry: str, grid_cols: int | None = None
+) -> list[tuple[int, int]]:
+    """
+    The nearest-neighbour pairs ``(j, k)``, ``j < k``, of ``geometry``.
+
+    The edges of :meth:`~hqnn_forge.rydberg.AtomRegister.interaction_graph`
+    of the register of :func:`atom_register` at spacing ``a = 1``, at the
+    radius ``(1 + √2)/2 ≈ 1.21``, sorted lexicographically, with atom ``i``
+    in the order of the constructor ("Geometry" in the module docstring).
+    The radius lies between the nearest-neighbour distance ``a`` and the
+    smallest other distance of every geometry, ``√2 a``: ``2a`` and more on
+    the chain, the diagonal ``√2 a`` on a grid, and on a ring of ``N >= 4``
+    the next-nearest chord ``2a cos(π/N) >= 2a cos(π/4) = √2 a`` (on a ring
+    of 3 every pair is a nearest neighbour).  The distances are fixed
+    multiples of ``a``, so the pairs are those of every ``V/Ω``:
+
+    * ``chain``: ``(i, i + 1)``, ``N − 1`` bonds, the order of
+      :func:`product_labels` without ``bonds``;
+    * ``ring``: those and the closing bond ``(0, N − 1)``, ``N`` bonds;
+    * ``grid`` of ``rows × cols`` (:func:`grid_shape` with ``grid_cols``):
+      ``(k, k + 1)`` within a row and ``(k, k + cols)`` within a column,
+      ``rows (cols − 1) + (rows − 1) cols`` bonds.
+
+    Raises
+    ------
+    ValueError
+        For an unknown geometry, a ring of fewer than 3 atoms (a chain), or a
+        shape :func:`grid_shape` refuses.
+    """
+    if geometry == "ring" and n_atoms < 3:
+        raise ValueError(
+            f"the ring geometry needs n_atoms >= 3 (a ring of {n_atoms} is a chain); "
+            f"got {n_atoms}."
+        )
+    return _register(n_atoms, geometry, 1.0, grid_cols).interaction_graph(_BOND_RADIUS)
+
+
+def control_bonds(settings: Settings) -> list[tuple[int, int]]:
+    """
+    The bonds of the positive control's label in a run of ``settings``.
+
+    :func:`nearest_neighbour_bonds` of the run's first geometry (with
+    ``settings.grid_cols`` for a grid): ``(i, i + 1)`` on the chain, whose
+    label is therefore the one from before ``--geometry`` existed.  A run of
+    several geometries labels the control once per geometry, each over the
+    bonds of :func:`geometry_settings` of that geometry (:func:`run`).
+    """
+    return nearest_neighbour_bonds(settings.n_atoms, settings.geometries[0], settings.grid_cols)
+
+
+def geometry_settings(settings: Settings, geometry: str) -> Settings:
+    """
+    ``settings`` of a run of ``geometry`` alone: the run with that one geometry.
+
+    ``grid_cols`` is kept for the grid and ``None`` otherwise, since it is
+    refused without the grid; every other field is that of ``settings``.
+    """
+    grid_cols = settings.grid_cols if geometry == "grid" else None
+    return dataclasses.replace(settings, geometries=(geometry,), grid_cols=grid_cols)
+
+
 def feature_map(
-    settings: Settings, v_over_omega: float, gamma_over_omega: float, *, interactions: bool
+    settings: Settings,
+    v_over_omega: float,
+    gamma_over_omega: float,
+    *,
+    interactions: bool,
+    geometry: str = "chain",
 ) -> RydbergFeatureMap:
     """
     The map of one grid point: arm A with ``interactions=True``, arm B without.
 
-    An open chain of ``n_atoms`` atoms at :func:`spacing`, the pulse
-    ``ΩT = settings.omega_t`` with the default detuning bound ``√3 Ω``, and
-    ``γ = (γ/Ω) · Ω``.  The two arms differ in the ``interactions`` flag and
-    in nothing else.  ``n_steps`` is passed only with ``γ > 0``.
+    ``n_atoms`` atoms of ``geometry`` (:func:`atom_register`, by default the
+    open chain) at :func:`spacing`, the pulse of :func:`pulse_encoding`
+    (``ΩT = settings.omega_t``, detuning bound ``√3 Ω``), and
+    ``γ = (γ/Ω) · Ω``.  ``n_steps`` is passed only with ``γ > 0``.  With
+    ``settings.readout_error`` the map reads through it, and with
+    ``settings.position_jitter`` it averages ``settings.jitter_samples``
+    displaced registers drawn from :func:`jitter_seed` of the run; without
+    them the map is the one of every run before #775, argument for argument.
+    With ``settings.readout_times`` it reads at each of them (#804); without,
+    ``readout_times=None``, which its ``get_config()`` leaves out, is the map
+    of before #805.  ``correlations`` is ``settings.correlations`` (#820),
+    which its ``get_config()`` records always: ``False`` is the map of
+    before, which passed none.  The two arms differ in the ``interactions``
+    flag and in nothing else: the same encoding, detection error, jitter,
+    readout times and correlations, the jitter seed included.
     """
     gamma = gamma_over_omega * settings.omega
+    jitter: dict[str, Any] = (
+        {}
+        if settings.position_jitter == 0
+        else {
+            "position_jitter": settings.position_jitter,
+            "jitter_samples": settings.jitter_samples,
+            "jitter_seed": jitter_seed(settings.random_state),
+        }
+    )
     return RydbergFeatureMap(
-        AtomRegister.chain(settings.n_atoms, spacing(v_over_omega, settings.omega, settings.c6)),
-        PulseEncoding(settings.n_atoms, omega=settings.omega, t=settings.evolution_time),
+        atom_register(settings, geometry, v_over_omega),
+        pulse_encoding(settings),
         c6=settings.c6,
         gamma=gamma,
         n_steps=settings.n_steps if gamma > 0 else None,
         interactions=interactions,
+        correlations=settings.correlations,
+        readout_error=settings.readout_error,
+        readout_times=settings.readout_times,
+        **jitter,
+    )
+
+
+def pulse_encoding(settings: Settings) -> PulseEncoding | GlobalDrivePulseEncoding:
+    """
+    The encoding of every Rydberg map of a run: the same at each grid point, for A and B.
+
+    ``"square"``: ``PulseEncoding(N, omega=Ω, t=T)`` with ``T = ΩT/Ω`` and the
+    default bound ``Δ_max = √3 Ω``, the encoding of every run before #775.
+    ``"global-drive"``: ``GlobalDrivePulseEncoding(N, omega=Ω,
+    levels=L, t_ramp=…, n_ramp_segments=…, t=T)`` with the default
+    ``Δ_local = √3 Ω``, so ``Δ_i = Δ_local · h_i`` with
+    ``h_i = round(σ(x_i)(L − 1))/(L − 1)`` (``h_i = σ(x_i)`` for
+    ``levels="continuous"``, passed as ``levels=None``), under a trapezoid of
+    edges ``t_ramp`` that keeps the pulse area ``ΩT`` over ``T + t_ramp``
+    (*Encoding* and *Pulse* in ``docs/rydberg-model.md``).  With
+    ``levels="continuous"`` and ``t_ramp = 0`` its features are those of the
+    square pulse bit for bit (the library's guarantee).
+    """
+    if settings.encoding == "square":
+        return PulseEncoding(settings.n_atoms, omega=settings.omega, t=settings.evolution_time)
+    assert settings.t_ramp is not None
+    levels = None if settings.levels == CONTINUOUS else int(settings.levels)  # type: ignore[arg-type]
+    return GlobalDrivePulseEncoding(
+        settings.n_atoms,
+        omega=settings.omega,
+        levels=levels,
+        t_ramp=settings.t_ramp,
+        n_ramp_segments=settings.n_ramp_segments,
+        t=settings.evolution_time,
     )
 
 
@@ -1087,7 +3179,9 @@ def grid(settings: Settings) -> list[tuple[float, float]]:
     return list(itertools.product(settings.v_over_omega, settings.gamma_over_omega))
 
 
-def frozen_circuit(settings: Settings, circuit_seed: int) -> QuantumEncodingLayer:
+def frozen_circuit(
+    settings: Settings, circuit_seed: int, shot_seed: int | None = None
+) -> QuantumEncodingLayer:
     """
     Arm D's fixed gate-based feature map.
 
@@ -1102,15 +3196,19 @@ def frozen_circuit(settings: Settings, circuit_seed: int) -> QuantumEncodingLaye
     the small-angle initialisation of the trainable models: near the
     identity the circuit would hardly mix the inputs, and this arm is the
     gate-based counterpart of a map that does.  With ``settings.shots`` the
-    readout is estimated from that many shots, seeded with the run's
-    ``shot_seed``: the first matrix a circuit evaluates is drawn from the
-    start of that stream and a later one from where the stream then stands,
-    which is why arm D builds a circuit per feature matrix.
+    readout is estimated from that many shots by a device seeded with
+    ``shot_seed``, which is then required: arm D passes the seed of the
+    matrix (:func:`shot_stream_seed`).  The first matrix a circuit evaluates
+    is drawn from the start of that stream and a later one from where the
+    stream then stands, which is why arm D builds a circuit per feature
+    matrix.  Without shots ``shot_seed`` is not used.
     """
+    if settings.shots is not None and shot_seed is None:
+        raise ValueError("a frozen circuit with shots needs the shot_seed of its device.")
     sampling: dict[str, Any] = (
         {"diff_method": "backprop"}
         if settings.shots is None
-        else {"shots": settings.shots, "seed": run_seeds(settings.random_state)["shot_seed"]}
+        else {"shots": settings.shots, "seed": shot_seed}
     )
     layer = QuantumEncodingLayer(
         settings.n_atoms,
@@ -1146,10 +3244,15 @@ class Representation:
         The models trained on it.
     v_over_omega, gamma_over_omega:
         The grid point, ``None`` for the arms without one.
+    geometry, grid_shape:
+        The geometry of the grid point and, for ``"grid"``, its
+        ``(rows, cols)``; ``None`` for the arms without a grid point.
     config:
         The settings the features are cached under: the map's
-        ``get_config()`` (or arm D's circuit settings) with the shots.
-        ``None`` for the inputs themselves.
+        ``get_config()`` (or arm D's circuit settings) with the shots, and
+        with shots the run's ``shot_seed`` and ``"shot_stream"``, from which
+        each matrix's stream is seeded (:func:`shot_stream_seed`).  ``None``
+        for the inputs themselves.
     compute:
         Inputs ``(n, N)`` to features ``(n, d)``, float64; ``None`` for the
         inputs themselves.
@@ -1166,6 +3269,8 @@ class Representation:
     heads: tuple[str, ...]
     v_over_omega: float | None = None
     gamma_over_omega: float | None = None
+    geometry: str | None = None
+    grid_shape: tuple[int, int] | None = None
     config: dict[str, Any] | None = None
     compute: Callable[[FloatArray], FloatArray] | None = None
     n_frozen_parameters: int = 0
@@ -1173,13 +3278,49 @@ class Representation:
 
 
 def _rydberg_representation(
-    settings: Settings, arm: str, v: float, gamma: float, shot_seed: int
+    settings: Settings, arm: str, v: float, gamma: float, shot_seed: int, geometry: str = "chain"
 ) -> Representation:
-    fmap = feature_map(settings, v, gamma, interactions=arm == "A")
+    fmap = feature_map(settings, v, gamma, interactions=arm == "A", geometry=geometry)
     shots = settings.shots
+    shape = settings.grid_shape if geometry == "grid" else None
+    # The chain's config is the one from before #733, so that its cache entries are still hit.
+    shape_config: dict[str, Any] = (
+        {}
+        if geometry == "chain"
+        else {"geometry": geometry, **({} if shape is None else {"grid_shape": list(shape)})}
+    )
+
+    # Every map of a global drive is checked against Aquila's limits and records the list
+    # (empty when compatible); a square pulse records none ("Device realism": as the drive
+    # with continuous levels and t_ramp = 0 it always breaks the slew bound), so its config,
+    # and with it a default run's cache keys and shot streams, is the one from before #775.
+    # The register's list goes next to it, from the nominal positions (#783).
+    encoding = fmap.encoding
+    violations: dict[str, Any] = (
+        {
+            "device_violations": encoding.device_violations(AQUILA_LIMITS),
+            "register_violations": fmap.register.device_violations(AQUILA_LIMITS),
+        }
+        if isinstance(encoding, GlobalDrivePulseEncoding)
+        else {}
+    )
+    config: dict[str, Any] = {
+        "feature_map": "RydbergFeatureMap",
+        "config": fmap.get_config(),
+        "shots": shots,
+        "shot_seed": None if shots is None else shot_seed,
+        **({} if shots is None else {"shot_stream": SHOT_STREAM}),
+        **shape_config,
+        **violations,
+    }
 
     def compute(inputs: FloatArray) -> FloatArray:
-        generator = None if shots is None else torch.Generator().manual_seed(shot_seed)
+        # Each matrix its own stream, from its config and its inputs (#523).
+        generator = (
+            None
+            if shots is None
+            else torch.Generator().manual_seed(shot_stream_seed(config, inputs))
+        )
         features = fmap.transform(torch.from_numpy(inputs), shots=shots, generator=generator)
         result: FloatArray = features.numpy()
         return result
@@ -1190,12 +3331,9 @@ def _rydberg_representation(
         heads=HEADS,
         v_over_omega=v,
         gamma_over_omega=gamma,
-        config={
-            "feature_map": "RydbergFeatureMap",
-            "config": fmap.get_config(),
-            "shots": shots,
-            "shot_seed": None if shots is None else shot_seed,
-        },
+        geometry=geometry,
+        grid_shape=shape,
+        config=config,
         compute=compute,
     )
 
@@ -1203,16 +3341,50 @@ def _rydberg_representation(
 def _circuit_representation(
     settings: Settings, circuit_seed: int, shot_seed: int
 ) -> Representation:
-    layer = frozen_circuit(settings, circuit_seed)
+    # Exact: the layer the features are computed with without shots, and the one the
+    # config and the frozen parameters are read off with them (it evaluates nothing then).
+    # device=None as well: a preset sets the shots, and the circuit reads only n_atoms,
+    # circuit_layers and shots.
+    exact = dataclasses.replace(settings, shots=None, device=None)
+    layer = frozen_circuit(exact, circuit_seed)
+    error = settings.readout_error
+    config: dict[str, Any] = {
+        "feature_map": "QuantumEncodingLayer",
+        "config": {
+            "n_qubits": layer.n_qubits,
+            "n_layers": layer.n_layers,
+            "rotation": _CIRCUIT_ROTATION,
+            "entangler": layer.entangler,
+            "readout": layer.readout,
+            "device_name": "default.qubit",
+            "weights": "uniform(-pi, pi)",
+            "circuit_seed": circuit_seed,
+            # Only with the option: without it the config is the one from before #775.
+            **({} if error is None else {"readout_error": list(error)}),
+        },
+        "shots": settings.shots,
+        "shot_seed": None if settings.shots is None else shot_seed,
+        **({} if settings.shots is None else {"shot_stream": SHOT_STREAM}),
+    }
 
     def compute(inputs: FloatArray) -> FloatArray:
         # A sampling device draws from one stream that runs on from call to
-        # call.  A circuit built anew starts it at ``shot_seed`` again, so the
-        # features depend on the inputs and the config alone, as their cache
-        # key says, and not on how many matrices were sampled before.
-        circuit = layer if settings.shots is None else frozen_circuit(settings, circuit_seed)
+        # call.  A circuit built anew, seeded with this matrix's seed (#523),
+        # starts that stream again, so the features depend on the inputs and
+        # the config alone, as their cache key says, and not on how many
+        # matrices were sampled before.
+        circuit = (
+            layer
+            if settings.shots is None
+            else frozen_circuit(settings, circuit_seed, shot_stream_seed(config, inputs))
+        )
         x = torch.from_numpy(inputs)
-        with torch.no_grad():
+        # The detection error of arms A and B on every qubit ("Device realism"): exactly
+        # (1 − p01 − p10) ⟨Z⟩ + (p10 − p01) without shots, each shot flipped with them.
+        reading = (
+            contextlib.nullcontext() if error is None else apply_readout_error(circuit, *error)
+        )
+        with torch.no_grad(), reading:
             chunks = [
                 circuit(x[start : start + _CIRCUIT_CHUNK])
                 for start in range(0, x.shape[0], _CIRCUIT_CHUNK)
@@ -1224,21 +3396,7 @@ def _circuit_representation(
         arm="D",
         kind="frozen-circuit",
         heads=HEADS,
-        config={
-            "feature_map": "QuantumEncodingLayer",
-            "config": {
-                "n_qubits": layer.n_qubits,
-                "n_layers": layer.n_layers,
-                "rotation": _CIRCUIT_ROTATION,
-                "entangler": layer.entangler,
-                "readout": layer.readout,
-                "device_name": "default.qubit",
-                "weights": "uniform(-pi, pi)",
-                "circuit_seed": circuit_seed,
-            },
-            "shots": settings.shots,
-            "shot_seed": None if settings.shots is None else shot_seed,
-        },
+        config=config,
         compute=compute,
         n_frozen_parameters=int(layer.qlayer.weights.numel()),
     )
@@ -1247,14 +3405,20 @@ def _circuit_representation(
 def representations(settings: Settings) -> list[Representation]:
     """
     Every representation of a run, in output order: A and B at each grid
-    point, then C, D and D-hybrid, as far as ``settings.arms`` selects them.
+    point of each geometry (geometry varying slowest), then C, D and
+    D-hybrid, as far as ``settings.arms`` selects them.
     """
     seeds = run_seeds(settings.random_state)
     result: list[Representation] = []
-    for v, gamma in grid(settings):
-        for arm in ("A", "B"):
-            if arm in settings.arms:
-                result.append(_rydberg_representation(settings, arm, v, gamma, seeds["shot_seed"]))
+    for geometry in settings.geometries:
+        for v, gamma in grid(settings):
+            for arm in ("A", "B"):
+                if arm in settings.arms:
+                    result.append(
+                        _rydberg_representation(
+                            settings, arm, v, gamma, seeds["shot_seed"], geometry
+                        )
+                    )
     if "C" in settings.arms:
         result.append(Representation(arm="C", kind="inputs", heads=HEADS))
     if "D" in settings.arms:
@@ -1282,89 +3446,42 @@ def key_environment(env: Mapping[str, Any]) -> dict[str, Any]:
     return {key: env[key] for key in (*COMPARED_VERSIONS, "packages")}
 
 
-#: Suffixes of modules Python imports without source: their code does not enter
-#: :func:`code_fingerprint`, so a package that holds one is refused.
-COMPILED_SUFFIXES: Final = frozenset({".pyc", ".pyo", ".so", ".pyd"})
-
-
-def code_files(package: Path | None = None, script: Path | None = None) -> dict[str, Path]:
+def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]:
     """
-    The source files whose content enters the cache key, by name.
+    The name and version of every installed distribution, the
+    ``distributions`` part of the cache key (#542).
 
     Parameters
     ----------
-    package:
-        A package directory.  Default: the directory of the imported
-        ``hqnn_forge``, wherever it is installed.
-    script:
-        A script.  Default: this file.
+    path:
+        Where to look.  Default: ``sys.path``, the distributions this
+        process can import.
 
     Returns
     -------
     dict
-        ``"<package directory name>/<path below it, with />"`` → path, for
-        every ``*.py`` file below ``package`` at any depth, and
-        ``"<file name of the script>"`` → ``script``.  Names do not depend
-        on where the package or the script is installed.
-
-    Raises
-    ------
-    RuntimeError
-        If the default package was not imported from a ``*.py`` file below
-        its directory (compiled files only, a zip archive), or if the
-        package holds a module that is not source (a ``*.pyc`` outside
-        ``__pycache__``, an extension module): its code cannot be
-        fingerprinted.
+        Normalised name (lowercase, every run of ``-``, ``_`` and ``.`` one
+        ``-``, as PEP 503) → version, sorted by name, for every distribution
+        :func:`importlib.metadata.distributions` finds.  Where one name is
+        installed twice, the first on the path counts, as for
+        :func:`importlib.metadata.version`; a distribution without a name in
+        its metadata is left out.  Unlike :func:`key_environment`, nothing
+        is selected: the distributions a feature is computed with are not
+        known in advance (PennyLane computes through autoray; sympy and
+        triton are imported only during a run), so all of them enter, and an
+        upgrade of one that computes nothing (ruff, say) is a miss too.
     """
-    if package is None:
-        origin = Path(hqnn_forge.__file__ or "")
-        package = origin.parent
-        if origin.suffix != ".py" or not origin.is_file():
-            raise RuntimeError(
-                f"hqnn_forge was not imported from Python source files ({origin}), so the "
-                f"feature cache cannot tell which code computed its entries; run with "
-                f"--no-cache (cache_dir=None)."
-            )
-    compiled = sorted(
-        path
-        for path in package.rglob("*")
-        if path.suffix in COMPILED_SUFFIXES
-        and "__pycache__" not in path.relative_to(package).parts
-        and path.is_file()
+    found = (
+        importlib.metadata.distributions()
+        if path is None
+        else importlib.metadata.distributions(path=list(path))
     )
-    if compiled:
-        raise RuntimeError(
-            f"{package} holds modules that are not Python source ({compiled[0]}), so the "
-            f"feature cache cannot tell which code computed its entries; run with "
-            f"--no-cache (cache_dir=None)."
-        )
-    script = Path(__file__) if script is None else script
-    files = {
-        f"{package.name}/{path.relative_to(package).as_posix()}": path
-        for path in package.rglob("*.py")
-        if path.is_file()
-    }
-    files[script.name] = script
-    return files
-
-
-def code_fingerprint(files: Mapping[str, Path] | None = None) -> str:
-    """
-    SHA-256 over the names and contents of the files that compute features.
-
-    ::
-
-        code = sha256(json({name: sha256(bytes of the file) as hex, ...}))
-
-    with ``json`` the canonical form of :func:`cache_key` (keys sorted) and
-    the names those of :func:`code_files`, the default for ``files``.  A
-    changed byte, a new, removed, renamed or moved file each give another
-    digest.  No attempt is made to find the modules a feature map really
-    uses; the whole package and the script enter.
-    """
-    files = code_files() if files is None else files
-    hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
-    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+    versions: dict[str, str] = {}
+    for dist in found:
+        name = dist.metadata.get("Name")
+        if name:
+            versions.setdefault(re.sub(r"[-_.]+", "-", name).lower(), dist.version)
+    return dict(sorted(versions.items()))
 
 
 def _code_at_import() -> str | None:
@@ -1378,14 +3495,19 @@ def _code_at_import() -> str | None:
 #: The code digest of this process: :func:`code_fingerprint`, read once while
 #: this script is imported, after the imports.  A file that changes later,
 #: while the datasets load or during the run, is not the code this process
-#: computes with and must not name its entries; one that changes during the
-#: imports is not seen (#574).  ``None`` where the
-#: code cannot be fingerprinted; :class:`FeatureCache` then refuses a directory.
+#: computes with and must not name its entries.  A file that changes during
+#: the imports makes it differ from :data:`CODE_SHA256_BEFORE_IMPORTS`, and
+#: :class:`FeatureCache` then refuses a directory (#574), as it does where
+#: this is ``None``: the code cannot be fingerprinted.
 CODE_SHA256: str | None = _code_at_import()
 
 
 def cache_key(
-    data_sha256: str, config: Mapping[str, Any], env: Mapping[str, Any], code_sha256: str
+    data_sha256: str,
+    config: Mapping[str, Any],
+    env: Mapping[str, Any],
+    code_sha256: str,
+    distributions: Mapping[str, str] | None = None,
 ) -> str:
     """
     The name of a cache entry.
@@ -1394,11 +3516,14 @@ def cache_key(
 
         key = sha256(json({"data": data_sha256, "config": config,
                            "environment": key_environment(env),
-                           "code": code_sha256}))
+                           "code": code_sha256,
+                           "distributions": distributions}))
 
     with ``json`` the canonical JSON text (keys sorted at every level,
     Python's default separators, no NaN), UTF-8 encoded, and the digest in
-    hexadecimal.
+    hexadecimal.  With ``distributions=None`` the part is left out: the key
+    of the four parts from before #542, which :class:`FeatureCache` no
+    longer writes or reads, since it always gives its distributions.
 
     Parameters
     ----------
@@ -1411,17 +3536,18 @@ def cache_key(
         :func:`key_environment` enters.
     code_sha256:
         :func:`code_fingerprint`.
+    distributions:
+        :func:`installed_distributions`, or ``None``.
     """
-    text = json.dumps(
-        {
-            "data": data_sha256,
-            "config": _plain(config),
-            "environment": _plain(key_environment(env)),
-            "code": code_sha256,
-        },
-        sort_keys=True,
-        allow_nan=False,
-    )
+    parts: dict[str, Any] = {
+        "data": data_sha256,
+        "config": plain_data(config),
+        "environment": plain_data(key_environment(env)),
+        "code": code_sha256,
+    }
+    if distributions is not None:
+        parts["distributions"] = plain_data(distributions)
+    text = json.dumps(parts, sort_keys=True, allow_nan=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -1451,12 +3577,17 @@ class PruneReport(NamedTuple):
     unreadable:
         Files in the cache directory that could not be read as a valid
         entry (leftover ``*.part`` files, legacy entries from before #543,
-        or corrupt files), left untouched.
+        or corrupt files), left untouched.  Not an entry whose ``features``
+        :meth:`FeatureCache.fetch` would reject: pruning does not read them.
+    not_removed:
+        Stale entries whose removal failed (a read-only mount, another
+        owner), each with the error, left in place.
     """
 
     files: int
     bytes: int
     unreadable: tuple[Path, ...]
+    not_removed: tuple[tuple[Path, str], ...] = ()
 
 
 _ENTRY_ERRORS = (
@@ -1468,12 +3599,100 @@ _ENTRY_ERRORS = (
     zipfile.BadZipFile,
 )
 
+#: What reading a damaged compressed, encrypted or unsupported ``.npz`` member
+#: raises beyond :data:`_ENTRY_ERRORS`: a corrupt deflate, LZMA or (3.14+)
+#: Zstandard stream, an encrypted member, an unknown compression method.  bz2
+#: raises ``OSError``, already in :data:`_ENTRY_ERRORS`.
+_MEMBER_DECODE_ERRORS: tuple[type[Exception], ...] = (
+    zlib.error,
+    lzma.LZMAError,
+    RuntimeError,
+    NotImplementedError,
+)
+try:
+    _MEMBER_DECODE_ERRORS += (importlib.import_module("compression.zstd").ZstdError,)
+except ImportError:  # compression.zstd is new in Python 3.14
+    pass
+
+#: What :meth:`FeatureCache.prune` and :meth:`FeatureCache.fetch` treat as an
+#: unreadable entry (#800).
+_PRUNE_READ_ERRORS: tuple[type[Exception], ...] = (*_ENTRY_ERRORS, *_MEMBER_DECODE_ERRORS)
+
 
 def _stored_environment(stored: Mapping[str, Any]) -> dict[str, Any]:
     environment = json.loads(str(stored["environment"]))
     if not isinstance(environment, dict):
         raise TypeError("the stored environment is not a JSON object")
     return environment
+
+
+def _stored_distributions(stored: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The ``distributions`` of an entry, or ``None`` for an entry from before #542."""
+    if "distributions" not in stored:
+        return None
+    distributions = json.loads(str(stored["distributions"]))
+    if not isinstance(distributions, dict):
+        raise TypeError("the stored distributions are not a JSON object")
+    return distributions
+
+
+class _InvalidFeatures(ValueError):
+    """An entry whose fields read, but whose ``features`` cannot be those of the request."""
+
+
+def _stored_features(stored: Mapping[str, Any], rows: int) -> FloatArray:
+    """
+    The ``features`` of an entry, as float64, if they can be the features of ``rows`` inputs.
+
+    :func:`_valid_features` of the stored array.
+
+    Raises
+    ------
+    _InvalidFeatures
+        As :func:`_valid_features`.
+    OSError, EOFError, zipfile.BadZipFile, KeyError, ValueError, TypeError
+        If there is no ``features`` field, its member fails the CRC check
+        or ends early (a stored entry as well as a compressed one), or it
+        cannot be read as float64 (the errors :data:`_ENTRY_ERRORS` holds).
+    zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError
+        If the ``features`` member does not decode: a damaged compressed
+        stream, an encrypted member, an unknown compression method
+        (:data:`_MEMBER_DECODE_ERRORS`, with ``ZstdError`` on 3.14+, #800).
+    """
+    return _valid_features(stored["features"], rows)
+
+
+def _valid_features(features: npt.ArrayLike, rows: int) -> FloatArray:
+    """
+    ``features`` as float64, if they can be the features of ``rows`` inputs.
+
+    :func:`features_of` hands the heads the features row for row: row ``r``
+    is input row ``r``, and :func:`head_features` indexes them with the
+    split's row indices.  So the array must be a matrix of shape
+    ``(rows, d)`` with every value finite.  ``d`` is not checked: it is
+    known only once ``compute`` has run, and any ``d ≥ 0`` is accepted.
+    :meth:`FeatureCache.fetch` applies this one rule to a stored entry
+    (:func:`_stored_features`, #640) and to the features ``compute``
+    returns before it stores them (#799).
+
+    Raises
+    ------
+    _InvalidFeatures
+        If the array is not two-dimensional, has another number of rows
+        than ``rows``, or holds a NaN or an infinity; checked in that
+        order, and the message names the first that fails.
+    ValueError, TypeError
+        If ``features`` cannot be read as float64.
+    """
+    features = np.asarray(features, dtype=np.float64)
+    if features.ndim != 2:
+        raise _InvalidFeatures(f"an array of shape {features.shape}, not a matrix")
+    if features.shape[0] != rows:
+        raise _InvalidFeatures(f"{features.shape[0]} rows for {rows} input rows")
+    non_finite = int(np.count_nonzero(~np.isfinite(features)))
+    if non_finite:
+        raise _InvalidFeatures(f"{non_finite} non-finite value{'' if non_finite == 1 else 's'}")
+    return features
 
 
 class FeatureCache:
@@ -1483,13 +3702,13 @@ class FeatureCache:
 
     The file name is :func:`cache_key` of
     :func:`hqnn_forge.benchmark.fingerprint` of the inputs and their labels,
-    of the config, of the environment and of the code digest.  A file holds
-    the features, the seconds their computation took, the full environment
-    they were computed in (JSON) and the code digest; it is written to a
+    of the config, of the environment, of the code digest and of the
+    installed distributions.  A file holds the features, the seconds their
+    computation took, the full environment they were computed in (JSON),
+    the code digest and the distributions (JSON); it is written to a
     temporary name and renamed, so an interrupted run leaves no partial
     entry.  With ``directory=None`` nothing is stored and every request
-    computes.  With ``--prune-cache``, stale entries are removed, the outcome
-    is reported, and the process exits without running the benchmark.
+    computes.  :meth:`prune` removes the entries of other code or versions.
 
     Parameters
     ----------
@@ -1499,6 +3718,10 @@ class FeatureCache:
         The environment of the features computed through this cache.
         Default: :func:`hqnn_forge.experiment.environment` of the running
         process.
+    distributions:
+        The installed distributions, name → version.  Default:
+        :func:`installed_distributions` of the running process, read here,
+        when ``env`` is.
     code_sha256:
         The code digest.  Default: :data:`CODE_SHA256`, read once when this
         script was imported: the process computes with the code it has
@@ -1511,7 +3734,10 @@ class FeatureCache:
         With a directory, if the package has no source files to fingerprint
         (:func:`code_files`), if they cannot be read, or if they could not
         be read when this script was imported (:data:`CODE_SHA256` is
-        ``None``) and can be now: a digest read that late is not used.
+        ``None``) and can be now: a digest read that late is not used.  Also
+        if they changed while the script imported its dependencies
+        (:data:`CODE_SHA256_BEFORE_IMPORTS` differs from :data:`CODE_SHA256`,
+        #574).  None of these applies to a ``code_sha256`` given here.
     """
 
     def __init__(
@@ -1519,10 +3745,14 @@ class FeatureCache:
         directory: str | os.PathLike[str] | None,
         *,
         env: Mapping[str, Any] | None = None,
+        distributions: Mapping[str, str] | None = None,
         code_sha256: str | None = None,
     ) -> None:
         self.directory = None if directory is None else Path(directory)
-        self.environment: dict[str, Any] = _plain(environment() if env is None else env)
+        self.environment: dict[str, Any] = plain_data(environment() if env is None else env)
+        self.distributions: dict[str, Any] = plain_data(
+            installed_distributions() if distributions is None else distributions
+        )
         self.code_sha256 = code_sha256
         if self.directory is not None:
             if self.code_sha256 is None:
@@ -1544,6 +3774,16 @@ class FeatureCache:
                         "cannot tell which code this process computes with; run again, or "
                         "with --no-cache (cache_dir=None)."
                     )
+                if CODE_SHA256_BEFORE_IMPORTS != CODE_SHA256:
+                    # an edit saved while the imports ran: the process may compute with the
+                    # code of either digest, so neither names its entries.
+                    raise RuntimeError(
+                        "the source files of hqnn_forge or of this script changed while the "
+                        "script imported its dependencies (their digest before the imports "
+                        "is not the one after them), so the feature cache cannot tell which "
+                        "code this process computes with; run again, or with --no-cache "
+                        "(cache_dir=None)."
+                    )
                 self.code_sha256 = CODE_SHA256
             self.directory.mkdir(parents=True, exist_ok=True)
 
@@ -1551,7 +3791,13 @@ class FeatureCache:
         """Where the features of these inputs under this config, versions and code are stored."""
         if self.directory is None or self.code_sha256 is None:
             return None
-        key = cache_key(fingerprint(inputs, labels), config, self.environment, self.code_sha256)
+        key = cache_key(
+            fingerprint(inputs, labels),
+            config,
+            self.environment,
+            self.code_sha256,
+            self.distributions,
+        )
         return self.directory / f"{key}.npz"
 
     def fetch(
@@ -1564,20 +3810,42 @@ class FeatureCache:
         """
         The stored features with the environment stored beside them, or
         ``compute(inputs)``, timed and stored with this cache's environment.
+
+        An entry that cannot be read (#621, #800), or whose features are not a
+        finite matrix with ``inputs.shape[0]`` rows (:func:`_stored_features`,
+        #640), is a miss: it warns naming the file, and the features computed
+        instead replace it.
+
+        The features ``compute`` returns are held to the same rule
+        (:func:`_valid_features`) before they are stored or returned, with
+        or without a directory (#799).
+
+        Raises
+        ------
+        ValueError
+            If ``compute(inputs)`` is not a finite matrix with
+            ``inputs.shape[0]`` rows.  The message names ``config`` and the
+            first check that fails; no entry and no ``.part`` file is written.
         """
         path = self.path(inputs, labels, config)
         if path is not None:
             try:
                 with np.load(path, allow_pickle=False) as stored:
                     return CachedFeatures(
-                        np.asarray(stored["features"], dtype=np.float64),
+                        _stored_features(stored, inputs.shape[0]),
                         float(stored["seconds"]),
                         True,
                         _stored_environment(stored),
                     )
             except FileNotFoundError:
                 pass
-            except _ENTRY_ERRORS as error:
+            except _InvalidFeatures as error:
+                warnings.warn(
+                    f"feature cache entry {path} holds invalid features ({error}); recomputing",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            except _PRUNE_READ_ERRORS as error:
                 warnings.warn(
                     f"feature cache entry {path} is unreadable ({error!r}); recomputing",
                     RuntimeWarning,
@@ -1587,6 +3855,13 @@ class FeatureCache:
         start = time.perf_counter()
         features = np.ascontiguousarray(compute(inputs), dtype=np.float64)
         seconds = time.perf_counter() - start
+        try:
+            _valid_features(features, inputs.shape[0])
+        except _InvalidFeatures as error:
+            raise ValueError(
+                f"the feature map {json.dumps(plain_data(config), sort_keys=True)} returned "
+                f"invalid features for {inputs.shape[0]} input rows ({error}); nothing was stored"
+            ) from error
         if path is not None:
             partial = path.with_name(f"{path.stem}.{os.getpid()}.part")
             with partial.open("wb") as fh:
@@ -1596,6 +3871,7 @@ class FeatureCache:
                     seconds=np.float64(seconds),
                     environment=np.array(json.dumps(self.environment, sort_keys=True)),
                     code_sha256=np.array(self.code_sha256),
+                    distributions=np.array(json.dumps(self.distributions, sort_keys=True)),
                 )
             os.replace(partial, path)
         return CachedFeatures(features, seconds, False, self.environment)
@@ -1605,16 +3881,28 @@ class FeatureCache:
         Remove entries of other code or versions from this cache directory.
 
         Inspects every file in :attr:`directory`.  An entry is removed if its
-        stored ``code_sha256`` or :func:`key_environment` differs from this
-        cache.  Entries with matching code and key environment are kept.
+        stored ``code_sha256``, :func:`key_environment` or ``distributions``
+        differs from this cache; an entry without ``distributions`` (written
+        before #542, whose key no request builds any more) is removed too.
+        Entries with matching code, key environment and distributions are
+        kept.
         Files that cannot be read as a valid entry (leftover ``*.part``
         files, entries from before #543, or corrupt files) are not removed
-        and are listed in :attr:`PruneReport.unreadable`.
+        and are listed in :attr:`PruneReport.unreadable`; stale entries that
+        cannot be removed are listed in :attr:`PruneReport.not_removed`.
+
+        The stored ``features`` are not read.  Whether they fit depends on the
+        number of input rows of a request, which is not known here, and
+        :meth:`fetch`, the one reader that hands them on, checks them
+        (:func:`_stored_features`) and replaces an entry they do not fit
+        (#640).  So an entry with features that are not a finite matrix is
+        removed if it is stale and otherwise kept, not listed as unreadable.
 
         Returns
         -------
         PruneReport
-            Number of removed files, total bytes removed, and unreadable files.
+            Number of removed files, total bytes removed, unreadable files and
+            stale entries that could not be removed.
         """
         if self.directory is None or not self.directory.exists():
             return PruneReport(files=0, bytes=0, unreadable=())
@@ -1622,6 +3910,7 @@ class FeatureCache:
         removed_files = 0
         removed_bytes = 0
         unreadable: list[Path] = []
+        not_removed: list[tuple[Path, str]] = []
         current_key_env = key_environment(self.environment)
 
         for path in sorted(self.directory.iterdir()):
@@ -1643,8 +3932,17 @@ class FeatureCache:
                     else:
                         raw_env = _stored_environment(stored)
                         entry_key_env = key_environment(raw_env)
-                        is_stale = entry_key_env != current_key_env
-            except _ENTRY_ERRORS:
+                        is_stale = (
+                            entry_key_env != current_key_env
+                            or _stored_distributions(stored) != self.distributions
+                        )
+            except FileNotFoundError:
+                # Removed meanwhile by another prune, or by hand: there is
+                # nothing to report.
+                continue
+            # One damaged member, in a file placed by something else, must not
+            # abort the whole prune.
+            except _PRUNE_READ_ERRORS:
                 unreadable.append(path)
                 continue
 
@@ -1654,14 +3952,31 @@ class FeatureCache:
                     path.unlink()
                     removed_files += 1
                     removed_bytes += size
-                except OSError:
-                    unreadable.append(path)
+                except FileNotFoundError:
+                    # Removed meanwhile by another prune, or by hand: nothing is
+                    # left to report, and this process removed nothing.
+                    continue
+                except OSError as exc:
+                    # strerror only: str(exc) repeats the full path.
+                    not_removed.append((path, exc.strerror or str(exc)))
 
         return PruneReport(
             files=removed_files,
             bytes=removed_bytes,
             unreadable=tuple(unreadable),
+            not_removed=tuple(not_removed),
         )
+
+
+def matrix_shot_seed(rep: Representation, split: Split) -> int | None:
+    """
+    The :func:`shot_stream_seed` of ``rep``'s features for the rows of
+    ``split``, as :func:`features_of` draws them; ``None`` for a
+    representation that draws nothing (exact features, arm C, ``D-hybrid``).
+    """
+    if rep.compute is None or rep.config is None or rep.config.get("shots") is None:
+        return None
+    return shot_stream_seed(rep.config, split.inputs)
 
 
 def features_of(rep: Representation, split: Split, cache: FeatureCache) -> CachedFeatures:
@@ -1675,135 +3990,6 @@ def features_of(rep: Representation, split: Split, cache: FeatureCache) -> Cache
     return cache.fetch(split.inputs, split.labels, rep.config, rep.compute)
 
 
-def standardise_features(features: npt.ArrayLike, fit_rows: RowArray) -> FloatArray:
-    """
-    Every column of ``features`` centred and scaled by its statistics on ``fit_rows``.
-
-    Step 4 of the module docstring: :func:`run_dataset` passes each
-    split's real training rows (:attr:`Split.real_train`) unless
-    ``Settings.standardise`` is off.  Step 2 as well: :func:`preprocess`
-    standardises the raw columns with it, on the rows its PCA is fitted on
-    (an outer fold's training part, a tuning fold's fitting rows).
-
-    Definition
-    ----------
-    For the matrix ``F`` (row ``r`` a sample, column ``j`` a feature) and
-    the ``n`` rows ``R = fit_rows``,
-
-    ::
-
-        μ_j  = (1/n) Σ_{r ∈ R} F[r, j]
-        σ_j² = (1/n) Σ_{r ∈ R} (F[r, j] − μ_j)²
-        Z[r, j] = (F[r, j] − μ_j) / σ_j          for every row r
-
-    with the population variance (``1/n``, not ``1/(n − 1)``).  A column
-    that is constant on the fitting rows is only centred (``σ_j`` is
-    replaced by 1; see "Constant columns" below).  ``Z`` is dimensionless
-    whatever the unit of ``F``; on the fitting rows each column of ``Z`` has
-    mean 0 and, unless it is constant there, variance 1.  Rows outside ``R``
-    enter neither ``μ`` nor ``σ``: changing one changes that row of ``Z``
-    and no other.
-
-    What it removes
-    ---------------
-    Replace column ``j`` by ``a_j + ε_j F[·, j]`` with ``ε_j > 0``.  Then
-    ``μ_j → a_j + ε_j μ_j`` and ``σ_j → ε_j σ_j``, so
-
-    ::
-
-        Z[r, j] → (a_j + ε_j F[r, j] − a_j − ε_j μ_j) / (ε_j σ_j) = Z[r, j]
-
-    ``Z`` does not depend on the offset or the scale of a column (a negative
-    ``ε_j`` flips the column's sign).  Features of the form ``½ + ε g``, the
-    shape of excitation probabilities collapsing under strong dephasing
-    (``docs/rydberg-model.md``, "Strong dephasing"), therefore give the
-    standardisation of ``g`` for every ``ε``.
-
-    That holds up to rounding.  The arithmetic is in float64: ``½ + ε g`` is
-    stored with an absolute error of up to ``2⁻⁵³ ≈ 1.1e-16``, which the
-    division turns into ``1.1e-16/(ε σ_g)`` in units of ``Z``.  Done after
-    the float32 cast of :func:`fit_and_score` instead, the error would be
-    ``2⁻²⁵ ≈ 3.0e-8`` at ½, divided by ``ε σ_g`` likewise.
-
-    Errors of the features
-    ----------------------
-    Let the features carry an error ``δ`` (a solver error, say): ``F + δ``.
-    Split it over the fitting rows into its least-squares fit on the
-    feature and a rest,
-
-    ::
-
-        δ[r, j] = c_j + b_j (F[r, j] − μ_j) + e[r, j]
-
-    so that ``e[·, j]`` has mean 0 on ``R`` and no covariance with
-    ``F[·, j]`` there.  Then ``F + δ = (μ_j + c_j) + (1 + b_j)(F − μ_j) + e``:
-    its mean on ``R`` is ``μ_j + c_j`` and its variance
-    ``(1 + b_j)² σ_j² + var_R(e[·, j])`` (no cross term), so for
-    ``1 + b_j > 0``
-
-    ::
-
-        Z'[r, j] = Z[r, j] + e[r, j] / ((1 + b_j) σ_j) + O(e²/σ_j²)
-
-    The part of ``δ`` that is an offset or a scale of the column drops out
-    exactly, as above; only the rest ``e`` reaches the head, magnified by
-    ``1/σ_j``.  On the positive control (fold 0, ``V/Ω = 1``, 200 steps
-    against 6400) the largest ``|δ|/σ_j`` of arm A was ``2.1e-2`` at
-    ``γ = 10 Ω`` and ``1.3e2`` at ``γ = 100 Ω``, but the largest
-    ``|Z' − Z|`` was ``9.3e-5`` and ``6.4e-4``: the stepping error there is
-    almost a scale of ``F − ½`` (#518).
-
-    Constant columns
-    ----------------
-    The variance computed from ``n`` values near ``μ_j`` carries a rounding
-    error of up to about ``n ε σ_j² + (n ε |μ_j|)²`` with ``ε = 2⁻⁵²``
-    (the bound of Chan, Golub and LeVeque for the two-pass algorithm, which
-    scikit-learn's ``StandardScaler`` applies).  A column whose computed
-    ``σ_j²`` does not exceed that bound cannot be told from a constant one,
-    whose variance is 0, and is only centred.  Scaled instead, its rounding
-    noise would become a feature of unit variance: a column of ½ and
-    ½ ± ``2⁻⁵³`` would turn into values of about ±1.2.
-
-    Parameters
-    ----------
-    features:
-        Shape ``(n_rows, d)``.
-    fit_rows:
-        Indices of the rows the statistics are taken over, at least one.
-        For a :class:`Split`, the real training rows are
-        :attr:`Split.real_train`.
-
-    Returns
-    -------
-    numpy.ndarray
-        Shape ``(n_rows, d)``, float64; row ``r`` and column ``j`` are those
-        of ``features``.
-
-    Raises
-    ------
-    ValueError
-        If ``features`` is not two-dimensional, ``fit_rows`` is empty, or a
-        fitting row holds a value that is not finite.
-    """
-    matrix = np.asarray(features, dtype=np.float64)
-    if matrix.ndim != 2:
-        raise ValueError(f"features must have shape (n_rows, d); got {matrix.shape}.")
-    rows = np.asarray(fit_rows)
-    if rows.size == 0:
-        raise ValueError("fit_rows must name at least one row.")
-    fitted = matrix[rows]
-    if not np.isfinite(fitted).all():
-        raise ValueError("features are not finite on the fitting rows.")
-    n = rows.size
-    eps = np.finfo(np.float64).eps
-    mean = fitted.mean(axis=0)
-    var = fitted.var(axis=0)
-    constant = var <= n * eps * var + (n * eps * mean) ** 2
-    std = np.where(constant, 1.0, np.sqrt(var))
-    result: FloatArray = (matrix - mean) / std
-    return result
-
-
 def head_features(features: FloatArray, split: Split, standardise: bool) -> FloatArray:
     """
     The matrix a head is trained, stopped and scored on (step 4 of the module docstring).
@@ -1812,9 +3998,22 @@ def head_features(features: FloatArray, split: Split, standardise: bool) -> Floa
     (:func:`standardise_features` with :attr:`Split.real_train`), or
     ``features`` itself if ``standardise`` is false.
     """
+    return standardise_features(features, split.real_train) if standardise else features
+
+
+def _head_features(
+    features: FloatArray, split: Split, standardise: bool
+) -> tuple[FloatArray, list[int]]:
+    """
+    :func:`head_features`, and the feature columns its standardisation only centred.
+
+    The list is that of :func:`standardise_with_centred_columns` for the call
+    that produced the matrix, recorded as a line's ``feature_constant_columns``;
+    empty if ``standardise`` is false.
+    """
     if not standardise:
-        return features
-    return standardise_features(features, split.real_train)
+        return features, []
+    return standardise_with_centred_columns(features, split.real_train)
 
 
 # ---------------------------------------------------------------------------
@@ -1880,58 +4079,49 @@ def fit_and_score(
     Train on the training block, stop and choose the threshold on the
     validation block, score the test block.
 
-    ``features`` has one row per row of ``split.inputs``.  The threshold is
-    the one that maximises MCC on the validation rows at the best epoch
-    (0.5 if none was recorded) and is applied unchanged to the scored rows.
-    ``pr_auc`` is NaN if the model's probabilities are not finite.
+    :func:`hqnn_forge.benchmark.fit_and_predict`, the training, threshold
+    and labelling of every model ``run_benchmark`` trains, on the blocks of
+    ``split``: ``features[split.train]`` with ``split.labels[split.train]``
+    (the synthetic rows included), ``split.val`` and ``split.test`` likewise.
+    ``features`` has one row per row of ``split.inputs``.  The settings are
+    those of ``config`` (``lr``, ``max_epochs``, ``batch_size``,
+    ``patience``), the loss is ``LOSSES[loss]``, and the batch order is
+    seeded with ``batch_seed``.  The threshold is the one that maximises MCC
+    on the validation rows at the best epoch (0.5 if none was recorded) and
+    is applied unchanged to the scored rows.  ``seconds`` is that of
+    ``fit_and_predict``: the float32 cast of the training and validation
+    blocks and the training itself.
+
+    What this adds: the call runs inside :func:`torch.random.fork_rng`
+    with the global seed set to ``batch_seed``, so it neither reads nor
+    moves the caller's RNG, and ``pr_auc`` of the scored rows, NaN if the
+    model's probabilities are not finite (``FitPrediction.finite``).
     """
-    x = torch.from_numpy(features.astype(np.float32))
-    y = torch.from_numpy(split.labels.astype(np.float32))
+    labels = split.labels
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(batch_seed)
-        start = time.perf_counter()
-        history = train_model(
+        fit = fit_and_predict(
             model,
-            LOSSES[loss](),
-            torch.optim.Adam(model.parameters(), lr=config["lr"]),
-            x[split.train],
-            y[split.train],
-            x[split.val],
-            y[split.val],
+            LOSSES[loss],
+            features[split.train],
+            labels[split.train],
+            features[split.val],
+            labels[split.val],
+            features[split.test],
+            labels[split.test],
+            lr=config["lr"],
             max_epochs=config["max_epochs"],
             batch_size=config["batch_size"],
-            monitor="mcc",
             patience=config["patience"],
-            generator=torch.Generator().manual_seed(batch_seed),
+            batch_seed=batch_seed,
         )
-        seconds = time.perf_counter() - start
-        probability = model.predict_proba(x[split.test])
-    threshold = history.best_threshold if history.best_threshold is not None else 0.5
-    truth = split.labels[split.test]
-    finite = bool(torch.isfinite(probability).all())
     return Fit(
-        mcc=float(matthews_corrcoef(truth, (probability >= threshold).long())),
-        pr_auc=pr_auc(truth, probability) if finite else math.nan,
-        threshold=float(threshold),
-        seconds=seconds,
-        epochs=history.n_epochs,
+        mcc=fit.mcc,
+        pr_auc=pr_auc(labels[split.test], fit.probability) if fit.finite else math.nan,
+        threshold=fit.threshold,
+        seconds=fit.seconds,
+        epochs=fit.epochs,
     )
-
-
-def sample_configs(
-    space: Mapping[str, Sequence[Any]], n_trials: int, seed: int
-) -> list[dict[str, Any]]:
-    """
-    ``n_trials`` distinct configurations from the grid of ``space`` (all of
-    it if it has no more), in grid order, as ``run_benchmark``'s tuning
-    draws them.  Every arm of a fold gets this same list.
-    """
-    keys = sorted(space)
-    full = [dict(zip(keys, values)) for values in itertools.product(*(space[k] for k in keys))]
-    if len(full) <= n_trials:
-        return full
-    chosen = np.random.default_rng(seed).choice(len(full), size=n_trials, replace=False)
-    return [full[int(i)] for i in sorted(chosen)]
 
 
 def inner_splits(
@@ -2019,11 +4209,12 @@ def to_json_line(record: Mapping[str, Any]) -> str:
     """
     One record as a line of strict JSON.
 
-    NumPy values become Python ones and NaN becomes ``null``, as in
-    :mod:`hqnn_forge.experiment`; ``+inf`` and ``−inf``, which that module
-    refuses, become the strings ``"inf"`` and ``"-inf"``.
+    NumPy values become Python ones and NaN becomes ``null`` through
+    :func:`hqnn_forge.experiment.plain_data`, as in that module's records;
+    ``+inf`` and ``−inf``, which strict JSON refuses, become the strings
+    ``"inf"`` and ``"-inf"`` first.
     """
-    return json.dumps(_plain(_strict(record)), allow_nan=False)
+    return json.dumps(plain_data(_strict(record)), allow_nan=False)
 
 
 def _restore(value: Any) -> float:
@@ -2032,6 +4223,17 @@ def _restore(value: Any) -> float:
     if value in ("inf", "-inf"):
         return math.inf if value == "inf" else -math.inf
     return float(value)
+
+
+@contextlib.contextmanager
+def _open_text(path: str | os.PathLike[str]) -> Iterator[TextIO]:
+    """``path`` opened for reading as UTF-8 text, through :func:`lzma.open` if it ends in ``.xz``."""
+    if os.fspath(path).endswith(".xz"):
+        with lzma.open(path, "rt", encoding="utf-8") as fh:
+            yield fh
+    else:
+        with open(path, encoding="utf-8") as fh:
+            yield fh
 
 
 def read_records(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
@@ -2044,9 +4246,13 @@ def read_records(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     :func:`fit_and_score` records it for probabilities that are not finite.
     Elsewhere a ``null`` stays ``None``, because there it also stands for
     "does not apply" (the grid fields of arm C).
+
+    A path ending in ``.xz`` is read through :func:`lzma.open`: the same
+    lines, xz-compressed, as ``docs/results/rydberg_features_benchmark.jsonl.xz``
+    stores them to stay under the repository's file-size limit (#502).
     """
     records: list[dict[str, Any]] = []
-    with open(path, encoding="utf-8") as fh:
+    with _open_text(path) as fh:
         for line in fh:
             if not line.strip():
                 continue
@@ -2065,6 +4271,8 @@ def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
     if rep.v_over_omega is None or rep.gamma_over_omega is None or rep.config is None:
         return dict.fromkeys(
             (
+                "geometry",
+                "grid_shape",
                 "v_over_omega",
                 "gamma_over_omega",
                 "spacing_um",
@@ -2074,13 +4282,18 @@ def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
                 "n_steps",
             )
         )
+    # The whole pulse: T, or T + t_ramp with the ramped edges of a global drive.
+    encoding = rep.config["config"]["encoding"]
+    duration = settings.evolution_time + encoding.get("t_ramp", 0.0)
     return {
+        "geometry": rep.geometry,
+        "grid_shape": None if rep.grid_shape is None else list(rep.grid_shape),
         "v_over_omega": rep.v_over_omega,
         "gamma_over_omega": rep.gamma_over_omega,
         "spacing_um": spacing(rep.v_over_omega, settings.omega, settings.c6),
         "omega": settings.omega,
         "omega_t": settings.omega_t,
-        "evolution_time_us": settings.evolution_time,
+        "evolution_time_us": duration,
         "n_steps": rep.config["config"]["n_steps"],
     }
 
@@ -2093,6 +4306,7 @@ def run_dataset(
     cache: FeatureCache,
     *,
     data_seed: int | None = None,
+    label_bonds: Sequence[Sequence[int]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     Every record of one dataset: per fold, each representation and head.
@@ -2108,6 +4322,9 @@ def run_dataset(
         The run's settings and feature cache.
     data_seed:
         The seed the data was generated with, recorded with the other seeds.
+    label_bonds:
+        The bonds the labels were drawn over (:func:`control_bonds`),
+        recorded as ``label_bonds``; ``None`` for data without them.
 
     Yields
     ------
@@ -2128,12 +4345,15 @@ def run_dataset(
     data_info = {
         "dataset": name,
         "data_sha256": fingerprint(X, y),
+        "label_bonds": None if label_bonds is None else [[int(j), int(k)] for j, k in label_bonds],
         "n_samples": int(y.size),
         "n_positives": int(y.sum()),
         "n_raw_features": int(X.shape[1]),
     }
     env = cache.environment
     run = run_seeds(settings.random_state)
+    if settings.position_jitter > 0:  # recorded only with jitter: other runs keep their seeds
+        run["jitter_seed"] = jitter_seed(settings.random_state)
     split_seed, per_fold = fold_seeds(settings.random_state, name, settings.n_splits)
     outer = stratified_kfold(y, settings.n_splits, random_state=split_seed)
     reps = representations(settings)
@@ -2170,6 +4390,8 @@ def run_dataset(
             "val_idx": np.sort(val_idx),
             "test_idx": np.sort(test_idx),
             "n_synthetic": split.n_synthetic,
+            "pca": split.pca,
+            "raw_constant_columns": list(split.raw_constant_columns),
             "seeds": {
                 "random_state": settings.random_state,
                 "split_seed": split_seed,
@@ -2192,6 +4414,7 @@ def run_dataset(
                         **_grid_fields(rep, settings),
                         "feature_map": rep.config,
                         "reused_from_v_over_omega": cached_record["v_over_omega"],
+                        "reused_from_geometry": cached_record["geometry"],
                         "feature_seconds": 0.0,
                         "train_seconds": 0.0,
                         "tuning_seconds": 0.0,
@@ -2202,7 +4425,7 @@ def run_dataset(
             # As the map returns them: for the separation measures and the feature dimension.
             matrix = cached.features
             standardise = settings.standardise and rep.standardise
-            head_matrix = head_features(matrix, split, standardise)
+            head_matrix, feature_constant_columns = _head_features(matrix, split, standardise)
             separation = {
                 "train": separation_measures(
                     matrix[split.real],
@@ -2218,10 +4441,12 @@ def run_dataset(
                 ).to_dict(),
             }
             tuning_cached = [features_of(rep, s, cache) for s in tuning_splits]
-            tuning_features = [
-                head_features(c.features, s, standardise)
+            tuning_standardised = [
+                _head_features(c.features, s, standardise)
                 for c, s in zip(tuning_cached, tuning_splits, strict=True)
             ]
+            tuning_features = [features for features, _ in tuning_standardised]
+            tuning_feature_constant_columns = [centred for _, centred in tuning_standardised]
             arm_b_records: list[dict[str, Any]] = []
             for head in rep.heads:
                 chosen: dict[str, Any] = {}
@@ -2243,8 +4468,15 @@ def run_dataset(
                         "inner_folds": settings.inner_folds,
                         "candidates": candidates,
                         "scores": scores,
+                        "raw_constant_columns": [
+                            list(s.raw_constant_columns) for s in tuning_splits
+                        ],
+                        "pca": [s.pca for s in tuning_splits],
+                        "feature_constant_columns": tuning_feature_constant_columns,
                         "feature_cache_hits": [c.hit for c in tuning_cached],
                         "feature_environments": [c.environment for c in tuning_cached],
+                        "feature_seconds": [c.seconds for c in tuning_cached],
+                        "shot_stream_seeds": [matrix_shot_seed(rep, s) for s in tuning_splits],
                     }
                 hyperparameters = {**settings.defaults, **chosen}
                 model = build_model(head, head_matrix.shape[1], settings, seeds["init_seed"])
@@ -2266,10 +4498,13 @@ def run_dataset(
                     **_grid_fields(rep, settings),
                     "feature_map": rep.config,
                     "reused_from_v_over_omega": None,
+                    "reused_from_geometry": None,
                     "measurement": "shots" if sampled else "exact",
                     "shots": settings.shots if sampled else None,
+                    "shot_stream_seed": matrix_shot_seed(rep, split),
                     **fold_info,
                     "feature_dim": int(matrix.shape[1]),
+                    "feature_constant_columns": feature_constant_columns,
                     "n_parameters": model.count_parameters(),
                     "n_frozen_parameters": rep.n_frozen_parameters,
                     "model": {"class": type(model).__name__, "config": model.get_config()},
@@ -2302,43 +4537,603 @@ def _mean_seconds(rows: Sequence[Mapping[str, Any]], name: str, width: int) -> s
     return format(float(np.mean([r[name] for r in rows])), f"{width}.2f")
 
 
+def _times_tuning(record: Mapping[str, Any]) -> bool:
+    """Whether a line records the seconds of its tuning folds' features (#785)."""
+    tuning = record.get("tuning")
+    return isinstance(tuning, Mapping) and "feature_seconds" in tuning
+
+
+def total_feature_seconds(record: Mapping[str, Any]) -> float | None:
+    """
+    The seconds of feature simulation behind a line: its fold's matrix and its tuning folds'.
+
+    ``T = feature_seconds + Σ_j tuning["feature_seconds"][j]``, in seconds,
+    with ``j`` over the tuning folds (#785), each term the time measured
+    when that matrix was computed, also on a cache hit ("Feature cache").
+    A line without tuning (``tuning`` ``null`` or absent: a run without
+    trials) simulated no tuning matrix, so ``T = feature_seconds``.  A line
+    whose ``tuning`` does not record the field was written before #785: its
+    tuning matrices were simulated but their time was not recorded, and
+    ``T`` is ``None``.  The heads of one arm share its matrices, so each of
+    their lines records the same ``T``.  On a reused arm B line it is the
+    tuning time of its source alone, its own ``feature_seconds`` being 0.
+    """
+    tuning = record.get("tuning")
+    if tuning is None:
+        return float(record["feature_seconds"])
+    if not _times_tuning(record):
+        return None
+    return float(record["feature_seconds"]) + float(sum(tuning["feature_seconds"]))
+
+
+def _mean_total(rows: Sequence[Mapping[str, Any]], width: int) -> str:
+    """
+    The mean :func:`total_feature_seconds` of ``rows`` as a column of ``width``.
+
+    ``-`` without a row, or if one of them does not record it.
+    """
+    totals = [total_feature_seconds(r) for r in rows]
+    if not totals or any(t is None for t in totals):
+        return format("-", f">{width}s")
+    return format(float(np.mean([t for t in totals if t is not None])), f"{width}.2f")
+
+
+def geometry_label(record: Mapping[str, Any]) -> str | None:
+    """
+    The geometry of a line as one word: ``chain``, ``ring`` or ``grid-RxC``.
+
+    ``None`` for the arms without a grid point (C, D, ``D-hybrid``).  A line
+    of arm A or B without the field was written before ``--geometry``
+    existed, on the chain.
+    """
+    geometry = record.get("geometry", "chain" if record["arm"] in ("A", "B") else None)
+    if geometry == "grid" and record.get("grid_shape") is not None:
+        rows, cols = record["grid_shape"]
+        return f"grid-{rows}x{cols}"
+    return None if geometry is None else str(geometry)
+
+
+def _degenerate_folds(rows: Sequence[Mapping[str, Any]], tuning: bool, width: int) -> str:
+    """
+    How many of ``rows`` (one per fold) have a degenerate PCA fit, as a column of ``width``.
+
+    With ``tuning`` false the fold's own fit (``pca``), else any of its
+    tuning folds (``tuning["pca"]``).  Lines that do not record it (an
+    older file, or no tuning) are not counted; ``-`` if none does.
+    """
+    if tuning:
+        recorded = [r["tuning"]["pca"] for r in rows if r.get("tuning") and r["tuning"].get("pca")]
+        count = sum(any(fit["degenerate"] for fit in fits) for fits in recorded)
+    else:
+        recorded = [r["pca"] for r in rows if r.get("pca") is not None]
+        count = sum(bool(fit["degenerate"]) for fit in recorded)
+    return format(str(count) if recorded else "-", f">{width}s")
+
+
+def _label_key(record: Mapping[str, Any]) -> tuple[tuple[int, int], ...] | None:
+    """``label_bonds`` of a line as a hashable key; ``None`` without them."""
+    bonds = record.get("label_bonds")
+    return None if bonds is None else tuple((int(j), int(k)) for j, k in bonds)
+
+
+def label_geometry(record: Mapping[str, Any]) -> str | None:
+    """
+    The geometry of the run's ``settings`` whose bonds are the line's ``label_bonds``.
+
+    As one word, as :func:`geometry_label` writes it: the
+    :func:`nearest_neighbour_bonds` (with ``grid_cols`` for a grid) of each geometry of
+    the line's ``settings``, compared with ``label_bonds``.  ``None`` for a
+    line without ``label_bonds`` or ``settings``, or with bonds of none.
+    """
+    bonds, settings = _label_key(record), record.get("settings")
+    if bonds is None or settings is None:
+        return None
+    n_atoms, grid_cols = settings["n_atoms"], settings.get("grid_cols")
+    for geometry in settings.get("geometries", ["chain"]):
+        cols = grid_cols if geometry == "grid" else None
+        if tuple(nearest_neighbour_bonds(n_atoms, geometry, cols)) == bonds:
+            if geometry == "grid":
+                rows, cols = grid_shape(n_atoms, cols)
+                return f"grid-{rows}x{cols}"
+            return str(geometry)
+    return None
+
+
+def feature_measurement(record: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    """
+    How a line's features were measured: ``(measurement, shots, shot_stream)``.
+
+    ``measurement`` and ``shots`` as the line records them ("What a line
+    records"); ``shot_stream`` that of its ``feature_map``: ``"per-matrix"``
+    on a shots line since #523, absent on a shots line written before it and
+    on an exact line ("Measurement").  ``None`` stands for a field the line
+    does not record (missing or ``null``; arm C and ``D-hybrid`` record
+    ``feature_map`` as ``null``).
+    """
+    config = record.get("feature_map") or {}
+    return record.get("measurement"), record.get("shots"), config.get("shot_stream")
+
+
+def _check_one_measurement(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each were measured alike.
+
+    ``rows`` maps the key of a row of :func:`summarise`, ``(dataset,
+    label_bonds, geometry, V/Ω, γ/Ω, arm, head)``, to its lines, in the order
+    printed.  Every line of a row must have the same
+    :func:`feature_measurement`; otherwise the ``ValueError`` names the
+    dataset, its label bonds, the first such row (``arm/head``, its
+    geometry and its grid point) and each value found there with its number
+    of lines, in the order first seen, and how many rows have more than
+    one.  A field a line does not record counts as one more value, ``not
+    recorded``.  Per row, not per dataset: in one shots run arm C and
+    ``D-hybrid`` are exact while A, B and D are sampled.
+    """
+    per_row: dict[tuple[Any, ...], dict[tuple[Any, Any, Any], int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_measurement(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    names = ("measurement", "shots", "shot_stream")
+    found_text = "; ".join(
+        ", ".join(
+            f"{name} {'not recorded' if field is None else field}"
+            for name, field in zip(names, value, strict=True)
+        )
+        + f" ({count} lines)"
+        for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} feature measurements "
+        f"(measurement, shots, shot_stream) in row {row}: {found_text} (rows with more than "
+        f"one: {len(mixed)} of {len(per_row)}).  Its mean and spread would pool lines whose "
+        "features were measured differently; summarise each run's lines on their own."
+    )
+
+
+def feature_realism(record: Mapping[str, Any]) -> tuple[Any, Any, Any, Any]:
+    """
+    The device model of a line's features: ``(readout_error, position_jitter, jitter_samples, encoding)``.
+
+    Read from the map's settings in the line's ``feature_map``
+    (``feature_map["config"]``, the map's ``get_config()`` or arm D's
+    circuit settings), as the line records them since #775:
+
+    * ``readout_error``: ``(p01, p10)``, or ``None`` without detection error;
+    * ``position_jitter``, ``jitter_samples``: ``σ`` in µm and ``K``, or
+      ``0.0`` and ``None`` without jitter;
+    * ``encoding``: ``"square"`` for a :class:`~hqnn_forge.rydberg.PulseEncoding`,
+      ``("global-drive", levels, t_ramp, n_ramp_segments)`` for a
+      :class:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding` (``levels``
+      ``None`` for the continuous pattern), and ``None`` for a line with no
+      pulse (arms C, D and ``D-hybrid``).
+
+    **A key the line does not have is the model without the option**, unlike
+    the ``not recorded`` of :func:`feature_measurement`: a line written
+    before the map had the option (``readout_error`` #730, the jitter #731,
+    the global drive #732) was computed without it, and arm D records
+    ``readout_error`` only with one.  So a line without the keys and a line
+    with their defaults have the same value.  The jitter's seed is left out:
+    another ``--seed`` draws other displacements of the same model, as it
+    draws other folds of the same data.
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    error = config.get("readout_error")
+    encoding = config.get("encoding")
+    pulse: Any = None
+    if encoding is not None:
+        pulse = (
+            (
+                "global-drive",
+                encoding.get("levels"),
+                encoding.get("t_ramp"),
+                encoding.get("n_ramp_segments"),
+            )
+            if "t_ramp" in encoding
+            else "square"
+        )
+    return (
+        None if error is None else tuple(error),
+        config.get("position_jitter", 0.0),
+        config.get("jitter_samples"),
+        pulse,
+    )
+
+
+def realism_text(value: tuple[Any, Any, Any, Any]) -> str:
+    """
+    A :func:`feature_realism` in words, for a refusal.
+
+    ``readout_error [0.01, 0.08], position_jitter 0.2, jitter_samples 8,
+    encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32``;
+    ``none`` for a readout without error, a ``K`` not given or no pulse.
+    """
+    error, sigma, count, pulse = value
+    if isinstance(pulse, tuple):
+        kind, levels, t_ramp, segments = pulse
+        levels_text = CONTINUOUS if levels is None else levels
+        pulse_text = (
+            f"{kind} levels {levels_text} t_ramp {t_ramp:g} n_ramp_segments "
+            f"{'none' if segments is None else segments}"
+        )
+    else:
+        pulse_text = "none" if pulse is None else str(pulse)
+    return (
+        f"readout_error {'none' if error is None else list(error)}, position_jitter "
+        f"{sigma:g}, jitter_samples {'none' if count is None else count}, encoding {pulse_text}"
+    )
+
+
+def _check_one_realism(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each were computed under one device model.
+
+    As :func:`_check_one_measurement`, for :func:`feature_realism`: every
+    line of a row of :func:`summarise` must have the same detection error,
+    jitter and encoding; otherwise the ``ValueError`` names the dataset, its
+    label bonds, the first such row and each value found there
+    (:func:`realism_text`) with its number of lines, in the order first
+    seen, and how many rows have more than one.  Per row, as there: the
+    lines of arms C and ``D-hybrid`` have no device model, and those of one
+    run all have the run's.
+    """
+    per_row: dict[tuple[Any, ...], dict[tuple[Any, Any, Any, Any], int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_realism(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    found_text = "; ".join(
+        f"{realism_text(value)} ({count} lines)" for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} device models (readout_error, "
+        f"position_jitter, jitter_samples, encoding) in row {row}: {found_text} (rows with "
+        f"more than one: {len(mixed)} of {len(per_row)}).  Its mean and spread would pool "
+        "lines whose features come from different models; summarise each run's lines on "
+        "their own."
+    )
+
+
+def feature_readout(record: Mapping[str, Any]) -> tuple[float, ...] | None:
+    """
+    The readout times of a line's features, in µs, or ``None`` for one readout at the end.
+
+    Read from the map's settings in the line's ``feature_map``
+    (``feature_map["config"]["readout_times"]``, which the map's
+    ``get_config()`` records only when given, #804).  **A key the line does
+    not have is one readout at the end of the pulse**, as for
+    :func:`feature_realism`: a line written before #805, or by a run without
+    ``--readout-times``, read there, and so do the lines of arms C, D and
+    ``D-hybrid``, which read no Rydberg map.  The times are compared as
+    recorded: ``(T,)`` is kept apart from ``None`` although its features are
+    the same bit for bit, as the drive with continuous levels and
+    ``t_ramp = 0`` is kept apart from the square pulse (#775).
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    times = config.get("readout_times")
+    return None if times is None else tuple(float(t) for t in times)
+
+
+def readout_text(value: tuple[float, ...] | None) -> str:
+    """
+    A :func:`feature_readout` in words, for a refusal.
+
+    ``readout_times [0.125, 0.25] µs``, or ``readout_times none, once at the
+    end of the pulse``.
+    """
+    if value is None:
+        return "readout_times none, once at the end of the pulse"
+    return f"readout_times [{', '.join(format(t, 'g') for t in value)}] µs"
+
+
+def _check_one_readout(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each were read at the same times.
+
+    As :func:`_check_one_measurement`, for :func:`feature_readout` (#805):
+    every line of a row of :func:`summarise` must have the same readout
+    times; otherwise the ``ValueError`` names the dataset, its label bonds,
+    the first such row and each value found there (:func:`readout_text`)
+    with its number of lines, in the order first seen, and how many rows
+    have more than one.  Per row, as there: arms C, D and ``D-hybrid`` read
+    no Rydberg map, and the lines of A and B of one run all have the run's
+    times.
+    """
+    per_row: dict[tuple[Any, ...], dict[tuple[float, ...] | None, int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_readout(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    found_text = "; ".join(
+        f"{readout_text(value)} ({count} lines)" for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} readouts (readout_times) in row "
+        f"{row}: {found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  Its "
+        "mean and spread would pool lines whose features were read at different times; "
+        "summarise each run's lines on their own."
+    )
+
+
+def feature_pulse(record: Mapping[str, Any]) -> tuple[float, Any] | None:
+    """
+    The pulse of a line's features: ``(omega_t, T)``, or ``None`` for a line without a pulse.
+
+    ``omega_t`` is the line's pulse area ``ΩT`` in rad and ``T`` the
+    encoding's ``t`` in µs, read from the map's settings in the line's
+    ``feature_map`` (``feature_map["config"]["encoding"]["t"]``).  Together
+    they fix the pulse, ``Ω = ΩT/T``: two runs that differ only in
+    ``--omega-t`` differ in both, and a ``Settings`` of another Ω at the same
+    ``ΩT`` in ``T`` (#810).  ``None`` for a line whose config has no encoding:
+    arms C, D and ``D-hybrid``, which read no Rydberg map.  **A line without
+    ``omega_t`` (missing or ``null``) has ``ΩT = π``**, as every run before
+    #810 did, the command line having no option for it; so it joins a
+    default line of today.
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    encoding = config.get("encoding")
+    if encoding is None:
+        return None
+    omega_t = record.get("omega_t")
+    return (math.pi if omega_t is None else float(omega_t), encoding.get("t"))
+
+
+def pulse_text(value: tuple[float, Any] | None) -> str:
+    """
+    A :func:`feature_pulse` in words, for a refusal.
+
+    ``omega_t 15.708 (ΩT/π = 5), T 1.25 µs``, or ``omega_t none, no pulse``.
+    """
+    if value is None:
+        return "omega_t none, no pulse"
+    omega_t, t = value
+    duration = "not recorded" if t is None else f"{t:g} µs"
+    return f"omega_t {omega_t:g} (ΩT/π = {omega_t / math.pi:g}), T {duration}"
+
+
+def _check_one_pulse(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each come from one pulse.
+
+    As :func:`_check_one_measurement`, for :func:`feature_pulse` (#810):
+    every line of a row of :func:`summarise` must have the same ``(omega_t,
+    T)``; otherwise the ``ValueError`` names the dataset, its label bonds, the
+    first such row and each value found there (:func:`pulse_text`) with its
+    number of lines, in the order first seen, and how many rows have more
+    than one.  :func:`feature_realism` compares the encoding's class, levels
+    and ramp but not its ``t``, so without this check two runs that differ
+    only in ``--omega-t`` would share a row.  Per row, as there: arms C, D and
+    ``D-hybrid`` have no pulse, and the lines of A and B of one run all have
+    the run's.
+    """
+    per_row: dict[tuple[Any, ...], dict[tuple[float, Any] | None, int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_pulse(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    found_text = "; ".join(
+        f"{pulse_text(value)} ({count} lines)" for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} pulses (omega_t, T) in row "
+        f"{row}: {found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  Its "
+        "mean and spread would pool lines whose features come from pulses of different "
+        "lengths; summarise each run's lines on their own."
+    )
+
+
+def feature_correlations(record: Mapping[str, Any]) -> bool:
+    """
+    Whether a line's features hold the pair correlations ``⟨n_i n_j⟩``, ``i < j`` (#820).
+
+    Read from the map's settings in the line's ``feature_map``
+    (``feature_map["config"]["correlations"]``, which the map's
+    ``get_config()`` records always, ``false`` for every line written before
+    ``--correlations``).  **A key the line does not have is no pairs**, as
+    for :func:`feature_readout`: a line whose config predates the key, and
+    the lines of arms C, D and ``D-hybrid``, which read no Rydberg map.
+    """
+    config = (record.get("feature_map") or {}).get("config") or {}
+    return config.get("correlations") is True
+
+
+def correlations_text(value: bool) -> str:
+    """
+    A :func:`feature_correlations` in words, for a refusal.
+
+    ``correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j``, or ``correlations
+    false, ⟨n_i⟩ only``.
+    """
+    if value:
+        return "correlations true, ⟨n_i⟩ and ⟨n_i n_j⟩, i < j"
+    return "correlations false, ⟨n_i⟩ only"
+
+
+def _check_one_correlations(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]]]) -> None:
+    """
+    Refuse ``rows`` unless the lines of each read the same observables.
+
+    As :func:`_check_one_measurement`, for :func:`feature_correlations`
+    (#820): every line of a row of :func:`summarise` must have the pairs or
+    none have them; otherwise the ``ValueError`` names the dataset, its
+    label bonds, the first such row and each value found there
+    (:func:`correlations_text`) with its number of lines, in the order first
+    seen, and how many rows have more than one.  Two runs that differ only
+    in ``--correlations`` pass every other guard.  Per row, as there: arms
+    C, D and ``D-hybrid`` read no Rydberg map, and the lines of A and B of
+    one run all have the run's setting.
+    """
+    per_row: dict[tuple[Any, ...], dict[bool, int]] = {}
+    for key, lines in rows.items():
+        found = per_row[key] = {}
+        for record in lines:
+            value = feature_correlations(record)
+            found[value] = found.get(value, 0) + 1
+    mixed = [key for key, found in per_row.items() if len(found) > 1]
+    if not mixed:
+        return
+    dataset, bonds, geometry, v, gamma, arm, head = mixed[0]
+    first = per_row[mixed[0]]
+    found_text = "; ".join(
+        f"{correlations_text(value)} ({count} lines)" for value, count in first.items()
+    )
+    label = "" if bonds is None else f" (label_bonds {[list(pair) for pair in bonds]})"
+    row = f"{arm}/{head}" + ("" if geometry is None else f" {geometry}")
+    row += "" if v is None else f" V/Ω={v:g}"
+    row += "" if gamma is None else f" γ/Ω={gamma:g}"
+    raise ValueError(
+        f"dataset {dataset!r}{label} has lines of {len(first)} feature sets (correlations) in "
+        f"row {row}: {found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  "
+        "Its mean and spread would pool lines whose features hold different observables; "
+        "summarise each run's lines on their own."
+    )
+
+
 def summarise(records: Sequence[Mapping[str, Any]]) -> str:
     """
-    Mean and fold spread of MCC and PR-AUC per dataset, arm, head and grid point.
+    Mean and fold spread of MCC and PR-AUC per dataset, label, geometry, arm, head and grid point.
 
+    The geometry is :func:`geometry_label`, ``-`` for the arms without one.
+    The label is ``label_bonds``: the positive control of a run of several
+    geometries has one per geometry, each with its own rows, and there a
+    row of an arm without a geometry (C, D, ``D-hybrid``) shows its label's
+    geometry in parentheses, ``(ring)`` (:func:`label_geometry`).  A dataset
+    of one label prints as before #741.
     ``feat s`` and ``fit s`` are the mean ``feature_seconds`` and
     ``train_seconds`` of the lines that were computed: a reused arm B line
     (``reused_from_v_over_omega`` not ``null``) has both at 0 and is left
     out, and a row whose lines are all reused shows ``-``.  The cost of arm B
-    is therefore in the row of the ``V/Ω`` it was computed at: the first
-    value given to ``--v-over-omega``, which need not be the smallest.
+    is therefore in the row of the geometry and ``V/Ω`` it was computed at:
+    the first values given to ``--geometry`` and ``--v-over-omega``, which
+    need not be the smallest.  ``feat s`` is the fold's own matrix only.
+    When a line records the seconds of its tuning folds' features (#785),
+    ``tot feat s`` beside it is the mean :func:`total_feature_seconds`, the
+    fold's and the tuning folds' matrices together, over the same lines;
+    ``-`` also when one of them does not record it (a line written before
+    #785 in the same row).  Without such a line the table has no such
+    column and prints as before.
+
+    ``deg`` is the number of folds of the row whose PCA fit was degenerate
+    (``pca["degenerate"]``, :func:`pca_degeneracy`): there the assignment of
+    components to atoms, and ``A − B``, is arbitrary.  ``t-deg`` is the
+    number of folds with at least one degenerate tuning fold
+    (``tuning["pca"]``), whose choice of hyperparameters may then depend on
+    the platform.  A line without the field is not counted, and ``-`` means
+    no line of the row records it.
+
+    Every line of a row must have measured its features alike (#763): the
+    mean and spread of a row pooling exact lines with shots lines, or shots
+    lines of a run from before #523 (one stream for every fold) with those
+    of one since (a stream per matrix), would be of neither kind
+    ("Measurement" in the module docstring).  Nor may a row pool lines of
+    different device models (#775): another detection error, jitter or
+    encoding gives other features ("Device realism"), nor lines read at
+    different times (#805): their features are other blocks, and with
+    ``--readout-times`` of another length another number of them ("Readout
+    times"), nor lines of pulses of different lengths (#810): another
+    ``--omega-t`` gives other features at every time, nor lines with and
+    without the pair correlations (#820): their features hold other
+    observables, and another number of them ("Pair correlations").
+
+    Raises
+    ------
+    ValueError
+        If the lines of one row differ in :func:`feature_measurement`,
+        ``(measurement, shots, shot_stream)`` (:func:`_check_one_measurement`),
+        in :func:`feature_realism`, ``(readout_error, position_jitter,
+        jitter_samples, encoding)`` (:func:`_check_one_realism`), in
+        :func:`feature_readout`, ``readout_times`` (:func:`_check_one_readout`),
+        in :func:`feature_pulse`, ``(omega_t, T)`` (:func:`_check_one_pulse`),
+        or in :func:`feature_correlations`, ``correlations``
+        (:func:`_check_one_correlations`), naming the dataset, its label
+        bonds, the row and each value found with its number of lines.  Lines
+        of one run never do.
     """
+    labels: dict[str, set[Any]] = {}
+    for record in records:
+        labels.setdefault(record["dataset"], set()).add(_label_key(record))
     groups: dict[tuple[Any, ...], list[Mapping[str, Any]]] = {}
     for record in records:
+        geometry = geometry_label(record)
+        if geometry is None and len(labels[record["dataset"]]) > 1:
+            of_label = label_geometry(record)
+            geometry = None if of_label is None else f"({of_label})"
         key = (
             record["dataset"],
+            _label_key(record),
+            geometry,
             record["v_over_omega"],
             record["gamma_over_omega"],
             record["arm"],
             record["head"],
         )
         groups.setdefault(key, []).append(record)
+    _check_one_measurement(groups)
+    _check_one_realism(groups)
+    _check_one_readout(groups)
+    _check_one_pulse(groups)
+    _check_one_correlations(groups)
+    total = any(_times_tuning(r) for r in records)
     header = (
-        f"{'dataset':22s} {'V/Ω':>6s} {'γ/Ω':>6s} {'arm':8s} {'head':6s} "
-        f"{'MCC':>15s} {'PR-AUC':>7s} {'dim':>4s} {'params':>6s} {'feat s':>7s} {'fit s':>6s}  n"
+        f"{'dataset':22s} {'geometry':10s} {'V/Ω':>6s} {'γ/Ω':>6s} {'arm':8s} {'head':6s} "
+        f"{'MCC':>15s} {'PR-AUC':>7s} {'dim':>4s} {'params':>6s} {'deg':>4s} {'t-deg':>5s} "
+        f"{'feat s':>7s} {'tot feat s ' if total else ''}{'fit s':>6s}  n"
     )
     lines = [header]
-    for (dataset, v, gamma, arm, head), rows in groups.items():
+    for (dataset, _, geometry, v, gamma, arm, head), rows in groups.items():
         computed = [r for r in rows if r.get("reused_from_v_over_omega") is None]
         mcc = np.array([r["mcc"] for r in rows], dtype=np.float64)
         spread = mcc.std(ddof=1) if len(rows) > 1 else 0.0
         ap = float(np.mean([r["pr_auc"] for r in rows]))
         lines.append(
-            f"{dataset:22s} {'-' if v is None else format(v, 'g'):>6s} "
+            f"{dataset:22s} {'-' if geometry is None else geometry:10s} "
+            f"{'-' if v is None else format(v, 'g'):>6s} "
             f"{'-' if gamma is None else format(gamma, 'g'):>6s} {arm:8s} {head:6s} "
             f"{mcc.mean():7.3f} ± {spread:5.3f} {ap:7.3f} {rows[0]['feature_dim']:4d} "
             f"{rows[0]['n_parameters']:6d} "
+            f"{_degenerate_folds(rows, False, 4)} {_degenerate_folds(rows, True, 5)} "
             f"{_mean_seconds(computed, 'feature_seconds', 7)} "
+            f"{f'{_mean_total(computed, 10)} ' if total else ''}"
             f"{_mean_seconds(computed, 'train_seconds', 6)}  {len(rows)}"
         )
     return "\n".join(lines)
@@ -2400,6 +5195,12 @@ def check_writable(out: str | os.PathLike[str]) -> None:
             mode = os.stat(path).st_mode
         except FileNotFoundError:
             mode = None
+        if mode is not None and stat.S_ISDIR(mode):
+            raise IsADirectoryError(
+                errno.EISDIR,
+                os.strerror(errno.EISDIR),
+                str(path),
+            )
         if mode is not None and (stat.S_ISFIFO(mode) or stat.S_ISCHR(mode) or stat.S_ISBLK(mode)):
             if not os.access(path, os.W_OK, effective_ids=os.access in os.supports_effective_ids):
                 raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
@@ -2421,6 +5222,54 @@ def check_writable(out: str | os.PathLike[str]) -> None:
         raise ValueError(f"out {str(path)!r} cannot be written: {reason}.") from error
 
 
+Label = tuple[IntArray, Settings, list[tuple[int, int]] | None]
+
+
+def labels_of(
+    name: str, X: FloatArray, y: IntArray, data_seed: int | None, settings: Settings
+) -> list[Label]:
+    """
+    The labels :func:`run` trains a dataset on: ``(y, settings, label_bonds)`` per label.
+
+    A UCI dataset, or any entry without a ``data_seed``, has one label, its
+    ``y``, run with ``settings`` and no bonds; its arm B is computed once
+    across the geometries (:func:`run_dataset`).  ``positive-control`` with
+    a ``data_seed`` is the control :func:`load_dataset` draws for
+    ``settings``.  With one geometry its label is ``y``, over
+    :func:`control_bonds`, as before #741.  With several it has one label
+    per geometry ``g``, in ``settings.geometries`` order: the label of
+    :func:`positive_control` at ``data_seed`` over :func:`control_bonds` of
+    ``geometry_settings(settings, g)``, run with those settings, so each
+    label is run as a run of ``g`` alone would run it.  The inputs of
+    :func:`positive_control` do not depend on the bonds, so all labels share
+    ``X``.
+
+    Raises
+    ------
+    ValueError
+        With several geometries, if ``X`` is not the control's inputs at
+        ``data_seed`` or ``y`` not its label over the first geometry: the
+        other labels are drawn from ``data_seed``, and would not belong to
+        this ``X``.
+    """
+    if name != "positive-control" or data_seed is None:
+        return [(y, settings, None)]
+    if len(settings.geometries) == 1:
+        return [(y, settings, control_bonds(settings))]
+    labels: list[Label] = []
+    for geometry in settings.geometries:
+        alone = geometry_settings(settings, geometry)
+        bonds = control_bonds(alone)
+        control = positive_control(settings.n_atoms, settings.n_samples, data_seed, bonds=bonds)
+        if not labels and not (np.array_equal(X, control.X) and np.array_equal(y, control.y)):
+            raise ValueError(
+                f"{name}: with several geometries the labels are drawn from data_seed="
+                f"{data_seed}, so (X, y) must be load_dataset's control for these settings."
+            )
+        labels.append((control.y, alone, bonds))
+    return labels
+
+
 def run(
     datasets: Mapping[str, tuple[FloatArray, IntArray, int | None]],
     settings: Settings,
@@ -2435,6 +5284,12 @@ def run(
     ----------
     datasets:
         Name → ``(X, y, data_seed)``, as :func:`load_dataset` returns them.
+        Each dataset is run once per label of :func:`labels_of`:
+        ``positive-control`` with a ``data_seed`` once per geometry, every
+        other dataset once.  A label's lines record its bonds as
+        ``label_bonds`` and the run's ``settings``, so a label of a run of
+        several geometries writes the lines of a run of its geometry alone
+        but for ``settings``.
     settings:
         The run's settings.
     out:
@@ -2452,18 +5307,84 @@ def run(
         The records as written, before the JSON mapping.
     """
     check_writable(out)
+    # Every label before the first record, so an entry labels_of refuses leaves `out` as it is.
+    plan = [
+        (name, X, data_seed, labels_of(name, X, y, data_seed, settings))
+        for name, (X, y, data_seed) in datasets.items()
+    ]
     cache = FeatureCache(cache_dir)
+    recorded = settings.as_dict()
     records: list[dict[str, Any]] = []
     with contextlib.ExitStack() as stack:
         fh: TextIO | None = None
-        for name, (X, y, data_seed) in datasets.items():
-            for record in run_dataset(name, X, y, settings, cache, data_seed=data_seed):
-                if fh is None:
-                    fh = stack.enter_context(open(out, "w", encoding="utf-8"))
-                records.append(record)
-                fh.write(to_json_line(record) + "\n")
-                fh.flush()
+        for name, X, data_seed, labels in plan:
+            for labels_y, label_settings, bonds in labels:
+                for record in run_dataset(
+                    name,
+                    X,
+                    labels_y,
+                    label_settings,
+                    cache,
+                    data_seed=data_seed,
+                    label_bonds=bonds,
+                ):
+                    if label_settings is not settings:
+                        record = {**record, "settings": recorded}
+                    if fh is None:
+                        fh = stack.enter_context(open(out, "w", encoding="utf-8"))
+                    records.append(record)
+                    fh.write(to_json_line(record) + "\n")
+                    fh.flush()
     return records
+
+
+def _levels_argument(text: str) -> int | str:
+    """``--levels``: :data:`CONTINUOUS`, or an integer (its range is checked by :class:`Settings`)."""
+    if text == CONTINUOUS:
+        return CONTINUOUS
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"must be an integer >= 2 or {CONTINUOUS!r}; got {text!r}"
+        ) from None
+
+
+def _realism(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict[str, Any]:
+    """
+    The :class:`Settings` fields of the device options, with ``--device``'s preset filled in.
+
+    An option the preset sets is refused beside ``--device``, even with the
+    preset's own value: the run takes the preset whole, and a line's
+    ``device`` then always means its values.
+    """
+    fields: dict[str, Any] = {
+        "readout_error": None if args.readout_error is None else tuple(args.readout_error),
+        "position_jitter": 0.0 if args.position_jitter is None else args.position_jitter,
+        "jitter_samples": args.jitter_samples,
+        "encoding": "square" if args.encoding is None else args.encoding,
+        "levels": args.levels,
+        "t_ramp": args.t_ramp,
+        "n_ramp_segments": args.n_ramp_segments,
+    }
+    if args.device is None:
+        return fields
+    preset = device_preset(args.device, Settings().omega)
+    given = {
+        "readout_error": args.readout_error,
+        "position_jitter": args.position_jitter,
+        "encoding": args.encoding,
+        "t_ramp": args.t_ramp,
+        "n_ramp_segments": args.n_ramp_segments,
+        "shots": args.shots,
+    }
+    for name, value in given.items():
+        if value is not None:
+            parser.error(
+                f"argument --{name.replace('_', '-')}: --device {args.device} sets it to "
+                f"{preset[name]!r}; leave it out"
+            )
+    return {**fields, **preset, "device": args.device}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -2489,7 +5410,10 @@ def _parser() -> argparse.ArgumentParser:
             "smoke test: run QUICK (one fold, one small grid point) on the positive control, "
             "ignoring conflicting grid, model, dataset-selection, and training options; "
             "only --out, --cache-dir, --no-cache, --seed, --standardise/--no-standardise, "
-            "--max-separation-rows, and --separation-seed still apply"
+            "--max-separation-rows, --separation-seed, --geometry, --grid-cols, the device "
+            "options (--readout-error, --position-jitter, --jitter-samples, --encoding, "
+            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t, --readout-times and "
+            "--correlations still apply"
         ),
     )
     parser.add_argument(
@@ -2501,6 +5425,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--data-path", type=Path, default=None, help="file or directory (UCI)")
     parser.add_argument("--download", action="store_true", help="fetch a missing UCI file")
+    parser.add_argument(
+        "--drop-duplicates",
+        action="store_true",
+        help=(
+            "load iranian-churn without the 300 rows that repeat an earlier one "
+            "(2,850 rows instead of 3,150); no effect on the other datasets"
+        ),
+    )
     parser.add_argument(
         "--cache-dir",
         type=Path,
@@ -2542,6 +5474,27 @@ def _parser() -> argparse.ArgumentParser:
         help="gamma/Omega grid values (dephasing rate / Rabi frequency); 0 = no dephasing",
     )
     parser.add_argument(
+        "--geometry",
+        nargs="+",
+        choices=GEOMETRIES,
+        default=list(default.geometries),
+        help=(
+            "atom arrays to run, each over the whole grid, with V/Omega the nearest-neighbour "
+            "interaction in each; arm B is computed once for all of them on a UCI dataset. The "
+            "positive control's label follows the geometry, so it (and --quick) runs once per "
+            "geometry"
+        ),
+    )
+    parser.add_argument(
+        "--grid-cols",
+        type=int,
+        default=None,
+        help=(
+            "columns of the grid geometry, dividing --n-atoms; omit for the most nearly "
+            "square shape with rows <= columns (2 x 2 for 4 atoms, 2 x 3 for 6)"
+        ),
+    )
+    parser.add_argument(
         "--n-steps",
         type=int,
         default=default.n_steps,
@@ -2551,7 +5504,124 @@ def _parser() -> argparse.ArgumentParser:
         "--shots",
         type=int,
         default=None,
-        help="bitstrings per sample for arms A, B and D; omit for exact expectation values",
+        help=(
+            "bitstrings per sample for arms A, B and D, each feature matrix drawn from a shot "
+            "stream of its own (module docstring, Measurement); omit for exact expectation values"
+        ),
+    )
+    parser.add_argument(
+        "--readout-error",
+        type=float,
+        nargs=2,
+        metavar=("P01", "P10"),
+        default=None,
+        help=(
+            "detection error of every atom of arms A and B and every qubit of arm D: "
+            "P01 = P(read 1 | ground), P10 = P(read 0 | excited), each in [0, 1] (module "
+            "docstring, Device realism); omit for a readout without error"
+        ),
+    )
+    parser.add_argument(
+        "--position-jitter",
+        type=float,
+        default=None,
+        metavar="SIGMA",
+        help=(
+            "standard deviation in µm of each coordinate of each atom, over --jitter-samples "
+            "displaced registers drawn from the run's seed; omit for fixed positions (0)"
+        ),
+    )
+    parser.add_argument(
+        "--jitter-samples",
+        type=int,
+        default=None,
+        metavar="K",
+        help="displaced registers K of --position-jitter, an integer >= 1; only with it",
+    )
+    parser.add_argument(
+        "--encoding",
+        choices=ENCODINGS,
+        default=None,
+        help=(
+            "pulse of arms A and B: square (PulseEncoding, when omitted) or global-drive "
+            "(GlobalDrivePulseEncoding: quantised pattern under a ramped global drive, which "
+            "needs --levels and --t-ramp)"
+        ),
+    )
+    parser.add_argument(
+        "--levels",
+        type=_levels_argument,
+        default=None,
+        help=(
+            f"values of the global drive's detuning pattern, an integer >= 2, or {CONTINUOUS} "
+            "for h = sigmoid(x); no default, as the device's resolution was never verified"
+        ),
+    )
+    parser.add_argument(
+        "--t-ramp",
+        type=float,
+        default=None,
+        help=(
+            "duration in µs of each edge of the global drive, in [0, T]; the pulse lasts "
+            "T + t_ramp and keeps its area; 0 is the square pulse"
+        ),
+    )
+    parser.add_argument(
+        "--n-ramp-segments",
+        type=int,
+        default=None,
+        help="constant segments per edge of the global drive, an integer >= 1; with --t-ramp > 0",
+    )
+    parser.add_argument(
+        "--device",
+        choices=sorted(DEVICES),
+        default=None,
+        help=(
+            "preset of a device's documented values: aquila sets --readout-error 0.01 0.08, "
+            "--position-jitter 0.2, --encoding global-drive with --t-ramp the longer of the "
+            "slew bound (Omega/400, rounded up to 1e-4 µs) and the 0.05 µs between two "
+            "waveform points, which is 0.05 µs at every Omega <= 15.8 (Omega/250 before "
+            f"#838), and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
+            f"and --shots {AQUILA_SHOTS}, which may not be given with it; --levels and "
+            "--jitter-samples are still required, and a pulse or a grid point's register "
+            "(spacing, region, rows) outside the device's limits is refused"
+        ),
+    )
+    parser.add_argument(
+        "--omega-t",
+        type=float,
+        default=default.omega_t,
+        help=(
+            "pulse area ΩT in rad of arms A and B, finite and > 0, the same at every grid "
+            "point; T = omega_t / omega, 0.25 µs at the default π and the reference Ω; "
+            "--readout-times end at T (plus t_ramp), and --n-steps counts the steps over the "
+            "whole pulse, so a longer pulse at the same count takes longer steps (module "
+            "docstring, Readout times)"
+        ),
+    )
+    parser.add_argument(
+        "--readout-times",
+        type=float,
+        nargs="+",
+        default=None,
+        metavar="T",
+        help=(
+            "times in µs from the start of the drive at which arms A and B read, strictly "
+            "increasing, each at most the duration of the pulse (omega_t / omega, plus t_ramp "
+            "with a ramp) and at least 2 t_ramp; their features are one block per time, of N "
+            "(N + N(N-1)/2 with --correlations), time-major, each time a program of its own "
+            "(module docstring, Readout times); "
+            "omit to read once, at the end of the pulse"
+        ),
+    )
+    parser.add_argument(
+        "--correlations",
+        action="store_true",
+        help=(
+            "arms A and B also read the pair correlations <n_i n_j>, i < j, from the same "
+            "bitstrings: N + N(N-1)/2 features per readout time instead of N; arms C and D "
+            "keep theirs (module docstring, Pair correlations)"
+        ),
     )
     parser.add_argument(
         "--arms",
@@ -2682,19 +5752,55 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     ``positive-control`` dataset, ignoring conflicting grid, model,
     dataset-selection, and training options; only ``--out``, ``--cache-dir``,
     ``--no-cache``, ``--seed``, ``--standardise``/``--no-standardise``,
-    ``--max-separation-rows``, and ``--separation-seed`` still apply.
+    ``--max-separation-rows``, ``--separation-seed``, ``--geometry``,
+    ``--grid-cols``, the device options of "Device realism", ``--omega-t``,
+    ``--readout-times`` and ``--correlations`` still apply (so ``--quick
+    --device aquila`` times a preset run, and ``--quick --readout-times …`` a
+    run of ``K`` times).  With
+    ``positive-control`` among the datasets and several geometries, the
+    control is run once per geometry (:func:`labels_of`).
+
+    ``--device`` fills in its preset (:func:`device_preset`) and refuses an
+    option the preset sets (``--shots`` among them) given beside it.
+
+    ``--prune-cache`` prunes the existing ``--cache-dir`` and exits; every
+    other option, ``--quick`` and ``--out`` included, is ignored.
     """
     parser = _parser()
     args = parser.parse_args(argv)
-    # 0 is the one spelling of "no early stopping": a negative value is a typo, not a second one.
-    if args.patience < 0:
-        parser.error(
-            "argument --patience: must be 0 (no early stopping) or an integer >= 1; "
-            f"got {args.patience}"
-        )
     if args.prune_cache:
         if args.no_cache:
             parser.error("--prune-cache cannot be used with --no-cache")
+        # Checked before FeatureCache, which creates a missing directory: a
+        # mistyped path must not look like an already-clean cache.
+        if not args.cache_dir.is_dir():
+            parser.error(
+                f"argument --cache-dir: {args.cache_dir} is not an existing directory, "
+                "so there is no cache to prune"
+            )
+        if CODE_SHA256 is None:
+            # Read again only to say why; a digest of the files as they are now is not used.
+            try:
+                code_fingerprint()
+            except RuntimeError:
+                reason = (
+                    "hqnn_forge is not imported from Python source files, or holds "
+                    "modules that are not Python source"
+                )
+            except OSError as exc:
+                reason = f"its source files cannot be read ({exc})"
+            else:
+                reason = (
+                    "its source files could not be read when this script was imported; "
+                    "run it again"
+                )
+            parser.error(f"--prune-cache cannot tell stale entries from current ones: {reason}")
+        if CODE_SHA256_BEFORE_IMPORTS != CODE_SHA256:
+            parser.error(
+                "--prune-cache cannot tell stale entries from current ones: the source files "
+                "of hqnn_forge or of this script changed while the script imported its "
+                "dependencies; run it again"
+            )
         cache = FeatureCache(args.cache_dir)
         report = cache.prune()
         print(
@@ -2705,7 +5811,16 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             print(
                 f"unreadable cache files (not removed): {', '.join(p.name for p in report.unreadable)}"
             )
+        if report.not_removed:
+            failed = ", ".join(f"{p.name} ({err})" for p, err in report.not_removed)
+            print(f"stale cache files that could not be removed: {failed}")
         return []
+    # 0 is the one spelling of "no early stopping": a negative value is a typo, not a second one.
+    if args.patience < 0:
+        parser.error(
+            "argument --patience: must be 0 (no early stopping) or an integer >= 1; "
+            f"got {args.patience}"
+        )
     # 0 is the one spelling of "no limit": a negative value is a typo, not a second one.
     if args.max_separation_rows < 0 or 0 < args.max_separation_rows < MIN_SEPARATION_ROWS:
         parser.error(
@@ -2713,22 +5828,36 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             f">= {MIN_SEPARATION_ROWS}; got {args.max_separation_rows}"
         )
     max_sep = args.max_separation_rows or None
+    geometries = tuple(dict.fromkeys(args.geometry))
+    realism = _realism(args, parser)
+    readout_times = None if args.readout_times is None else tuple(args.readout_times)
     if args.quick:
         settings = dataclasses.replace(
             QUICK,
+            geometries=geometries,
+            grid_cols=args.grid_cols,
             random_state=args.seed,
             standardise=args.standardise,
             max_separation_rows=max_sep,
             separation_seed=args.separation_seed,
+            omega_t=args.omega_t,
+            readout_times=readout_times,
+            correlations=args.correlations,
+            **realism,
         )
         names = ["positive-control"]
     else:
         settings = Settings(
             n_atoms=args.n_atoms,
+            omega_t=args.omega_t,
             v_over_omega=tuple(args.v_over_omega),
             gamma_over_omega=tuple(args.gamma_over_omega),
+            geometries=geometries,
+            grid_cols=args.grid_cols,
             n_steps=args.n_steps,
-            shots=args.shots,
+            **{"shots": args.shots, **realism},
+            readout_times=readout_times,
+            correlations=args.correlations,
             arms=tuple(args.arms),
             hidden=args.hidden,
             standardise=args.standardise,
@@ -2744,6 +5873,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             n_trials=args.trials,
             inner_folds=args.inner_folds,
             n_samples=args.samples,
+            drop_duplicates=args.drop_duplicates,
             random_state=args.seed,
             max_separation_rows=max_sep,
             separation_seed=args.separation_seed,

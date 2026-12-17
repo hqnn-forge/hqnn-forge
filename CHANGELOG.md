@@ -311,11 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hqnn_forge.rydberg.evolve(hamiltonian, t, *, gamma=0.0, n_steps=None)`: the density matrix
   `ρ(t)` of a batch of time-independent Hamiltonians, starting with every atom in `|g⟩`, under
   Markovian dephasing with the local collapse operators `√γ n_i` (a single-atom coherence
-  decays at `γ/2`). `gamma=0` is exact from one eigendecomposition; `gamma>0` uses a
+  decays at `γ/2`). `gamma=0` needs no time stepping; `gamma>0` uses a
   symmetric (Strang) splitting with the exact elementwise dissipator, second order in the step,
   and requires `n_steps`. `readout(rho, *, pairs=False)` returns `⟨n_i⟩` for every atom and
-  optionally `⟨n_i n_j⟩` for every pair, from the diagonal of ρ. Gradients through `evolve`
-  are wrong where the Hamiltonian has degenerate eigenvalues (#505) (#497, #506)
+  optionally `⟨n_i n_j⟩` for every pair, from the diagonal of ρ (#497, #506)
 - `hqnn_forge.rydberg.RydbergFeatureMap(register, encoding, *, c6, gamma, n_steps=None,
   interactions=True, correlations=False)`: a fixed map from a batch of inputs to the excitation
   probabilities `⟨n_i⟩` of a Rydberg array (optionally followed by the pair correlations
@@ -380,8 +379,350 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removes cache entries computed under another code digest or key environment and
   reports the removed files and bytes, leaving unreadable, legacy and partial files
   untouched (#575, #618)
+- `--drop-duplicates` on `examples/benchmark_rydberg_features.py` (`Settings.drop_duplicates`):
+  loads Iranian Churn without the 300 rows that repeat an earlier one, so no record sits in
+  both the training and the test rows of a fold; recorded in `settings` and reflected in each
+  line's `data_sha256` and `n_samples`. The default keeps the file as published, so earlier
+  records stay comparable (#704, #723)
+- `AtomRegister.interaction_graph` and `blockade_triangles` (pairs and triples strictly within the
+  blockade radius), `hqnn_forge.circuits.blockade_schedule` (blockade CZ/CCZ gates in parallel
+  layers, refusing a disconnected register) and `neutral_atom_layer` (those gates, then `Rot` on
+  every atom) (#418, #643)
+- `entangler="rydberg"` on every encoder and classifier: `neutral_atom_layer` on the fixed
+  register `hqnn_forge.circuits.rydberg_chain(n_qubits)` (atoms 6 µm apart,
+  `RYDBERG_BLOCKADE_RADIUS` = 8.69 µm, so CZ on neighbours only, in `min(3, n_qubits − 1)`
+  parallel layers per block), and `CircuitSummary.n_blockade_layers`, which counts those layers
+  (`None` for the other entanglers) (#418, #643)
+- A results page, `docs/results/rydberg-features-benchmark.md`, with the summary script
+  `examples/summarise_rydberg_benchmark.py`: one run of `examples/benchmark_rydberg_features.py`
+  over the `V/Ω` and `γ/Ω` grid on the positive control and Iranian Churn, 13 folds so that the
+  Holm-corrected exact Wilcoxon test can reach α = 0.05, with its raw output xz-compressed as
+  `docs/results/rydberg_features_benchmark.jsonl.xz`. The interactions helped a linear head on
+  the positive control and added nothing usable on Iranian Churn. The runner's `read_records`
+  now also reads a `.xz` file (#502, #703)
+- `atom_register`, `blockade_radius` and `ccz` on every encoder, its QNode builder, and the
+  three hybrid classifiers: `entangler="rydberg"` on any connected `AtomRegister` with
+  `n_qubits` atoms, at any blockade radius, optionally with CCZ on its blockade triangles.
+  `None` keeps the default chain. `get_config` and checkpoints store the positions as a list of
+  `[x, y]` lists, older `"rydberg"` checkpoints load as the chain, the options are refused with
+  any other entangler, and `CircuitSummary.n_blockade_layers` counts the layer's own register
+  (#644, #696)
+- `channel="atom_loss"` (`noise_channel=` on the layers and classifiers): neutral-atom atom
+  loss read out as `|1⟩`, exactly `qml.ResetError(p0=0, p1=p)`, so ⟨Z⟩ → (1 − p)⟨Z⟩ − p at
+  `position="end"`; post hoc through `apply_depolarizing_noise` and `noise_sweep`, for training
+  with `noise_method="density"` or as weighted Kraus trajectories with the amplitude-damping
+  restrictions; loss that imaging detects (an erasure) is derived in the docstring, not a
+  channel (#702) (#419, #701)
+- `AnalogRydbergLayer` and `encoding_type="analog"` in every classifier: a register evolving
+  under a piecewise-constant global pulse with trainable Rabi frequency, detuning and phase per
+  segment (bounded by reparameterisation), each input in one atom's local detuning, simulated
+  and differentiated in torch; `rydberg_hamiltonian` takes a drive `phase` (default 0)
+  (#420, #698)
+- `position="cz"` (`noise_position="cz"` on the layers, classifiers and estimator): the channel
+  after every CZ and CCZ only, on each wire the gate acts on, for every channel and both
+  `noise_method`s, e.g. atom loss at the blockade gates of `entangler="rydberg"`; a circuit
+  without CZ or CCZ raises (#700, #709)
+- `gamma=` and `n_steps=` on `AnalogRydbergLayer` and with `encoding_type="analog"`:
+  Markovian dephasing `L_i = √γ n_i` during the pulse, the density matrix evolved segment by
+  segment with `evolve`'s splitting (`n_steps` per segment, required with `gamma > 0`) and read
+  out on `default.mixed`; `evolve` takes an initial state `rho0`, and
+  `AnalogRydbergLayer.density_matrices` returns the final state (#699, #710)
+- `quantum_kernel_matrix`, `encoded_density_matrices` and `circuit_summary` on
+  `AnalogRydbergLayer` with `gamma > 0`: the kernel is the Hilbert–Schmidt kernel
+  `Tr[ρ(x) ρ(y)]` of the dephased states at every `noise_level` (purities on the diagonal),
+  and the summary counts the one
+  `QubitDensityMatrix` and the `3K` pulse values; `encoded_states` and
+  `overlap_kernel_matrix`, which need a pure state, refuse the layer with a message naming the
+  reason (#711, #722)
+- Noise at position `"all"` on `AnalogRydbergLayer` with `gamma > 0`: the channel acts on every
+  atom after every pulse segment, `K` times per atom as with `gamma = 0`, applied to ρ in torch
+  between the segments' `evolve` calls, for every channel, in training noise,
+  `apply_depolarizing_noise`, `noise_sweep` and the kernels. The refusal of `"all"` with
+  `gamma > 0` from #710 is lifted, except for `noise_method="trajectories"`, which stays
+  refused there: the layer holds ρ anyway, so trajectories would save no memory over the exact
+  channel. Every channel of `CHANNELS` carries its Kraus operators (`operators`) (#717, #743)
+- `readout_error=(p01, p10)` on `RydbergFeatureMap`: a detection error that reads each atom
+  through the confusion matrix `[[1 − p01, p01], [p10, 1 − p10]]`, named, ordered and
+  validated as on the encoding layers and recorded by `get_config()`. The exact features
+  become `p01 + c ⟨n_i⟩` and `p01² + p01 c (⟨n_i⟩ + ⟨n_j⟩) + c² ⟨n_i n_j⟩` with
+  `c = 1 − p01 − p10`; with `shots` each bit of each shot is flipped, from the same generator
+  after all of the call's bitstrings, which therefore stay those drawn without the error.
+  `None` and `(0, 0)` give the previous features bit for bit (#730, #734)
+- `position_jitter=σ`, `jitter_samples=K` and `jitter_seed` on `RydbergFeatureMap`: shot-to-shot
+  position noise, each coordinate of each atom displaced by an independent `N(0, σ²)` µm in
+  `K` realisations drawn once, at construction, from the seed (required with `σ > 0`, like `K`)
+  and shared by every sample. The features are read from the mixture of the `K` evolved
+  states, i.e. the mean of the per-realisation features, and shots are drawn from its diagonal;
+  a `readout_error` acts after the mixture. Without interactions the features are those
+  without jitter, bit for bit. All three are recorded by `get_config()` (#731, #735)
+- `GlobalDrivePulseEncoding`, a device-compatible encoding `RydbergFeatureMap` takes in place
+  of `PulseEncoding`: a local detuning pattern `Δ_i = Δ_local · h_i` quantised to `levels`
+  values, `h_i = round(σ(x_i)(L − 1))/(L − 1)`, under a trapezoidal global `Ω(t)` with linear
+  edges of `t_ramp` each, the pulse area `ΩT` kept over `T + t_ramp`, and each edge evolved as
+  `n_ramp_segments` midpoint segments (error of second order). `levels=None, t_ramp=0` gives
+  the features of `PulseEncoding` bit for bit. `device_violations()` checks Ω, `|Δ_i|`, the
+  duration and the slew `Ω/t_ramp` against `DeviceLimits`, by default `AQUILA_LIMITS`, on
+  request only (#732, #736)
+- `AtomRegister.grid(rows, cols, spacing)`, atom `k = r · cols + c` at `(c · a, r · a)`, and
+  `--geometry chain ring grid` (with `--grid-cols`) on `examples/benchmark_rydberg_features.py`:
+  `V/Ω` stays the nearest-neighbour interaction in every geometry, arm B is computed once for
+  all of them, every line records `geometry` and `grid_shape`, a ring or a grid gets cache
+  entries of its own while the default chain keeps its keys, and both summaries group by
+  geometry (#733, #739)
+- The positive control of `examples/benchmark_rydberg_features.py` is labelled over the
+  nearest-neighbour bonds of the run's geometry (`nearest_neighbour_bonds`, `control_bonds`,
+  `bonds=` on `product_labels` and `positive_control`), so on a ring and a grid it asks for
+  the products that geometry's interactions form; the chain's labels, inputs and data
+  fingerprints are those from before. Every line records `label_bonds` (`null` for a UCI
+  dataset). A run with `positive-control`, `--quick` included, takes one geometry and refuses
+  several before any dataset is loaded (#738, #740)
+- A run of `examples/benchmark_rydberg_features.py` with `positive-control` and several
+  geometries runs the control once per geometry (`labels_of`, `geometry_settings`): the same
+  `data_seed` and inputs, each label over its geometry's bonds, with its own folds and its own
+  arms B, C and D, and the lines of a run of that geometry alone apart from `settings`, which
+  is the run's. The refusal of #738 is lifted, a single-geometry run writes the same lines as
+  before, a UCI dataset still computes arm B once, and the printed summary keeps one row per
+  label (#741, #750)
+- A results page, `docs/results/rydberg-geometries-benchmark.md`: the run of #502 repeated on
+  the chain, the ring and the `2 × 2` grid, same folds and seeds, raw output xz-compressed as
+  `docs/results/rydberg_features_geometries_*.jsonl.xz` (Iranian Churn in one run, the positive
+  control once per geometry). On Iranian Churn the ring and the grid gave no gain either and
+  lost more than the chain, descriptively: in one Holm family of 526 per dataset, 13 folds
+  cannot reach α (#746). The chain lines reproduce #502's (#737, #745)
+- `PCANormalizer.eigenvalue_gaps_`: the gaps `(λ_i − λ_{i+1}) / λ_0` among the retained
+  eigenvalues and at the cutoff that `fit` checks for degeneracy, exactly those below
+  `EIGENVALUE_GAP_WARN` raising its warning. Every line of `examples/benchmark_rydberg_features.py`
+  records them as `pca` (`relative_gaps`, `min_relative_gap`, `gap_threshold`, `degenerate`),
+  for the fold's fit and, under `tuning`, for each tuning fold's, and its summary counts per row
+  the folds with a degenerate fit (`deg`) and with a degenerate tuning fit (`t-deg`) (#525, #748)
+- `hqnn_forge.noise.erasure_kept_fraction(model, X, p, *, position="all")`: atom loss that
+  imaging detects (an erasure), measured post hoc. Post-selecting on no loss leaves the clean
+  state, so the kept samples' predictions are the clean model's, and the function returns the
+  fraction kept, `(1 − p)^k` per row of `X`, with `k` the number of sites `qml.noise.insert`
+  places on the row's circuit (`n_qubits` at `"end"`, the sum of the gate widths at `"all"`,
+  `2·#CZ + 3·#CCZ` at `"cz"`). With `N` shots per row that is `N (1 − p)^k` effective shots on
+  average (#702, #751)
+- `examples/summarise_rydberg_benchmark.py` prints, under each dataset's scores table, in how
+  many folds the PCA fit and in how many a tuning fold's fit was degenerate (the runner's `pca`
+  and `tuning["pca"]` of #525, counted per fold, not per line), and `not recorded` for lines
+  written before #525, as in every committed results file, whose tables are otherwise unchanged
+  (#747, #752)
+- `hqnn_forge.rydberg.step_count(hamiltonian, t, *, gamma, tol)`: one step count for `evolve`
+  for a whole batch, the first of `2n₀, 4n₀, …` at which a third of the difference of two runs
+  (the error of the finer one, by the second order of the splitting) is at most `tol` in every
+  feature `⟨n_i⟩`, `⟨n_i n_j⟩` of every sample. It starts at the resolution condition
+  `n₀ = ceil(2t (W + Nγ/2))` of `evolve`, not at 1, where two runs can agree while both are
+  wrong. `tol` has no default and must be at least `1e-9`; called once on all inputs, the
+  result is passed to `RydbergFeatureMap(n_steps=...)`. Over #598's 216 cases every count met
+  `tol = 1e-6` against the exponential of the Liouvillian (#598, #761)
+- `RydbergFeatureMap.step_count(X, *, tol, chunk_size=None)`: the same count for the solver runs
+  of the map itself, so that a `GlobalDrivePulseEncoding` (ramp segments of their own Ω and
+  duration, chained) and position jitter (displaced registers, mixed) get a count that meets
+  `tol` too. It starts at the largest resolution count over every segment, register and sample
+  and doubles all segments together; the docstring derives why a third of the difference of two
+  runs stays the error of the chain and of the mixture. Without ramp and jitter it is
+  `step_count` of the map's Hamiltonians. Over 446 cases, 342 ramped and 163 jittered, every
+  count met `tol = 1e-6` against the chained exponential of the Liouvillian (#760, #768)
+- `AnalogRydbergLayer.step_count(x, *, tol)`: the same count for the layer's chain of pulse
+  segments under dephasing (and so for `encoding_type="analog"`, through
+  `model.quantum_layer`), at the weights the layer holds when it is called. It starts at the
+  largest resolution count over the segments and samples and doubles all segments together;
+  `tol` bounds `⟨n_i⟩`, `⟨n_i n_j⟩` of `density_matrices`, so the outputs `⟨Z_i⟩ = 1 − 2⟨n_i⟩`
+  are within about `2 · tol`. The weights are trainable and the count changes with them (1696
+  at the constructor's pulse, 446 to 3792 at random weights, for 3 atoms at `γ = 10 Ω_max`), so
+  it is taken once to build the layer with and checked again on the trained layer, never
+  recomputed during training. At 40 random weights every count met `tol = 1e-6` against the
+  chained exponential of the Liouvillian, where the largest `step_count` of the segments taken
+  alone missed it by up to 1.45 times (#769, #771)
+- `step_count(..., target="state")`: a step count whose estimated error of the state ρ, in the
+  trace distance `½ ‖ρ_2n − ρ‖₁`, is at most `tol` for every sample, for
+  `RydbergFeatureMap.states` and other uses of ρ itself. That distance bounds every feature,
+  every entry of ρ and the state kernel `Tr[ρ ρ′]` (to `D + D′`), so the count is never below
+  the features'. The default, `target="features"`, returns today's counts. Over #598's 216 cases
+  every count met `tol = 1e-6` against the exponential of the Liouvillian (#759, #773)
+- `RydbergFeatureMap.step_count(..., target="state")` and
+  `AnalogRydbergLayer.step_count(..., target="state")`: the same state target for the chained
+  counts, the trace distance of what `states` (with position jitter, the mixture `ρ̄` of the
+  registers) and `density_matrices` return; the default `"features"` keeps today's counts. The
+  map compares the two runs one chunk at a time, so `chunk_size` still bounds the memory, and
+  recomputes the coarser run only when `X` spans more than one chunk (#774, #777)
+- `hqnn_forge.benchmark.sample_configs` (the configurations `Tuning` draws),
+  `fit_and_predict` with its `FitPrediction` (the training, validation threshold and test MCC
+  of every model `run_benchmark` trains) and `hqnn_forge.experiment.plain_data` (the mapping
+  of a record to strict-JSON data) are public. `examples/benchmark_rydberg_features.py` uses
+  them in place of its own copies and of the private `_plain`; no number of `run_benchmark` or
+  of the script changes, pinned on a seeded run of each (#524, #779)
+- `DeviceLimits.min_spacing` and `DeviceLimits.region` (`(width, height)` in µm, the largest
+  difference of the `x` and of the `y` coordinates of two atoms; both unbounded by default),
+  `AQUILA_LIMITS` with Aquila's 4 µm and 75 × 76 µm, and `AtomRegister.device_violations`,
+  which checks a register's nominal positions against them. The Aquila preset of
+  `examples/benchmark_rydberg_features.py` refuses a run with a grid point whose register
+  breaks a bound, naming it, and every global-drive line records `register_violations` next
+  to `device_violations` (#783, #793)
+- `DeviceLimits.min_row_spacing` and `DeviceLimits.position_resolution` (in µm; both 0, no
+  bound, by default), `AQUILA_LIMITS` with Aquila's 4 µm between rows and 0.01 µm resolution,
+  and the row check in `AtomRegister.device_violations`: a row is the atoms whose `y` round to
+  one multiple of the resolution, and two rows closer than the bound in nominal `y` are
+  flagged. The Aquila preset of `examples/benchmark_rydberg_features.py` now refuses the ring
+  of 4 at `V/Ω = 30` and 100, whose rows are `a/√2` apart, rather than turning it onto rows.
+  Without the preset, a global-drive line whose register has two rows under 4 µm apart records
+  the row message in `register_violations`, which is part of its config, so its shot stream
+  under `--shots` differs from before: the ring of `N = 3` to 10 above `V/Ω = 1.65`, 13.16,
+  0.092, 44.4, 0.013, 0.33, 0.0029 and 4.34, and the grid above 105.3 (#794, #797)
+- Device options on `examples/benchmark_rydberg_features.py`: `--readout-error P01 P10` (arms
+  A, B and D read through one detection model), `--position-jitter` with `--jitter-samples`
+  (displacements from a fourth seed of the run, shared by A and B), `--encoding global-drive`
+  with `--levels` (no default), `--t-ramp` and `--n-ramp-segments`, and `--device aquila`,
+  which sets the model page's values (`(0.01, 0.08)`, 0.2 µm, `t_ramp` at the slew bound
+  rounded up, 32 segments per edge, `--shots 100`) and refuses a pulse outside the device's
+  limits. Every global-drive line records its `device_violations` (a square pulse none: it
+  always breaks the slew bound, and its config stays that of before), arm B keeps its reuse
+  across `V/Ω` and geometries, and both summarisers refuse a row that mixes device models.
+  Without the options a run writes the lines, features and cache keys of before, pinned on
+  values recorded there (#775, #781)
+- `RydbergFeatureMap.segment_steps`: the solver steps of each segment of the drive, in time
+  order, a function of `n_steps` and the encoding and so of `get_config()` (#782, #788)
+- `examples/benchmark_rydberg_features.py` records `tuning["feature_seconds"]`, the simulation
+  seconds of each tuning fold's feature matrix as its cache entry stores them (a reused arm B
+  line carries its source's). With the default 3 inner folds those matrices hold about three
+  times the rows of the fold's own, and `feature_seconds` timed only the latter. Once a line
+  records the field, the runner's `summarise` prints a `tot feat s` column and
+  `examples/summarise_rydberg_benchmark.py` a `total feature s` column: fold and tuning folds
+  together. Files written before print as they did (#785, #792)
+- `examples/summarise_rydberg_benchmark.py DEVICE --against IDEAL` compares two runs of the
+  same data, seeds and folds, e.g. one under `--device aquila` and the ideal one: per group,
+  `DEVICE − IDEAL` of every row's MCC and of every A − B difference, paired by fold, with exact
+  Wilcoxon and Holm-adjusted p-values in one Holm family of its own. The runs are first checked
+  to have a `label_bonds` in common per dataset and, per group, the same `data_sha256`,
+  `n_splits` and per-fold `test_idx` (a `ValueError` naming the group and the first differing
+  fold otherwise), and rows or groups of one file only are listed, not compared. Without the
+  option the output is unchanged (#784, #796)
+- `hqnn_forge.preprocessing.EIGENVALUE_GAP_WARN` (`1e-12`), the relative eigenvalue gap below
+  which `PCANormalizer.fit` warns, is public and in the API reference, with its value, what it
+  bounds and how it was chosen. `examples/benchmark_rydberg_features.py` imports it from there
+  instead of from `hqnn_forge.preprocessing.pca_normalizer`; no value or number changes
+  (#780, #801)
+- `readout_times` on `RydbergFeatureMap`: strictly increasing times in µs, up to the
+  `evolution_time` (a later time is read by lengthening the pulse to it), at which the
+  features are read, time-major, `n_t` times as many. Each time
+  is one program of its own, as a device measures destructively: the square pulse of that
+  length, whose state is the long pulse's at that time, or the ramped drive with both edges
+  kept and the plateau shortened (`t_k >= 2 t_ramp`), listed by `RydbergFeatureMap.programs()`
+  for their `device_violations`. Shots are `S` per sample and time, independent between the
+  times; `states()` gains a time axis, `(n_samples, n_t, 2^N, 2^N)`, and `readout` accepts any
+  leading batch axes. `step_count` bounds every time's features (or states), and
+  `get_config()` records the times only when given. `None` and `(evolution_time,)` give the
+  features, shots and step counts of before bit for bit (#804, #807)
+- `--readout-times` on `examples/benchmark_rydberg_features.py`: arms A and B read their maps
+  at each of the given times in µs (the form and bounds of `RydbergFeatureMap.readout_times`,
+  refused before any data is loaded otherwise), so their features are one block of `N` per
+  time. The times are recorded in `settings` and in each A and B line's `feature_map`, so in
+  its cache key and shot stream; under `--device aquila` the program of every time is checked
+  against the device's limits. Both summarisers refuse a row that mixes readout times. The
+  times never change the pulse: a later time needs a larger `Settings.omega_t`, `--omega-t`
+  below (#810). Arms C and D keep their features and parameter counts. Without
+  the option a run writes the lines, features and cache keys of before, bit for bit (#805, #809)
+- `--omega-t` on `examples/benchmark_rydberg_features.py`: the pulse area `ΩT` of arms A and
+  B (`Settings.omega_t`, now refused unless finite and > 0), so a run can read past `π/Ω`,
+  e.g. `--omega-t 15.707963267948966 --readout-times 0.25 0.5 0.75 1 1.25` for five π pulses
+  (`5π`). Its default is π, so without it a run writes the lines, features and cache keys of
+  before, bit for bit. A late readout time is refused naming `--omega-t` and the smallest
+  value that reads it, and under `--device aquila` also saying when that value's pulse
+  breaks the 4 µs bound, so that no `--omega-t` reads the time on the device. Both
+  summarisers refuse a row whose lines differ in the pulse (`omega_t` or the encoding's `t`).
+  `--n-steps` stays the count over the whole pulse; the docstring gives the error at `2π`
+  and `5π`, the count that keeps the step of `π`, and which statements of
+  `docs/rydberg-model.md` hold for `ΩT = π` only (#810, #817, #826)
+- `docs/rydberg-model.md` relates the feature map to quantum reservoir learning on neutral
+  atoms (Kornjača, Hu et al. 2024, arXiv:2407.02553v1) in a new *Quantum reservoir learning*
+  section: a table mapping each step of the paper's pipeline onto hqnn-forge's (`PCANormalizer`,
+  the two encodings, `evolve`, `readout` with `readout_times`, `shots`, the benchmark's linear
+  head), the differences (position and global-pulse encodings, 108 atoms on hardware against
+  `MAX_ATOMS` = 10, the paper's parameter regime, its SVM readout, time series), and the
+  paper's claims reported as its own (#806, #811)
+- `--correlations` on `examples/benchmark_rydberg_features.py`: arms A and B also read the pair
+  correlations `⟨n_i n_j⟩`, `i < j` (`RydbergFeatureMap(correlations=True)`), from the same
+  bitstrings, so their features are `K · (N + N(N−1)/2)` wide with `K` readout times, the
+  readout of Kornjača, Hu et al. up to an affine map. The option is recorded in `settings`
+  and in each A and B line's `feature_map`, so in its cache key and shot stream, and both
+  summarisers refuse a row that mixes lines with and without it. Arms C and D keep their
+  features and parameter counts, and under `--device aquila` nothing new is checked. Without
+  the option a run writes the lines, features and cache keys of before, bit for bit (#820, #827)
+- A results page, `docs/results/rydberg-readout-times-benchmark.md`: arms A and B read at five
+  times along a 5π pulse (#804's grid), with and without the pair correlations, on the chain,
+  the positive control and Iranian Churn, 13 folds of #502, its comparisons and Holm families
+  pre-registered before the run; raw output as `docs/results/rydberg_readout_times_*.jsonl.xz`.
+  Against the published single readout arm A gained at some grid points and lost at none (on
+  Iranian Churn only at `V/Ω = 1`), and on Iranian Churn the interactions still added nothing
+  a head could use (#821, #828)
+- `to_braket_ahs` and `features_from_braket_ahs` in `hqnn_forge.rydberg`, with a new `braket`
+  extra (`amazon-braket-sdk>=1.82.0`): the feature map's programs, one per sample and readout
+  time, as Braket SDK `AnalogHamiltonianSimulation` objects in SI units (positions rounded to
+  0.01 µm, the trapezoidal drive, the local detuning with the sample's pattern), and the
+  features read back from their shots (`post_sequence` 0 is `|r⟩`, shots with an empty site
+  dropped as erasures). Only a `GlobalDrivePulseEncoding` with `t_ramp > 0` is exported; the
+  map's noise, jitter, detection error and `C6` do not enter a program. The local detuning is
+  written as Aquila accepts it, and the export warns about each of its rules a program still
+  breaks (see *Changed*, #823). The features agree with the SDK's local simulator `braket_ahs`
+  within five standard errors for 1 to 4 atoms (#822, #825)
+- `hqnn_forge.rydberg.shortest_drive_step(program)`: the shortest step between two points
+  of a program's Ω, in µs, once the SDK's `discretize` has rounded the times `to_braket_ahs`
+  writes to Aquila's 1 ns `timeResolution`, the step a device runs. It is the `float` nearest
+  a multiple of 0.001 µs, so `step < AQUILA_LIMITS.min_time_step` compares exactly. It needs
+  no Braket SDK (#853, #858)
+- `hqnn_forge.preprocessing.standardise_features(features, fit_rows)`: every column centred
+  and scaled by its mean and population standard deviation on the fitting rows, a column
+  constant there up to rounding only centred. The rule, and its bound with the derivation in
+  the docstring, are those of `examples/benchmark_rydberg_features.py` (#580, #682); see
+  *Fixed* for `run_benchmark`. `standardise_with_centred_columns(features, fit_rows)` returns
+  the same matrix and the columns that rule only centred although their variance is not 0,
+  read off the mask that divided the features, as `StandardisedFeatures(features,
+  centred_columns)` (#524, #615, #877)
 
 ### Changed
+- `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
+  detuning `Δ_local`, a local one of `−Δ_local` on the pattern `1 − h_k` (with `levels`, level
+  `m` exported as level `L − 1 − m`), ramped from and to 0 on 0.051 µs edges before and after
+  the drive, where Ω is 0 and every population stays as it is. Each edge is Aquila's 0.05 µs
+  `timeDeltaMin` and one 1 ns `timeResolution`, so it keeps that bound and the slew bound after
+  the SDK's `discretize` rounds every time to 1 ns. Each program is 0.102 µs longer.
+  It warns only about a rule a program still breaks (`Δ_local > 125` rad/µs, a readout time
+  under 0.05 µs, more than 4 µs with the edges), and the map's reference programs break none
+  (#823, #841)
+- `RydbergFeatureMap` with dephasing scales the solver steps of each segment of a
+  `GlobalDrivePulseEncoding` drive with its duration: `n_steps` is the count of the square
+  pulse, `dt = T/n_steps`, and a segment of `τ` µs takes `ceil(n_steps / 2^p)` steps, `2^p`
+  the largest power of two with `2^p τ <= T`. No step is longer than `T/n_steps`, and where
+  `2^P` divides `n_steps` doubling it doubles every segment's count, so `step_count`, which
+  now starts at a multiple of `2^P`, keeps its two-run estimate. The benchmark's Aquila drive
+  takes 328 steps per register and sample at `n_steps = 200` instead of 13 000 (25 s to 1.7 s
+  for 600 samples of 4 atoms), with its features within the preset's tolerance. The square
+  pulse, `t_ramp = 0` and every segment longer than `T/2` keep `n_steps`, bit for bit;
+  `RydbergFeatureMap.segment_steps` returns the counts (#782, #788)
+- `evolve` takes `t` and `gamma` as numbers only (a Python or NumPy scalar), as documented
+  now. A tensor or array is refused with a message that says so and names `.item()` for one
+  element whose value would be accepted, or the shape for more, instead of calling a valid
+  value "not a finite number". The
+  same holds for the arguments validated alike: `t` and `gamma` of `step_count`, `t` of
+  `PulseEncoding` and `GlobalDrivePulseEncoding` (and its `t_ramp`), `gamma` and
+  `position_jitter` of `RydbergFeatureMap`, and `gamma` of `AnalogRydbergLayer` (#530, #770)
+- `examples/benchmark_rydberg_features.py --shots` draws every feature matrix from a shot stream
+  of its own: its generator (arm D: its device) is seeded with the first four bytes of the
+  SHA-256 of the matrix's config, which holds `shot_seed`, and of its inputs
+  (`shot_stream_seed`). Folds, tuning folds, grid points and arms A, B and D no longer share
+  their draws, which made the fold spread and the paired tests over folds understate the shot
+  noise; the same matrix is still drawn alike in a repeated or resumed run. Lines record the
+  seeds as `shot_stream_seed` and `tuning["shot_stream_seeds"]`, and the config gains
+  `"shot_stream": "per-matrix"`; lines without them were drawn as before and are still read.
+  Exact features are unchanged, and their lines record `null` for the seeds (#523, #762)
+- `count_inert_weights` raises `ValueError` for a tape whose gate parameters include no tensor
+  that requires grad while some of the weights do, where it used to count every weight entry as
+  inert. From the tape alone this cannot be told apart from a tape built under
+  `torch.no_grad()` or `torch.inference_mode()`, for which that count was silently wrong (6 of 6
+  for the analog layer, 24 of 24 for strongly-entangling re-uploading, against 0 and 3). A
+  weight the tape does not use is inert entry for entry, so count it directly (#721, #725)
+- Devices whose registered constructor does not explicitly declare `seed` do not receive it;
+  passing a non-`None` seed warns and directs users to the device's own seeding option (#659)
 - `RydbergFeatureMap` estimates finite-shot features directly from integer measurement counts without
   allocating a dense diagonal state tensor; shot estimates are the correctly rounded value of
   `count / S`, guaranteeing bit-for-bit identical results across chunk sizes for the same drawn bitstrings (#617)
@@ -525,12 +866,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dataset-selection, and training options (#563)
 - `kernel_target_alignment` accepts array-like labels such as a NumPy array or pandas Series
   (#539)
+- `HybridBinaryClassifier` and `ParallelHybridClassifier` reject `dropout_p` outside `[0, 1)`
+  with the same message as `MulticlassHybridClassifier`, before any layer is built. A
+  checkpoint saved with such a value no longer loads as is; `load_checkpoint` names the fix,
+  `load_checkpoint(path, dropout_p=0.0)`. `ClassicalBaseline` now words its `dropout_p` error
+  the same way (#651)
+- `examples/summarise_rydberg_benchmark.py` groups lines by `(dataset, label_bonds)` (`groups`,
+  `label_bonds`), with one section and one Holm family per group, and checks the data
+  fingerprint per group. Positive-control lines of several labels read together, such as the
+  chain, ring and grid control files of #737, are summarised one label after the other, each
+  as on its own under a heading that adds its `label_bonds`, where they used to be refused. A
+  line without `label_bonds` (a UCI dataset, or a control written before #738) is keyed `None`;
+  a dataset of one group prints exactly what it printed before (#741, #750)
+- `docs/results/rydberg-geometries-benchmark.md` reports Iranian Churn from a rerun with 15
+  folds (`docs/results/rydberg_features_geometries_iranian_churn_15_folds.jsonl.xz`), so its
+  Holm family of 526 can reach α. The ring and the grid lose to arm B significantly in 14 and 17
+  cells against 3 on the chain, and no geometry has a significant gain. The 13-fold file stays
+  unchanged as the record of #737's run; the 15-fold chain lines do not reproduce #502's, since
+  their folds differ (#746, #755)
+- `docs/results/rydberg-features-benchmark.md` says in *Limits* that its two Holm-significant
+  Iranian Churn cells are not significant on the 15 folds of #746 (family of 526): the chain's
+  linear loss at `V/Ω = 1`, `γ/Ω = 0` is −0.183 there (Holm p 0.0509), its MLP gain at
+  `V/Ω = 10`, `γ/Ω = 1` +0.013 (Holm p 1.0000). Its own tables and its significance statements
+  for its 13 folds are unchanged (#754, #757)
+- `pennylane-lightning` is capped below 0.46, in the runtime dependencies (`pennylane` installs
+  it anyway) and in the `lightning` extra. Its 0.46 release candidates, and its nightlies from
+  0.46.0.dev51 on, require `pennylane2`, PennyLane under a new top-level module that is not on
+  PyPI, and register `lightning.qubit` with it only, so the `pennylane` this library imports
+  would no longer find the device and `"auto"` would fall back to `default.qubit` above 12
+  qubits. Support for `pennylane2` is #839 (#835, #840)
+- `AQUILA_LIMITS` and *Hardware realism* in `docs/rydberg-model.md` give both sources of
+  Aquila's Rabi slew bound: the datasheet's 250 rad/µs², also the Braket device properties'
+  value before April 2024, which `omega_slew_max` keeps, and the 400 rad/µs² the properties give
+  since. 250 stays until `DeviceLimits` checks the 0.05 µs `timeDeltaMin` (#836, #838): within
+  400 an edge at any `Ω ≤ 15.8 rad/µs` may be shorter than that (#824, #837)
+- `examples/summarise_rydberg_benchmark.py results --against OTHER` heads each section and its
+  two tables by the two files, `` `results` − `OTHER` ``, where it called every pairing
+  "device − ideal", also for two ideal runs such as #821's; `--against` takes `OTHER`, any
+  second run of the same data, seeds and folds. The guards, the pairing, the Holm family and
+  every number are unchanged, and `docs/results/rydberg-readout-times-benchmark.md` shows the
+  new headings (#829, #846)
+- `examples/summarise_rydberg_benchmark.py results --against OTHER` ends each refusal of two
+  runs on other data, folds or labels with "`--against` is paired by fold index, …", where it
+  said "Device − ideal is paired by fold index, …" whatever the two files were. What each
+  refusal checks and names before that is unchanged (#845, #856)
+- The scalar arguments of `hqnn_forge.rydberg` validated as finite numbers take numbers only,
+  as `t` and `gamma` of `evolve` do since #770: a tensor or array, also 0-d, is refused with a
+  message that says so and names `.item()` for one element whose value would be accepted, or
+  the shape for more, instead of calling a valid value "not a finite number". This covers
+  `c6` of `rydberg_hamiltonian`, `interaction_matrix`, `blockade_radius` and
+  `RydbergFeatureMap`, `omega` of `blockade_radius`, `PulseEncoding` and
+  `GlobalDrivePulseEncoding`, `spacing` of `chain`, `ring` and `grid`, `blockade_radius` of the
+  register's graph methods, the encoding layers and the classifier trunk, `delta_max`,
+  `delta_local`, and `omega_max`, `c6`, `detuning_max`, `local_detuning_max` and
+  `segment_duration` of `AnalogRydbergLayer`. A list or tuple holding a tensor that requires
+  grad, or a forward-mode dual tensor, for `omega`, `delta` or `phase` of
+  `rydberg_hamiltonian` raises a `TypeError` naming `torch.stack(...)`: torch raised for the
+  first, and the second lost its tangent without an error (`jvp` saw a zero derivative). A
+  list of constant tensors converts as before. `X` of the encodings' `detunings`, and so of
+  `RydbergFeatureMap.transform`, `states`, `step_count` and `to_braket_ahs`, whose result
+  carries no gradient, reads such a list as its values, as it reads one tensor: a list of
+  tensors that require grad no longer raises torch's `RuntimeError`, and a list of the tensors
+  of a `torch.func` transform, which NumPy cannot read, raises a `TypeError` naming
+  `torch.stack(...)`. `interactions` and `correlations` of `RydbergFeatureMap` still refuse a
+  NumPy bool, now naming `bool(...)` (#527, #867)
+- `rydberg_hamiltonian` follows torch's device rule for `omega`, `delta` and `phase`: tensors
+  on different devices raise a `ValueError` naming both, where `omega` and `phase` were moved
+  to the device of `delta` without notice, and a Python or NumPy number, list, NumPy array or
+  0-d CPU tensor follows the device of the other arguments. A CUDA `omega` with a list `delta`
+  now gives a CUDA matrix, not a CPU one; when `delta` is a tensor the matrix stays on its
+  device (#528, #869)
 
 ### Fixed
+- `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
+  `ValueError` as layer construction on a sampling-only device, before any QNode is swapped
+  or any prediction runs, instead of PennyLane's `DeviceError` at the first forward pass (#684)
+- `examples/benchmark_rydberg_features.py` uses a pairwise-summation bound for every
+  standardised column in steps 2 and 4: at 150 fitting rows, a `½ + 2⁻⁵²g` column is only
+  centred up to about 16 units in the last place, rather than the old bound's 150, so raw
+  inputs and strong-dephasing results can differ from earlier runs; result lines also list
+  columns only centred despite nonzero computed variance (#682)
+- `examples/benchmark.py` refuses `--max-rows` below 2, `--folds` below 2, `--qubits` below 2,
+  and `--epochs`, `--layers` or `--seeds` below 1 with a usage error before any data is loaded,
+  instead of failing later with a traceback (#661, #669)
+- `examples/benchmark_rydberg_features.py --prune-cache` refuses a `--cache-dir` that is not an
+  existing directory instead of creating it and reporting an empty prune, says why when the
+  code digest is unavailable, and ignores every other option (an invalid `--patience` no longer
+  stops it). A stale entry it cannot remove is reported in the new `PruneReport.not_removed` and
+  printed as such rather than listed as unreadable, one removed meanwhile by another process is
+  skipped, and a corrupt compressed entry is listed as unreadable instead of stopping the
+  prune (#634, #667)
 - `examples/benchmark_rydberg_features.py`: `check_writable()` applies Windows' limit of 255
   UTF-16 code units per filename when `os.pathconf` is unavailable, so a long output
   filename is refused, or probed with a short prefix, instead of failing (#650, #657)
 - `examples/benchmark_rydberg_features.py` treats a feature cache entry it cannot read (empty, truncated, missing a field, or removed while being read) as a miss: it warns, recomputes the features and replaces the entry, instead of stopping the run (#621, #631)
+- `examples/benchmark_rydberg_features.py` also treats a feature cache entry whose compressed member does not decode (a damaged deflate, LZMA or Zstandard stream, an encrypted member or an unsupported compression method) as unreadable: it warns naming the file, recomputes the features and replaces the entry, instead of stopping the run. `--prune-cache` already listed such a file as unreadable (#800, #813)
+- `examples/benchmark_rydberg_features.py` treats a feature cache entry it can read but whose features are not a finite matrix with one row per input (a row too many or too few, a 1-D array, a NaN or an infinity) as a miss: it warns naming the file, recomputes the features and replaces the entry, instead of handing the heads rows of other samples or stopping later with an `IndexError`. `--prune-cache` does not read the features: it removes such an entry only when it is stale and leaves a current one to be replaced by the next request (#640, #798)
+- `examples/benchmark_rydberg_features.py` holds the features a map computes to the rule it applies to a cached entry (a finite matrix with one row per input): a map that returns a NaN, an infinity, the wrong number of rows or a 1-D array raises a `ValueError` naming its config and writes no cache entry, instead of storing features that every later request rejects and recomputes. This applies with `--no-cache` too, so the heads never receive such features (#799, #812)
 - Circuit diagnostics (`circuit_summary`, `draw_circuit`, `count_inert_parameters`) no
   longer fail on PennyLane 0.46 development builds, where `qml.transforms.decompose` stopped
   accepting a tape (#623)
@@ -613,8 +1045,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#261)
 - `circuit_summary`, `draw_circuit` and `gradient_variance` raised on an
   `AmplitudeEncodingLayer`, because they built their sample input with `n_qubits` features;
-  they now use the layer's input width and `prepare_inputs`, and the default amplitude sample
-  shows the full state preparation, an upper bound on the gate count for any input (#279)
+  they now use the layer's input width and `prepare_inputs`. For an amplitude layer with
+  `diff_method="backprop"`, the default sample requires gradients so the summary and drawing
+  describe the gradient-carrying state preparation circuit (matching an amplitude layer behind
+  a classical encoder, padding included), retaining every rotation and emitting `2**n - 1` `RY`,
+  `2**n - 1` `RZ`, and `2**(n + 1) - 4` `CNOT` gates on both PennyLane 0.45 and 0.46; an amplitude
+  layer fed raw features without gradients can execute fewer gates, and under other differentiation
+  methods (such as `adjoint` or `parameter-shift`) which reject input gradients, the sample carries
+  no gradients and reflects the no-gradient circuit (#279, #705, #706)
 - `circuit_summary` raised `AttributeError` on PennyLane 0.46, whose `specs` resources drop
   `num_gates`, `gate_types` and `gate_sizes`; it now counts depth and gates on the decomposed
   tape itself and gives the same summary on 0.45 and 0.46 (#364)
@@ -625,6 +1063,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory are no longer read); each entry stores the environment it was computed in, and
   the lines record it as `feature_environment`, and their `tuning` per tuning fold as
   `feature_environments` and `feature_cache_hits` (#522, #543)
+- The `evolve` docstring said that two runs with `n` and `2n` steps differ by about 3/4 of
+  the coarser run's error without saying when: at coarse steps they can agree while both are
+  wrong (one atom at `ΩT = 16π`, `γ = 0.1 Ω` gives `⟨n⟩ = 0` to rounding at 1, 2, 4, 8 and 16 steps,
+  where the answer is 0.358).
+  It now states the condition under which the estimate held, `dt · (W + Nγ/2) <= 1/2` with
+  `W` the spread of the energies, how close it came in seeded sweeps (#627), the error size
+  below which it fails, and that `n_steps` keeps no default or rule (#507, #599)
 - `examples/benchmark_rydberg_features.py` refuses before any dataset is loaded what it used to
   fail on late or not at all: an `--out` that cannot be written (it raised only after the first
   arm was trained), `n_atoms` above 12 with arm D, whose circuits run on `default.qubit` with
@@ -648,6 +1093,272 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a dataset where it was what lifted the rank to `n_atoms`, `PCANormalizer.fit` now raises
   `centred data has rank r < n_components` and the run stops, where it used to take the
   rounding noise as an input (#580, #600)
+- `evolve`: gradients through it were silently wrong where the Hamiltonian has
+  degenerate eigenvalues (#505, #668)
+- `circuit_summary` raised `RuntimeError` under `torch.no_grad()` and
+  `torch.inference_mode()`, and the default `draw_circuit` of a backprop amplitude layer
+  dropped its `RZ` blocks there. Both now build the circuit with grad mode on, so the result
+  no longer depends on the caller's mode (#707, #720)
+- `evolve`: forward-mode derivatives (`torch.func.jacfwd`, `jvp`, `torch.autograd.forward_ad`)
+  were still wrong at degenerate eigenvalues, and with gradients on, the state came from
+  `torch.linalg.matrix_exp` and differed from the one without, by up to `3.6e-8` at a large
+  `‖H·t‖`. The propagator now always comes from `eigh`, the same in every autograd mode, and
+  is differentiated in its eigenbasis (Daleckii–Krein) in reverse and forward mode. At
+  `MAX_ATOMS`, forward and backward take about twice the forward pass, where `matrix_exp`
+  took over 20 times as long and 3 to 4.5 times the memory (#674, #697)
+- `wilcoxon_signed_rank` and `rank_biserial_correlation` treat a paired difference of at most
+  `1e-12` as zero and absolute differences within `1e-12` of each other as tied, so round-off
+  no longer adds a pair or splits a tie; the new keyword `atol` sets the tolerance (#595, #681)
+- `count_inert_weights` refuses a tape built under `torch.no_grad()` or
+  `torch.inference_mode()` with a `ValueError` saying to build it with grad mode on. Such a
+  tape used to fail inside `torch.autograd.grad` with an opaque error or, for the analog
+  layer, whose `QubitUnitary` is computed from the weights, and for the variational blocks of
+  `DataReuploadingLayer(entangler="strongly_entangling")`, to count every weight as inert. A
+  tape built correctly is now counted the same when the call itself is made under either mode,
+  where the analog layer's matrix parameters used to fail (#721, #725)
+- `AtomRegister` refuses positions with a forward-mode tangent (`torch.func.jvp`, `jacfwd`,
+  `torch.autograd.forward_ad`), which it used to accept and store without their derivative, so
+  `jacfwd` through a register returned zeros; a list or tuple holding a tensor that requires
+  grad is refused whatever the grad mode, where `no_grad` and `inference_mode` used to let it
+  through (#531, #724)
+- `examples/summarise_rydberg_benchmark.py` refuses a dataset whose lines carry more than one
+  `data_sha256` (a line without it counting as one more), with a `ValueError` naming the
+  dataset and each fingerprint with its number of lines. Two positive-control runs of different
+  geometries or seeds read together used to be merged into one section without a word, arm B,
+  C and D from whichever run came last, paired by fold with arm A of the other data in one
+  Holm family (#742, #744)
+- `examples/summarise_rydberg_benchmark.py` refuses a group (dataset and label bonds) whose
+  lines record more than one `n_splits`, or more than one `test_idx` for one fold, with a
+  `ValueError` naming the dataset, its label bonds and the values found, before printing
+  anything. The 13- and 15-fold Iranian Churn files read together, or two runs of a UCI dataset
+  with different seeds, passed the fingerprint guard and were paired by fold index across
+  different splits in one Holm family (#753, #756)
+- `examples/summarise_rydberg_benchmark.py` and the `summarise` of
+  `examples/benchmark_rydberg_features.py` refuse a row (arm, head, grid point) whose lines
+  differ in how their features were measured, `(measurement, shots,
+  feature_map["shot_stream"])`, with a `ValueError` naming the dataset, its label bonds, the row
+  and each value found, before printing anything. An exact run and a shots run, or a shots run
+  from before #762 (one shot stream for every fold) and one since (a stream per matrix), of the
+  same data and folds read together were pooled in one row: the runner took its mean and spread
+  over both kinds of line, and the summariser kept the later line of each fold (#763, #767)
+- The "Choosing `n_steps`" note of `evolve` said the two-run estimate was within 10 % in 99 % of
+  the cases of its seeded sweeps without saying which cases: it is 99 % of those whose error is
+  above the rounding floor of about `1e-10` (1452 of 1463; over all 1500 it is 1470, 98 %), and
+  the note now says so. It called the point at 0.83 "outside" the sweeps, though it lies within
+  their ranges and they only did not draw it, and it now also gives the sweeps' lower extreme
+  (0.91), the share and both extremes at `dt · (W + Nγ/2) <= 1` (90 %, 0.71 to 3.5) and the
+  spread below the floor (0.57 to 11.7 times the estimate). The sweep is now in the repository,
+  an opt-in test that checks each figure (`HQNN_FORGE_REPRODUCE=1`, `TestTheSeededSweep` in
+  `tests/test_rydberg_lindblad.py`), and the note names it (#627, #772)
+- `step_count(..., target="state")`, `RydbergFeatureMap.step_count(..., target="state")` and
+  `AnalogRydbergLayer.step_count(..., target="state")` raise a `RuntimeError` naming the count
+  when a run returns a state that is not finite, instead of returning a count, doubling
+  without end or failing in `eigvalsh`: the trace distance of such a state is NaN, where
+  `eigvalsh` had returned finite eigenvalues for a NaN on the diagonal (0 for a 2×2 diagonal
+  difference) or failed to converge, and the maximum over several chunks keeps it, where it had
+  dropped it. With `target="features"` a NaN or infinite state is still refused by `readout`
+  (`ValueError`), and a finite state whose features overflow now raises the same
+  `RuntimeError`, where it had doubled without end. Not reachable from validated inputs
+  (#787, #795)
+- The *Measured* paragraph of `RydbergFeatureMap.step_count` did not say which inputs its
+  feature figures hold for: they are standard normal, `torch.randn(2, N)` per case from one
+  generator seeded 768, and it now says so. It also says that #768's earlier 446 cases and
+  0.987 to 1.018 came from inputs that were not recorded; under the starting count before #782
+  the seeded inputs gave 0.953 for a single atom. The opt-in features sweep
+  (`HQNN_FORGE_REPRODUCE=1`) now checks each figure the paragraph quotes for the features to its
+  last digit, where it had allowed any ratio from 0.9 to 1.1 (#778, #802)
+- The opt-in state sweep behind the *Measured* paragraph of `RydbergFeatureMap.step_count`
+  (`HQNN_FORGE_REPRODUCE=1`) now checks each figure the paragraph quotes for `target="state"`
+  to its last digit, and the split of the state's count against the features' count (241, 176
+  and 2 cases), where it had allowed any ratio from 0.9 to 1.1 and not checked the split. Its
+  recorded run reproduces every figure, under the declared floors as well, and the paragraph
+  now says that both opt-in tests check their figures (#803, #814)
+- `RydbergFeatureMap.step_count` raises a `RuntimeError` before its first run when its shortest
+  segment, of `p` halvings, forces every count it can try to at least `2^(p+1)` steps of the
+  chain read last, so many that their rounding, about one machine epsilon (`2^-52`) per step, is
+  above `tol`: no such count could be backed by the two-run estimate, which does not see
+  rounding. The message names the segment, its `p` and the start `n₀`. Such a map had run
+  `n₀ >= 2^p` steps without end and without an error: a ramp edge of `6e-17` µs (`p = 51`), or
+  readout times one float apart (`p = 52`). Every other map, one without a short segment among
+  them, gets the same count as before (#808, #816)
+- `step_count` and `AnalogRydbergLayer.step_count` raise a `RuntimeError` before their first run
+  when the smallest count they can return, `2n₀`, takes so many solver steps (`2n₀`, or `2Kn₀`
+  over the layer's `K` segments) that their rounding, about one machine epsilon (`2^-52`) per
+  step, is above `tol`. `RydbergFeatureMap.step_count` now applies the same rule to its own start,
+  `ε S(2n₀)`, rather than only to the start its shortest segment forces. A large spread
+  (atoms deep in the blockade) can set such a start without any short segment: two atoms 0.5 µm
+  apart, `T = 1` µs, `Ω = γ = 4π`, `x = 0.3` give `n₀ = 693816475` and a rounding of `3.08e-7`.
+  Below that `tol`, all three had run from `n₀`, and any count they returned was one the
+  two-run estimate could not back. The message names `n₀` and the rounding. Where the map's
+  durations alone are past the line (#808), its message keeps the advice to lengthen the
+  shortest segment or raise `tol`; where only the start is, it advises raising `tol`. Without a
+  ramp, jitter or readout times, the map still refuses exactly where `step_count` on its
+  Hamiltonians does (#815, #831)
+- `step_count`, `AnalogRydbergLayer.step_count` and `RydbergFeatureMap.step_count` stop their
+  doubling at the same line: after a count `n` whose estimate is above `tol`, they raise a
+  `RuntimeError` before the run at `2n` when its solver steps `S(2n)` (on the map's chain read
+  last) put the rounding, `2^-52 S(2n)`, above `tol`. They no longer try such a count. A start
+  below the line could double past it: with features whose error is `a/n²` (a stubbed solver,
+  `a = 1.5 · 4e-9 · 2^46`), a map with a ramp edge of `0.9 T/2^20` µs at `tol = 1e-9` returned
+  `2^25`, whose rounding is `7.45e-9`. The message names the last count tried, the next one,
+  their solver steps, counted where the start's message counts them, and their roundings.
+  Every count returned now has its rounding at most `tol` (#818, #833)
+- `examples/summarise_rydberg_benchmark.py` prints, for a group without arm C (neither
+  `C/linear` nor `C/mlp`, as a run of `--arms A B`), one line under *Every arm against the
+  classical baselines* saying that no arm is compared with a baseline. It used to print a
+  header-only grid per head and baseline and an empty table *The other arms*, which read as if
+  the comparisons had been run. With one baseline only its grids and its column are printed,
+  and `--long` leaves out an empty arm − baseline table. The Holm family is unchanged, and a
+  group with both baselines prints what it printed before, less a grid or table that had no
+  rows (#830, #844)
+- `DeviceLimits.min_time_step` (in µs; 0, no bound, by default), `AQUILA_LIMITS` with the
+  0.05 µs `rydbergGlobal.timeDeltaMin` of Aquila's Braket device properties, and its check in
+  `GlobalDrivePulseEncoding.device_violations`, which names an edge `t_ramp`, or a plateau
+  `T − t_ramp` other than 0, shorter than it, with a relative allowance of 10⁻¹² for `float64`
+  rounding (a program's plateau of 0.05 µs on paper, `t_k = 0.15` µs at `t_ramp = 0.05` µs,
+  is `0.04999999999999999` and passes). An edge at the slew bound, `Ω/250`, is shorter
+  at every `Ω < 12.5` rad/µs, and passed. The Aquila preset of
+  `examples/benchmark_rydberg_features.py` sets `t_ramp` to the longer of the two bounds:
+  0.05 µs for every `Ω ≤ 12.5` rad/µs, where it was `Ω/250` rounded up (0.0032 µs at
+  `Ω = π/4`), so those runs get other cache keys, and 0.0503 µs at the reference Ω as before.
+  It now refuses a readout time whose program has a plateau between 0 and 0.05 µs
+  (`0.1006 < t_k < 0.1506` µs at the reference Ω). Without the preset, a global-drive line
+  with an edge, or a plateau other than 0, under 0.05 µs (`t_ramp = 0` among them) records
+  the new message in `device_violations`, which is part of its config, so its cache key and
+  shot stream under `--shots` differ from before (#836, #849)
+- `AQUILA_LIMITS.omega_slew_max` is 400 rad/µs², the `rabiFrequencySlewRateMax` of Aquila's
+  Braket device properties since April 2024; it kept the datasheet's 250 until
+  `min_time_step` was checked (#836). Within 400 the 0.05 µs between two waveform points bind
+  at every `Ω ≤ 15.8` rad/µs, so the Aquila preset of `examples/benchmark_rydberg_features.py`
+  sets `t_ramp` to 0.05 µs there. Above 12.5 rad/µs it was `Ω/250` rounded up: 0.0503 µs at
+  the reference Ω and 0.0632 µs at `Ω = 15.8`. The preset's pulse at those Ω changes, and
+  with it its lines' cache keys and shot streams under `--shots`; at the reference Ω it lasts
+  0.3 µs, and it refuses the readout times `0.1 < t_k < 0.15` µs. Without the preset, a
+  global-drive line with an edge steeper than 250 rad/µs² (`t_ramp = 0` among them) records
+  different `device_violations`, part of its config, so its cache key and shot stream change
+  too (#838, #850)
+- The *Step counts* paragraph of `examples/benchmark_rydberg_features.py` said that
+  `RydbergFeatureMap.step_count(X, tol=1e-4)` returned at most 3072 under the Aquila preset
+  from `V/Ω = 10` on; at `V/Ω = 100` it returns 3328 and 3584 at the default `random_state` 0. It
+  now gives that seed's counts at the 0.05 µs edge, 512 to 3584, and says that from
+  `V/Ω = 10` on they vary with the jitter seed, which moves the atoms and with them the
+  interaction the starting count resolves: 512 to 5120 over `random_state` 0 to 9. A test
+  checks the counts at `V/Ω = 100` for seeds 0, 2 and 6 against the starting count rebuilt
+  from the plateau's spectrum (#851, #859)
+- `to_braket_ahs` checks the drive as a device runs it: it rounds Ω's times to Aquila's 1 ns
+  `timeResolution` as the SDK's `discretize` does, and warns, in a `UserWarning` of its own,
+  when a step of Ω is then shorter than `AQUILA_LIMITS.min_time_step` (0.05 µs) or a slope
+  steeper than `AQUILA_LIMITS.omega_slew_max` (400 rad/µs²), naming how many programs break
+  each and the readout time of the first. An edge of 0.05 µs whose ends lie half way between
+  two ns could become 49 ns without a warning: read at `0.15 + 0.0005 k` µs, 28 of 400
+  programs, each of which passes `device_violations`. The rules are checked on the series the
+  device receives, where two points that round to one ns are one, with the later value. Where
+  their values differ, the ends of an edge `t_ramp` of at most 1 ns, that series is a pulse
+  other than the map's, which Aquila would run where it keeps the rules: a third `UserWarning`
+  names those programs. The drive's times are still written as the map has them, since points
+  moved onto the grid would change the pulse it simulates; with `t_ramp` and the readout times
+  in whole ns, the Aquila preset's among them, nothing changes (#842, #852)
+- `examples/summarise_rydberg_benchmark.py` prints, for a group without arm B (as a run of
+  `--arms A C`), one line under *A against B* saying that no A − B difference is compared, and
+  `--against` one line under its A − B heading when no B row is in both runs. Both used to
+  print a header-only grid per head of arm A, and with `--long` an empty A − B table, which
+  read as if the comparisons had been run. No A − B grid or table without rows is printed,
+  and with `--long` no *Every comparison* heading without a table. The Holm families are
+  unchanged, and every committed result prints what it printed before (#843, #855)
+- The Aquila preset of `examples/benchmark_rydberg_features.py` (`--device aquila`) refuses a
+  readout time whose program, as `to_braket_ahs` exports it and the SDK's `discretize` rounds
+  it to 1 ns, has two points of Ω less than 0.05 µs apart, naming the time and the rounded
+  step. It checked the times before the rounding only, so a time whose falling edge has both
+  ends half way between two ns could pass and give a program Aquila refuses: 0.1505 µs at the
+  reference Ω, a 49 ns edge, among 28 of the times `0.15 + 0.0005 k` µs, `k < 400`. Readout
+  times in whole ns, 0.151 µs among them, and the preset's own pulse at the reference Ω are
+  not affected (#853, #858)
+- `examples/summarise_rydberg_benchmark.py` prints, under *Separation measures* of a group
+  without arm B (as a run of `--arms A C`), arm A's measures only and one line saying that no
+  A − B difference is correlated. It used to print a column of `–` for every measure of B and
+  a rank correlation over 0 grid points (`| – | 0 | – |`) per head and measure, which read as
+  if the correlations had been computed. Every committed result prints what it printed before
+  (#854, #860)
+- The Aquila preset of `examples/benchmark_rydberg_features.py` (`--device aquila`) refuses a
+  pulse that, as `to_braket_ahs` exports it and the SDK's `discretize` rounds it to 1 ns, has
+  two points of Ω less than 0.05 µs apart, naming Ω and the rounded step, as it refuses such a
+  readout time (#853). It checked the pulse before the rounding only, so an Ω that puts
+  `T = π/Ω` half way between two ns could pass and give a pulse Aquila refuses:
+  `Ω = π/0.2035` rad/µs, a 49 ns falling edge. The reference Ω (a pulse of 0.3 µs) and every
+  `T` in whole ns are not affected (#857, #862)
+- `examples/summarise_rydberg_benchmark.py` prints, under *Separation measures* of a group with
+  arm B, one line for a head of arm A that has no B line of its own at any of its grid points,
+  saying that no A − B difference is correlated, in place of its rank correlations over 0 grid
+  points (`| – | 0 | – |`); a head that arm A lacks in one geometry gets neither there. B's
+  measures at a grid point are read from any head of B that has it, not only from arm A's first
+  head, whose lack printed `–`. Only lines put together by hand are affected (the runner writes
+  B for every head and `γ/Ω` of A): every committed result prints what it printed before (#861,
+  #864)
+- `examples/summarise_rydberg_benchmark.py` no longer raises `KeyError` under *Separation
+  measures* when arm A's first head lacks a grid point that another head of A has, e.g. a head
+  in one geometry only: arm A's measures at a grid point are read from the first head, in the
+  order of the heads, that has it, as B's are since #861. Only lines put together by hand are
+  affected (the runner writes every head of A at every grid point): every committed result
+  prints what it printed before (#863, #866)
+- `hqnn_forge.rydberg` names the argument when it refuses input it cannot convert: `None`, text
+  or other objects for `positions`, `omega`, `delta`, `phase` or `X` raise
+  `TypeError: <name> must hold real numbers`, and a ragged list
+  `ValueError: <name> must be rectangular`, where NumPy or torch raised. An `int` beyond the
+  float range (`10**400`) is refused with the documented `ValueError` instead of an
+  `OverflowError`, and one beyond `int64` but in range is read as its float. An `int` too long
+  for Python to write out (`10**5000`, over 4300 digits) is shown by its number of digits in the
+  refusal of a numeric argument, where Python's own `ValueError` named no argument. A NumPy
+  array is copied, so a read-only one no longer warns. `blockade_radius` refuses a `c6/omega`
+  that overflows or underflows (it returned `inf` or 0), `interaction_matrix` reports the
+  distance of a pair too close for `float64` (it printed 0 µm for atoms `1e-200` µm apart), and
+  `RydbergFeatureMap` names `encoding` for a wrong key of an `encoding` dict (#527, #867)
+- `hqnn_forge.rydberg` refuses a tensor on MPS for `positions`, `omega`, `delta`, `phase` or `X`
+  with `TypeError: <name> must be on a device with float64 …`, naming `.cpu()`, where torch's
+  own `TypeError` for the conversion to `float64`, which MPS lacks, named no argument (#528, #869)
+- `Settings` of `examples/benchmark_rydberg_features.py` refuses NaN, a float or a `bool` as
+  `n_atoms`, `shots`, `hidden`, `circuit_layers`, `n_splits`, `validation_folds`,
+  `max_folds`, `n_trials` or `inner_folds`, and NaN or `inf` in `v_over_omega` or
+  `gamma_over_omega` (`--v-over-omega nan`), with a `ValueError` naming the setting and the
+  value. `n_atoms=True` ran a one-atom register, a NaN grid value failed only once its grid
+  point was reached, and the other counts failed late inside torch, PennyLane or
+  scikit-learn. A count whose bound binds only with arm D or with tuning must be an integer
+  without them too; every integer accepted before still is, NumPy integers included (#638,
+  #872)
+- `examples/benchmark_rydberg_features.py` served cached features as hits after an upgrade of
+  a distribution that `experiment.environment()` does not record, such as autoray, through
+  which PennyLane's `default.qubit` computes arm D. The cache key now also holds the name and
+  version of every installed distribution, so an upgrade of any of them computes anew, one
+  that computes nothing (ruff, say) included; each entry stores them and `--prune-cache`
+  removes entries of other distributions and those written before. Every existing entry is a
+  miss once. The experiment records are unchanged: `docs/methodology.md` ("Reproducibility")
+  states that `load_record` compares the recorded versions only (#542, #873)
+- `examples/benchmark_rydberg_features.py` took the code digest in its feature cache's key
+  after its imports, so an edit of `hqnn_forge` or of the script saved while torch and
+  PennyLane import filed the features of the code the process had loaded under the key of
+  the edited files. The digest is now also taken before those imports (the package found
+  with `importlib.util.find_spec`, which does not execute it); where the two differ, the
+  cache refuses a directory with a message that names `--no-cache`, and `--prune-cache`
+  refuses to prune. An edit of the script between Python reading it and the first digest is
+  still not seen (#574, #875)
+- `run_benchmark` standardises every fold and every tuning trial with
+  `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
+  to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
+  It used to be divided by that σ, which made its rounding noise a feature of unit variance in
+  both models' training. Other columns are standardised to within rounding of before: the
+  column sums are now pairwise, which makes the mean more accurate, and the float64 values
+  differ by the rounding error of the old row-by-row sums, which grows with `|μ|/σ` (in random
+  columns up to about 10⁻¹⁴ at `|μ|/σ` = 1 and 10⁻⁸ at 10⁶). The float32 inputs the models
+  train on, and so the results, stay the same except where such a difference crosses a
+  float32 rounding boundary: rare, and mostly in columns whose mean is large against their
+  spread (`|μ|/σ` above about 10³). There a share of the inputs moves (on 200 to 10⁴ rows, up
+  to 0.02 % at 10³ and 2 to 9 % at 10⁶), each by one float32 step, or by at most 3·10⁻⁸ if it
+  is smaller than ½, and the results can change too. On the datasets checked, the
+  seeded test runs included, they are unchanged.
+  `examples/does_the_quantum_layer_help.py` imports the function from the library instead of
+  from the Rydberg benchmark script, so it runs on its own, and the Rydberg benchmark script
+  imports it and `standardise_with_centred_columns` instead of keeping its own copy of the
+  rule; its `raw_constant_columns`, `feature_constant_columns` and every other number are
+  unchanged (#524, #615, #877)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

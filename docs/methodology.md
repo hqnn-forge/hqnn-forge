@@ -120,15 +120,16 @@ Rules that follow from the tests:
   cannot go below `2 / 2^n`: 5 folds cannot reach 0.05 whatever the scores. `run_benchmark`
   reports this floor as `wilcoxon_min_p`; a result above 0.05 at 5 folds is inconclusive by
   construction, and more folds are the remedy, not a looser threshold. Folds where both
-  models score the same drop out.
+  models score the same (to within 1e-12) drop out.
 - **Two models across datasets:** with exactly two models, the Wilcoxon test over per-dataset
   mean MCCs is the appropriate test (Demšar 2006), reported in `cross_dataset` when more than
   one dataset is run, including in the saved experiment record. Each dataset contributes
   one pair, with equal weight regardless of sample count, folds or seeds. Means are over
   seeds within folds, then over folds. Positive rank-biserial effect favours the hybrid.
   `n_datasets` counts all datasets and `n_pairs` counts non-zero mean differences; zeros
-  drop out, so five non-zero datasets cannot reach 0.05. With all means tied, the test is
-  undefined (NaN) and the effect is 0; with one dataset the comparison is `None`.
+  (to within 1e-12) drop out, so five non-zero datasets cannot reach 0.05. With all means
+  tied, the test is undefined (NaN) and the effect is 0; with one dataset the comparison is
+  `None`.
   The runner currently compares exactly two models. For three or more, use
   `friedman_test` with Iman–Davenport, then `nemenyi_critical_difference` for all pairs or
   `compare_to_control` with Holm adjustment against one control.
@@ -162,8 +163,9 @@ A hybrid model tuned carefully against an untuned control proves nothing. With
 ## Noise
 
 `run_benchmark(noise_levels=...)` re-scores each trained hybrid model on its test rows with a
-`DepolarizingChannel(p)` inserted after every gate (`noise_position="all"`) or before the
-measurements (`"end"`), at the fold's threshold, and compares it per level with the noise-free
+`DepolarizingChannel(p)` inserted after every gate (`noise_position="all"`), before the
+measurements (`"end"`) or after every CZ and CCZ only (`"cz"`), at the fold's threshold, and
+compares it per level with the noise-free
 control. The report states the first level at which the hybrid is no longer significantly
 better, if it ever was.
 
@@ -195,6 +197,16 @@ strict JSON) with:
 `load_record` reports which recorded versions differ from the running environment, and
 `rerun_benchmark` repeats a run from its record on the same data. On CPU it reproduces the
 per-fold scores exactly.
+
+`load_record` compares the Python version and implementation, the version of `hqnn_forge` and
+the package versions listed above, and nothing else (not the platform). An upgrade of any other
+installed distribution is not reported, and neither is a change of a library that is not
+installed as a distribution at all, such as a system BLAS that a NumPy or torch built from
+source links against. Either can change the results while the record shows no difference.
+The feature cache of `examples/benchmark_rydberg_features.py` is stricter than the records:
+it keys its entries by the name and version of every installed distribution, so an upgrade of
+any of them computes the features anew (the script's docstring, "Feature cache"); a library
+that is not a distribution is not seen there either.
 
 ## References
 

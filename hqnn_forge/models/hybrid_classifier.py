@@ -73,6 +73,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from hqnn_forge.encoding._common import AtomRegisterLike
 from hqnn_forge.encoding.angle_embedding import (
     DeviceName,
     DiffMethod,
@@ -80,7 +81,12 @@ from hqnn_forge.encoding.angle_embedding import (
     Readout,
     RotationAxis,
 )
-from hqnn_forge.models._trunk import DEFAULT_ENCODER_ACTIVATION, DEFAULT_INIT_STD, QuantumTrunk
+from hqnn_forge.models._trunk import (
+    DEFAULT_ENCODER_ACTIVATION,
+    DEFAULT_INIT_STD,
+    QuantumTrunk,
+    neutral_atom_config,
+)
 from hqnn_forge.models.base import BinaryClassifierBase
 from hqnn_forge.noise import Channel, NoiseMethod, Position, validate_readout_error
 from hqnn_forge.utils.rng import as_seed, seeded_rng
@@ -121,14 +127,18 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
         VQC ansatz layers.  Default: 2.  At 1, with angle encoding and
         ``readout="first"``, ⟨Z_0⟩ misses the first encoded angle under the
         default ring and RX embedding, and most of them under
-        ``entangler="brickwork"``; under ``"hardware_efficient"`` it sees at most
-        ``n_layers + 1`` of them at any depth.  Use 2 or more with a ring.  See step 2 of
+        ``entangler="brickwork"``; under ``"hardware_efficient"`` and ``"rydberg"``
+        on its default chain it sees at most ``n_layers + 1`` of them at any
+        depth, and under ``"rydberg"`` on another ``atom_register`` those of
+        the atoms within graph distance ``n_layers`` of atom 0.  Use 2 or more
+        with a ring.  See step 2 of
         :func:`hqnn_forge.encoding.angle_embedding._make_angle_embedding_circuit`.
     use_classical_encoder:
         Prepend ``Linear(n_input_features → n_qubits) + Tanh``.  Default: True.
         If ``False``, input must already lie in (-π, π); it is not rescaled.
     dropout_p:
-        Dropout probability applied after the quantum layer.  Default: 0.0.
+        Dropout probability applied after the quantum layer, in ``[0, 1)``;
+        raises ``ValueError`` otherwise.  Default: 0.0.
     device_name:
         PennyLane device name.  Default ``"auto"``: ``default.qubit`` up to
         12 qubits, ``lightning.qubit`` above (see
@@ -162,6 +172,14 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
           encoder ``"auto"`` picks ``default.qubit``/backprop at any size, and
           an explicit choice that resolves to another method raises.  Without
           one, 1 to ``2**n_qubits`` raw features are zero-padded.
+        * ``"analog"``: no gates; the atoms of
+          :func:`hqnn_forge.circuits.rydberg_chain` evolve under a trainable
+          piecewise-constant Rydberg pulse with ``n_layers`` segments, each
+          feature setting one atom's local detuning
+          (:class:`~hqnn_forge.encoding.AnalogRydbergLayer`).  It starts from
+          its own pulse, so ``init_strategy`` must stay ``"restricted"``, and
+          ``entangler`` must stay ``"ring"``; it needs ``default.qubit`` with
+          backprop and no ``shots``.
     embedding_rotation:
         Pauli axis of the angle embedding, ``"X"`` (default), ``"Y"`` or ``"Z"``.
         Angle and re-uploading encodings only.  ``"Z"`` raises under angle
@@ -171,8 +189,10 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
         ``"ring"`` (default: CNOT ring then ``Rot``), ``"strongly_entangling"``
         (``qml.StronglyEntanglingLayers``: ``Rot`` then a CNOT ring of growing
         range), ``"brickwork"`` (nearest-neighbour CNOT pairs, so each ⟨Z_i⟩
-        keeps a local light cone at shallow depth) or ``"hardware_efficient"``
-        (a CZ ladder then ``RY``: a third of the circuit parameters).  See
+        keeps a local light cone at shallow depth), ``"hardware_efficient"``
+        (a CZ ladder then ``RY``: a third of the circuit parameters) or
+        ``"rydberg"`` (the blockade CZs of a neutral-atom register, by default
+        the chain :func:`hqnn_forge.circuits.rydberg_chain`, then ``Rot``).  See
         :func:`hqnn_forge.encoding.angle_embedding.apply_variational_layers`.
     readout:
         ``"all"`` (default): the head reads every ⟨Z_i⟩.  ``"first"``: ⟨Z_0⟩
@@ -195,7 +215,8 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
         with backprop, whose memory grows as ``batch × 4^n_qubits`` per
         operation: practical up to about 6 qubits.  See :mod:`hqnn_forge.noise`.
     noise_position:
-        ``"all"`` (default) or ``"end"``; where the channel is inserted.
+        ``"all"`` (default), ``"end"`` or ``"cz"`` (after every CZ and CCZ
+        only); where the channel is inserted.
     noise_method:
         ``"density"`` (default, exact) or ``"trajectories"`` (Pauli-trajectory
         sampling on the layer's own device, at pure-state memory; equal to
@@ -244,8 +265,9 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
     noise_channel:
         The channel ``noise_level`` is the strength of: ``"depolarizing"``
         (default), ``"amplitude_damping"``, ``"phase_damping"``,
-        ``"bit_flip"`` or ``"phase_flip"``; see :mod:`hqnn_forge.noise`.  With
-        ``noise_method="trajectories"``, amplitude damping needs
+        ``"bit_flip"``, ``"phase_flip"`` or ``"atom_loss"`` (a lost atom read
+        out as ``|1⟩``); see :mod:`hqnn_forge.noise`.  With
+        ``noise_method="trajectories"``, amplitude damping and atom loss need
         ``diff_method="backprop"``, ``"parameter-shift"`` or ``"finite-diff"``,
         ``default.qubit`` or ``lightning.qubit``, and no ``shots``.
     seed:
@@ -263,6 +285,42 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
         without it: evaluate inside
         :func:`hqnn_forge.noise.apply_readout_error` with the same pair to
         keep the shift (#488).  Default ``None``.
+    atom_register:
+        With ``entangler="rydberg"`` only: the atoms the blockade gates act
+        on, an :class:`~hqnn_forge.rydberg.AtomRegister` or its positions in
+        µm, one ``[x, y]`` row per atom, ``n_qubits`` atoms (atom ``i`` is
+        wire ``i``); one register serves every layer.  ``get_config`` and
+        checkpoints store the positions as a list of ``[x, y]`` lists, so the
+        file still loads with ``weights_only=True``.  Default ``None``: the
+        chain :func:`hqnn_forge.circuits.rydberg_chain` ``(n_qubits)``, 6 µm
+        apart.
+    blockade_radius:
+        With ``entangler="rydberg"`` only: ``R_b`` in µm, a finite number
+        ``> 0``; the interaction graph of the register at this radius must
+        connect every atom.  Default ``None``:
+        :data:`~hqnn_forge.circuits.RYDBERG_BLOCKADE_RADIUS`, 8.69 µm.
+    ccz:
+        With ``entangler="rydberg"`` only: also a CCZ on every blockade
+        triangle of the register (none on the default chain).  Default
+        ``False``.
+    gamma:
+        With ``encoding_type="analog"`` only: the dephasing rate γ in rad/µs,
+        ``>= 0``, of the collapse operators ``√γ n_i`` of
+        ``docs/rydberg-model.md``, acting on every atom during the pulse (a
+        single-atom coherence decays at ``γ/2``).  With ``gamma > 0`` the
+        layer evolves the density matrix and runs on ``default.mixed``, at
+        ``4^n`` instead of ``2^n`` per sample; see
+        :class:`~hqnn_forge.encoding.AnalogRydbergLayer`.  Default ``0.0``.
+    n_steps:
+        With ``encoding_type="analog"`` only: the splitting steps per pulse
+        segment, an integer ``>= 1``, required when ``gamma > 0`` and
+        without a default (see :func:`hqnn_forge.rydberg.evolve`);
+        ``quantum_layer.step_count(classical_encoder(X) * π, tol=...)``
+        gives one for a tolerance at the model's weights, on the layer's
+        inputs and not on ``X`` (``X`` itself only with
+        ``use_classical_encoder=False``); see
+        :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count`.
+        Default ``None``.
 
     Attributes
     ----------
@@ -311,12 +369,21 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
         noise_channel: Channel = "depolarizing",
         seed: int | None = None,
         readout_error: tuple[float, float] | None = None,
+        atom_register: AtomRegisterLike | None = None,
+        blockade_radius: float | None = None,
+        ccz: bool = False,
+        gamma: float = 0.0,
+        n_steps: int | None = None,
     ) -> None:
         super().__init__()
         init_seed = as_seed(init_seed)
         seed = as_seed(seed, "seed")
         # Plain floats: _config goes into the checkpoint as it is.
         readout_error = validate_readout_error(readout_error)
+        # Primitives: _config goes into the checkpoint as it is.
+        atom_register, blockade_radius, ccz = neutral_atom_config(
+            atom_register, blockade_radius, ccz
+        )
         # Building the layers draws from the global RNG (nn.Linear and
         # TorchLayer defaults), all of it overwritten by _initialise_weights.
         # With init_seed the whole build runs inside seeded_rng, so the
@@ -349,6 +416,11 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
                 noise_channel=noise_channel,
                 seed=seed,
                 readout_error=readout_error,
+                atom_register=atom_register,
+                blockade_radius=blockade_radius,
+                ccz=ccz,
+                gamma=gamma,
+                n_steps=n_steps,
             )
 
             n_readouts = self._build_trunk(
@@ -376,6 +448,11 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
                 noise_channel=noise_channel,
                 seed=seed,
                 readout_error=readout_error,
+                atom_register=atom_register,
+                blockade_radius=blockade_radius,
+                ccz=ccz,
+                gamma=gamma,
+                n_steps=n_steps,
             )
 
             # ── Classical head ────────────────────────────────────────────────

@@ -28,3 +28,9 @@ The model these functions implement, with its units and conventions, is specifie
 ::: hqnn_forge.rydberg.register
     options:
       members: false
+
+## Programs for a device: Braket AHS export, units, signs and reading the shots
+
+::: hqnn_forge.rydberg.braket_ahs
+    options:
+      members: false

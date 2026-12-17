@@ -4,17 +4,18 @@ hqnn_forge.noise
 Noise channels, readout error and finite-shot evaluation for HQNN-Forge quantum layers.
 
 The layers and hybrid classifiers can train under depolarizing, amplitude-damping,
-phase-damping, bit-flip or phase-flip noise, and with
+phase-damping, bit-flip, phase-flip or atom-loss noise, and with
 ``readout_error=(p01, p10)`` (see
 *Training-time noise*). Post hoc, :func:`apply_depolarizing_noise` re-runs a
-trained model's quantum layer with any of the five channels for the duration of
+trained model's quantum layer with any of the six channels for the duration of
 a ``with`` block, always as an exact density matrix on ``default.mixed`` whatever
 the layer's ``noise_method``, swapping only the QNode and restoring it when the
 block exits. Gradients still flow, so optimizer steps inside the block can update
 model weights. :func:`apply_readout_error` applies readout error, and
 :func:`noise_sweep` repeats either over a range of strengths (``channel="readout"``
 for readout error). :func:`apply_shots` and :func:`shot_sweep` evaluate with
-finite shots (see *Shot noise*).
+finite shots (see *Shot noise*).  :func:`erasure_kept_fraction` gives the
+fraction of samples a detected atom loss keeps (see *Atom loss*).
 
 Channel
 -------
@@ -28,6 +29,25 @@ depolarizing, and ``p`` is restricted to [0, 3/4].
   simple gate-noise model whose effect grows with circuit size.
 * ``"end"`` -- once on every wire before measurement: readout-style noise that
   damps each ⟨Z_i⟩ by exactly ``1 − 4p/3``.
+* ``"cz"`` -- after every CZ and CCZ, on every wire the gate acts on, and
+  nowhere else (#700): gate-dependent noise for the blockade gates of
+  ``entangler="rydberg"``, such as atom loss (see *Atom loss*).
+
+``"cz"`` matches every ``qml.CZ`` and ``qml.CCZ`` on the tape, whichever
+part of the circuit recorded it: a tape holds a CZ as a ``qml.CZ`` and
+nothing else, so the channel cannot be confined to one entangler's gates.
+In this library the two entanglers that emit them are ``"rydberg"`` (CZ on
+the blockade edges, CCZ on the blockade triangles with ``ccz=True``) and
+``"hardware_efficient"`` (its CZ ladder); the other entanglers and the IQP
+embedding entangle with CNOT, which ``"cz"`` does not match.  The tape is
+first decomposed exactly as ``qml.noise.insert`` decomposes it for
+``"all"`` (templates and adjoints are expanded), so a CZ inside a template
+is a site as well, and the sites are a subset of the ``"all"`` sites.  A
+circuit with no CZ or CCZ on its tape raises ``ValueError`` when the noisy
+circuit is first run, rather than running noiseless under a noise setting.
+``qml.noise.insert`` cannot place these sites itself: it takes operation
+classes as ``position`` only when ``Operation`` is a direct base, which
+``qml.CZ`` and ``qml.CCZ``, controlled operations, are not.
 
 Other channels
 --------------
@@ -42,6 +62,7 @@ channel                   effect on ⟨Z⟩ at ``"end"``      ``p`` range
 ``"phase_damping"``       unchanged (T2 dephasing)       [0, 1]
 ``"bit_flip"``            ``(1 − 2p) ⟨Z⟩``               [0, 1]
 ``"phase_flip"``          unchanged                      [0, 1]
+``"atom_loss"``           ``(1 − p) ⟨Z⟩ − p``            [0, 1]
 readout error             ``(1 − p01 − p10) ⟨Z⟩``        each in [0, 1]
 (``p01``, ``p10``)        ``+ (p10 − p01)``
 ========================  =============================  ===================
@@ -66,12 +87,122 @@ rebuild the circuit from ``qlayer.qnode``, and
 *Damping channels as trajectories* below for how the two damping channels are
 sampled and what that rules out.
 
+Atom loss
+---------
+On neutral-atom hardware an atom can leave the trap or the qubit subspace,
+for example after decaying from the Rydberg state during a blockade gate
+(#419).  ``"atom_loss"`` models a lost atom that reads out as ``|1⟩`` --
+dark, no fluorescence -- and is not detected: the readout cannot tell it from
+a qubit in ``|1⟩``.  With probability ``p`` at each site, whatever the state,
+the qubit is replaced by ``|1⟩``.  That is exactly
+``qml.ResetError(p0=0, p1=p)``, whose Kraus operators are
+``sqrt(1 − p) I``, ``sqrt(p) |1⟩⟨0|`` and ``sqrt(p) |1⟩⟨1|``:
+
+    ρ → (1 − p) ρ + p |1⟩⟨1|_w ⊗ Tr_w ρ.
+
+As everywhere in the library ``|0⟩`` has ``Z = +1``, so the dark ``|1⟩`` has
+``Z = −1``.  In the Heisenberg picture the channel on wire ``w`` maps
+``Z_w → (1 − p) Z_w − p I`` (from ``K_i† Z K_i``: ``(1 − p) Z`` from the first
+operator, ``−p |0⟩⟨0|`` and ``−p |1⟩⟨1|`` from the jumps) and leaves operators
+on the other wires alone.  Hence, with loss on the measured wires:
+
+* a single readout: ``⟨Z⟩ → (1 − p) ⟨Z⟩ − p``, so every readout is ``−1``
+  at ``p = 1``;
+* a correlator of two wires: ``⟨Z_i Z_j⟩ → (1 − p)² ⟨Z_i Z_j⟩ −
+  p (1 − p) (⟨Z_i⟩ + ⟨Z_j⟩) + p²``, the product of the two maps;
+* a gradient: at ``"end"`` ``∂⟨Z⟩/∂θ`` is scaled by ``1 − p``; the offset
+  ``−p`` carries none.
+
+Like a readout error's ``p10 − p01``, the offset ``−p`` shifts every output,
+and a head trained under loss learns it: evaluate such a model under the same
+loss.  The sites are those of ``position``, as for every channel: after
+every gate on each wire it acts on (``"all"``), once per wire before
+measurement (``"end"``), or after every CZ and CCZ only (``"cz"``, #700),
+which with ``entangler="rydberg"`` puts the loss where neutral-atom
+hardware mostly has it, during the blockade gates.  As
+trajectories the channel is sampled by weighted Kraus branches, like
+amplitude damping (see *Damping channels as trajectories* below), with the
+same restrictions: branch 0 is the identity, drawn with ``1 − p``, so a draw
+without loss is the noiseless circuit exactly, and the two jumps, drawn with
+``p/2`` each, apply ``sqrt(2) |1⟩⟨0|`` and ``sqrt(2) |1⟩⟨1|``.
+
+A loss that imaging detects, so that the lost samples can be discarded (an
+*erasure*), is not a channel here (#702), because what it does to the model
+follows from the operators above.  The no-loss operator ``sqrt(1 − p) I``
+does not depend on the state.  Post-selecting on no loss at any of the
+``k`` sites therefore leaves ``(1 − p)^k U ρ U†``, where ``U`` is the
+noiseless circuit and ``k`` is the number of sites (``n_qubits`` at
+``"end"``, the sum of the gate widths at ``"all"``, ``2·#CZ + 3·#CCZ`` at
+``"cz"``).  Renormalising by the
+no-loss probability ``(1 − p)^k``, which does not depend on θ, gives the
+noiseless state exactly.  A kept sample's ⟨O⟩ and its gradient are the
+noiseless ones, and the kept fraction is ``(1 − p)^k``.  Without the
+renormalisation, the flag would scale outputs and gradients by the constant
+``(1 − p)^k``.  An erasure is therefore measured post hoc (#702): the
+predictions on the kept samples are the clean model's own
+(``predict_proba`` with no noise block), and :func:`erasure_kept_fraction`
+reports the fraction ``(1 − p)^k`` that is kept, with ``k`` counted on the
+model's circuit.
+
 ``p = 0`` replaces nothing: the original QNode stays in place, so the output
 is bit-identical to the noiseless model rather than merely close to it.  It
 still counts as an active wrapper, so a layer's training-time noise (below),
 its ``readout_error`` included, is
 suppressed inside it just as for ``p > 0``, but it does not count as a
 replaced QNode: a ``p > 0`` block may be opened inside it.
+
+Kraus operators
+---------------
+Each channel of :data:`CHANNELS` also carries its Kraus operators
+(``operators``), for a circuit that applies the channel to ρ in torch rather
+than as a gate (below).  At strength ``p``, with ``|0⟩`` first and
+``I, X, Y, Z`` the Pauli matrices::
+
+    depolarizing        sqrt(1 − p) I,  sqrt(p/3) X,  sqrt(p/3) Y,  sqrt(p/3) Z
+    amplitude_damping   [[1, 0], [0, sqrt(1 − p)]],  [[0, sqrt(p)], [0, 0]]
+    phase_damping       [[1, 0], [0, sqrt(1 − p)]],  [[0, 0], [0, sqrt(p)]]
+    bit_flip            sqrt(1 − p) I,  sqrt(p) X
+    phase_flip          sqrt(1 − p) I,  sqrt(p) Z
+    atom_loss           sqrt(1 − p) I,  sqrt(p) |1⟩⟨0|,  sqrt(p) |1⟩⟨1|
+
+These are the Kraus operators of ``qml.DepolarizingChannel``,
+``qml.AmplitudeDamping``, ``qml.PhaseDamping``, ``qml.BitFlip``,
+``qml.PhaseFlip`` and ``qml.ResetError(0, p)`` (whose two ``p0`` operators
+are zero and left out), the operations the density path inserts, and each
+set satisfies ``Σ_k K_k† K_k = I``.  The channel is
+``ρ → Σ_k K_k ρ K_k†`` on one wire; on ``N`` wires each operator acts on
+one tensor factor, wire 0 the most significant bit of a basis index, which
+is PennyLane's order (``_kraus_map_on_every_wire``).
+
+Circuits without gates between segments
+---------------------------------------
+:class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0`` evolves
+its pulse segments in torch and its circuit only prepares the final ``ρ(T)``
+(#699), so there is no gate between segments for ``qml.noise.insert`` to put
+a channel after; inserted there, ``"all"`` would act once, as ``"end"``
+does.  For ``position="all"`` the noisy circuit is therefore the layer's
+own: its circuit function builds a version that applies the channel's Kraus
+map to ρ on every atom after every segment, ``K`` times per atom, as ``"all"``
+does on the circuit with ``gamma = 0`` (#717).  Every density path builds
+the noisy QNode through the same function, so training noise,
+:func:`apply_depolarizing_noise`, :func:`noise_sweep` and the kernels
+(:func:`hqnn_forge.kernels.quantum_kernel_matrix`) all get it.  ``"end"``
+and ``"cz"`` are inserted into the circuit as before: ``"end"`` acts once on
+``ρ(T)``, and ``"cz"`` raises, as the pulse has no CZ.
+
+``noise_method="trajectories"`` at ``"all"`` is refused on that circuit, by
+:func:`trajectory_noise_qnode` and so when the layer is built (#717).
+Inserted into the circuit, the draws would act once, after the preparation,
+as at ``"end"``.  Drawing them between the segments instead would be
+correct, since each draw's average is the channel, but pointless: the
+method exists to give the density result at pure-state cost, and this
+circuit already holds ``ρ``, ``4^N`` entries per sample, through every
+segment, while the exact channel between segments adds only a Kraus map per
+atom and segment to the ``evolve`` calls.  A draw would only add variance.
+``"trajectories"`` at ``"end"`` is accepted as before for the Pauli
+channels: its sites, after the preparation, are the ones ``"end"`` means
+(the weighted-Kraus channels are refused on ``default.mixed`` at any
+position, by :func:`check_kraus_trajectories`).
 
 Training-time noise
 -------------------
@@ -101,7 +232,8 @@ Two methods, chosen with ``noise_method``:
 ``"trajectories"``
     Pauli-trajectory (Monte Carlo) sampling on the layer's own device and
     differentiation method.  At every channel site each sample independently
-    gets one Pauli, drawn with the channel's weights: for depolarizing ``I``
+    gets one Pauli, drawn with the channel's weights (the two weighted-Kraus
+    channels, amplitude damping and atom loss, are described below): for depolarizing ``I``
     with probability ``1 − p`` and ``X``, ``Y`` or ``Z`` with ``p/3`` each;
     for bit flip ``I`` with ``1 − p`` and ``X`` with ``p``; for phase flip
     ``I`` with ``1 − p`` and ``Z`` with ``p`` (the ``paulis`` weights in
@@ -138,7 +270,7 @@ Two methods, chosen with ``noise_method``:
     ``"trajectories"`` with ``noise_trajectories ≥ 8``, or with fewer draws
     a longer training budget than density needs, and check the runs.
 
-    **Damping channels as trajectories** (#357).  Phase damping with
+    **Damping channels and atom loss as trajectories** (#357, #419).  Phase damping with
     strength ``γ`` keeps the diagonal of ρ and scales its off-diagonal by
     ``sqrt(1 − γ)``, which is exactly what a phase flip with probability
     ``p = (1 − sqrt(1 − γ))/2`` does, so it is sampled as that Pauli channel,
@@ -151,7 +283,8 @@ Two methods, chosen with ``noise_method``:
     unnormalised, and the expectation value of the weighted state, averaged
     over draws, is the channel's output exactly: enumerating every branch of
     a two-qubit circuit reproduced the density result and its gradient to
-    1e-14.  The price is twofold.  First, a draw's output is no longer
+    1e-14.  Atom loss is sampled the same way, with three branches (see
+    *Atom loss* above).  The price is threefold.  First, a draw's output is no longer
     bounded by ±1 and spreads more than a Pauli draw's: the RMS error of one
     draw on a 4-qubit circuit with noise after every gate was 0.16, 0.32 and
     0.88 at ``γ`` = 0.01, 0.05 and 0.2, against 0.13, 0.22 and 0.26 for
@@ -171,8 +304,10 @@ Two methods, chosen with ``noise_method``:
     and ``(1, 1)`` is ``Y`` up to a global phase.  Every sample therefore
     runs the same gate sequence with different angles, so parameter
     broadcasting and the per-sample batch split of the adjoint path apply
-    unchanged.  The sites are placed by ``qml.noise.insert`` itself, so they
-    are exactly the sites the ``"density"`` path puts channels on.  The
+    unchanged.  The sites are placed by the same insertion as the
+    ``"density"`` path's channels (``qml.noise.insert``, or for ``"cz"`` the
+    library's own placement after every CZ and CCZ), so they are exactly
+    the sites the ``"density"`` path puts channels on.  The
     draws use torch's global RNG, like dropout, so ``torch.manual_seed``
     makes them reproducible -- on an exact layer.  With ``shots`` the
     readouts are also sampled by the device's own generator, which torch does
@@ -194,10 +329,10 @@ from __future__ import annotations
 import functools
 import math
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager, contextmanager
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, get_args
 
 import numpy as np
 import pennylane as qml
@@ -210,6 +345,7 @@ from hqnn_forge.utils.rng import device_generator
 
 __all__: list[str] = [
     "CHANNELS",
+    "CZ_GATES",
     "KRAUS_DEVICES",
     "KRAUS_DIFF_METHODS",
     "MAX_P",
@@ -224,6 +360,7 @@ __all__: list[str] = [
     "apply_readout_error",
     "apply_shots",
     "check_kraus_trajectories",
+    "erasure_kept_fraction",
     "noise_sweep",
     "qnode_shots",
     "readout_error_map",
@@ -236,25 +373,34 @@ __all__: list[str] = [
     "validate_readout_error",
 ]
 
-Position = Literal["all", "end"]
+Position = Literal["all", "end", "cz"]
 NoiseMethod = Literal["density", "trajectories"]
-Channel = Literal["depolarizing", "amplitude_damping", "phase_damping", "bit_flip", "phase_flip"]
+Channel = Literal[
+    "depolarizing", "amplitude_damping", "phase_damping", "bit_flip", "phase_flip", "atom_loss"
+]
 MAX_P = 0.75
 
 
 class _ChannelSpec(NamedTuple):
-    op: type[qml.operation.Channel]
+    #: Builds the channel as ``op(p, wires=w)``: a channel class, or for atom
+    #: loss a function returning ``qml.ResetError(0, p)``.
+    op: Callable[..., qml.operation.Channel]
     #: Largest meaningful strength: 3/4 is fully depolarizing, 1 is a full
-    #: decay, dephasing or flip.
+    #: decay, dephasing, flip or loss.
     max_p: float
+    #: The channel's Kraus operators at strength p, shape ``(k, 2, 2)``,
+    #: ``complex128``: the same channel as ``op`` (see *Kraus operators* in
+    #: the module docstring), applied to a density matrix in torch by
+    #: ``_kraus_map_on_every_wire``.
+    operators: Callable[[float], torch.Tensor]
     #: (I, X, Y, Z) probabilities of a Pauli channel at strength p, or None:
     #: the channels the trajectory sampler draws as Pauli errors.
     paulis: Callable[[float], tuple[float, float, float, float]] | None
     #: ``(M, q)`` for a channel sampled by weighted Kraus trajectories instead:
-    #: branch 1 is drawn with probability ``q`` and branch ``i`` applies
-    #: ``M[i]``, its Kraus operator divided by the square root of its
-    #: probability (see :func:`_kraus_trajectories`).
-    kraus: Callable[[float], tuple[torch.Tensor, float]] | None = None
+    #: branch ``i ≥ 1`` is drawn with probability ``q[i − 1]``, branch 0 with
+    #: the rest, and branch ``i`` applies ``M[i]``, its Kraus operator divided
+    #: by the square root of its probability (see :func:`_kraus_trajectories`).
+    kraus: Callable[[float], tuple[torch.Tensor, tuple[float, ...]]] | None = None
 
 
 def _phase_damping_as_phase_flip(gamma: float) -> tuple[float, float, float, float]:
@@ -265,7 +411,7 @@ def _phase_damping_as_phase_flip(gamma: float) -> tuple[float, float, float, flo
     return (1 - p, 0.0, 0.0, p)
 
 
-def _amplitude_damping_branches(gamma: float) -> tuple[torch.Tensor, float]:
+def _amplitude_damping_branches(gamma: float) -> tuple[torch.Tensor, tuple[float, ...]]:
     # Kraus operators K0 = diag(1, sqrt(1 - γ)) and K1 = sqrt(γ)|0⟩⟨1|.  The
     # jump branch is drawn with q = γ/2: that makes the weight exactly 1 for a
     # qubit with P(1) = 1/2, and measured best or near-best of γ/4, γ/2, γ and
@@ -273,20 +419,167 @@ def _amplitude_damping_branches(gamma: float) -> tuple[torch.Tensor, float]:
     q = gamma / 2
     k0 = torch.tensor([[1.0, 0.0], [0.0, math.sqrt(1 - gamma)]], dtype=torch.complex128)
     k1 = torch.tensor([[0.0, math.sqrt(gamma)], [0.0, 0.0]], dtype=torch.complex128)
-    return torch.stack([k0 / math.sqrt(1 - q), k1 / math.sqrt(q)]), q
+    return torch.stack([k0 / math.sqrt(1 - q), k1 / math.sqrt(q)]), (q,)
+
+
+def _atom_loss(p: float, wires: object) -> qml.ResetError:
+    """
+    Atom loss read out as ``|1⟩``: exactly ``qml.ResetError(p0=0, p1=p)``.
+
+    A function rather than a bound ``functools.partial``: ``qml.noise.insert``
+    accepts only an operation class or a plain function.
+    """
+    return qml.ResetError(0.0, p, wires=wires)
+
+
+def _atom_loss_branches(p: float) -> tuple[torch.Tensor, tuple[float, ...]]:
+    """
+    Weighted Kraus branches of atom loss read out as ``|1⟩`` (see the module
+    docstring, *Atom loss*).
+
+    ``qml.ResetError(0, p)`` has the Kraus operators ``K0 = sqrt(1 − p) I``,
+    ``K1 = sqrt(p) |1⟩⟨0|`` and ``K2 = sqrt(p) |1⟩⟨1|`` (its ``p0`` ones are
+    zero).  Branches 1 and 2 are drawn with ``p/2`` each, so branch 0 has
+    ``1 − p`` and applies ``K0 / sqrt(1 − p) = I`` exactly -- a draw without
+    loss is the noiseless circuit, for every ``p`` including 1, where it is
+    never drawn -- and the two jumps apply ``sqrt(2) |1⟩⟨0|`` and
+    ``sqrt(2) |1⟩⟨1|``.  Summed over branches, ``Σ_i q_i (K_i/sqrt(q_i))† O
+    (K_i/sqrt(q_i)) = Σ_i K_i† O K_i``: the channel.  The jump probabilities
+    are fixed because the loss itself is state-independent (its total is
+    ``p`` whatever the state); which jump a lost atom takes is not, and the
+    weights carry that, as for amplitude damping.
+    """
+    q = p / 2
+    root2 = math.sqrt(2.0)
+    identity = torch.eye(2, dtype=torch.complex128)
+    from_zero = torch.tensor([[0.0, 0.0], [root2, 0.0]], dtype=torch.complex128)
+    from_one = torch.tensor([[0.0, 0.0], [0.0, root2]], dtype=torch.complex128)
+    return torch.stack([identity, from_zero, from_one]), (q, q)
+
+
+def _kraus(*matrices: Sequence[Sequence[complex]]) -> torch.Tensor:
+    """Kraus operators written out as 2 × 2 nested lists, stacked to ``(k, 2, 2)``."""
+    return torch.tensor(matrices, dtype=torch.complex128)
+
+
+def _depolarizing_operators(p: float) -> torch.Tensor:
+    a, b = math.sqrt(1 - p), math.sqrt(p / 3)
+    return _kraus(
+        [[a, 0], [0, a]], [[0, b], [b, 0]], [[0, -1j * b], [1j * b, 0]], [[b, 0], [0, -b]]
+    )
+
+
+def _amplitude_damping_operators(gamma: float) -> torch.Tensor:
+    return _kraus([[1, 0], [0, math.sqrt(1 - gamma)]], [[0, math.sqrt(gamma)], [0, 0]])
+
+
+def _phase_damping_operators(gamma: float) -> torch.Tensor:
+    return _kraus([[1, 0], [0, math.sqrt(1 - gamma)]], [[0, 0], [0, math.sqrt(gamma)]])
+
+
+def _bit_flip_operators(p: float) -> torch.Tensor:
+    a, b = math.sqrt(1 - p), math.sqrt(p)
+    return _kraus([[a, 0], [0, a]], [[0, b], [b, 0]])
+
+
+def _phase_flip_operators(p: float) -> torch.Tensor:
+    a, b = math.sqrt(1 - p), math.sqrt(p)
+    return _kraus([[a, 0], [0, a]], [[b, 0], [0, -b]])
+
+
+def _atom_loss_operators(p: float) -> torch.Tensor:
+    # qml.ResetError(0, p) without its two p0 operators, which are zero.
+    a, b = math.sqrt(1 - p), math.sqrt(p)
+    return _kraus([[a, 0], [0, a]], [[0, 0], [b, 0]], [[0, 0], [0, b]])
 
 
 CHANNELS: dict[str, _ChannelSpec] = {
     "depolarizing": _ChannelSpec(
-        qml.DepolarizingChannel, MAX_P, lambda p: (1 - p, p / 3, p / 3, p / 3)
+        op=qml.DepolarizingChannel,
+        max_p=MAX_P,
+        operators=_depolarizing_operators,
+        paulis=lambda p: (1 - p, p / 3, p / 3, p / 3),
     ),
     "amplitude_damping": _ChannelSpec(
-        qml.AmplitudeDamping, 1.0, None, _amplitude_damping_branches
+        op=qml.AmplitudeDamping,
+        max_p=1.0,
+        operators=_amplitude_damping_operators,
+        paulis=None,
+        kraus=_amplitude_damping_branches,
     ),
-    "phase_damping": _ChannelSpec(qml.PhaseDamping, 1.0, _phase_damping_as_phase_flip),
-    "bit_flip": _ChannelSpec(qml.BitFlip, 1.0, lambda p: (1 - p, p, 0.0, 0.0)),
-    "phase_flip": _ChannelSpec(qml.PhaseFlip, 1.0, lambda p: (1 - p, 0.0, 0.0, p)),
+    "phase_damping": _ChannelSpec(
+        op=qml.PhaseDamping,
+        max_p=1.0,
+        operators=_phase_damping_operators,
+        paulis=_phase_damping_as_phase_flip,
+    ),
+    "bit_flip": _ChannelSpec(
+        op=qml.BitFlip,
+        max_p=1.0,
+        operators=_bit_flip_operators,
+        paulis=lambda p: (1 - p, p, 0.0, 0.0),
+    ),
+    "phase_flip": _ChannelSpec(
+        op=qml.PhaseFlip,
+        max_p=1.0,
+        operators=_phase_flip_operators,
+        paulis=lambda p: (1 - p, 0.0, 0.0, p),
+    ),
+    "atom_loss": _ChannelSpec(
+        op=_atom_loss,
+        max_p=1.0,
+        operators=_atom_loss_operators,
+        paulis=None,
+        kraus=_atom_loss_branches,
+    ),
 }
+
+
+def _kraus_map_on_wire(rho: torch.Tensor, operators: torch.Tensor, wire: int) -> torch.Tensor:
+    """
+    ``ρ ← Σ_k K_k ρ K_k†`` with every ``K_k`` acting on ``wire`` alone.
+
+    ``rho`` has shape ``(*batch, 2^N, 2^N)`` and ``operators`` ``(k, 2, 2)``
+    (from :data:`CHANNELS`).  Wire ``w`` is bit ``N − 1 − w`` of a basis
+    index, so wire 0 is the most significant, the order in which
+    ``qml.QubitDensityMatrix`` on wires ``0, …, N−1`` reads ρ.  A row index
+    reshaped to ``(2^w, 2, 2^(N−1−w))`` therefore has wire ``w``'s bit on its
+    middle axis, and so has a column index, and the map is::
+
+        ρ'[x a y, u d v] = Σ_k Σ_(b, c) K_k[a, b] ρ[x b y, u c v] K_k*[d, c]
+
+    that is ``(1 ⊗ K_k ⊗ 1) ρ (1 ⊗ K_k ⊗ 1)†`` summed over ``k``, with
+    ``2^w`` and ``2^(N−1−w)`` the dimensions of the two identities.
+    """
+    dim = rho.shape[-1]
+    n_wires = dim.bit_length() - 1
+    batch = rho.shape[:-2]
+    ops = operators.to(device=rho.device, dtype=rho.dtype)
+    left, right = 2**wire, 2 ** (n_wires - 1 - wire)
+    tensor = rho.reshape(*batch, left, 2, right, left, 2, right)
+    tensor = torch.einsum("kab,...xbyucv,kdc->...xayudv", ops, tensor, ops.conj())
+    return tensor.reshape(*batch, dim, dim)
+
+
+def _kraus_map_on_every_wire(rho: torch.Tensor, operators: torch.Tensor) -> torch.Tensor:
+    """
+    The channel of ``_kraus_map_on_wire`` on wire 0, then 1, …, N − 1.
+
+    The maps on different wires act on different tensor factors and commute,
+    so this is the channel on all wires at once, whatever the order, as
+    ``qml.noise.insert`` places it after a gate on all its wires.
+    """
+    for wire in range(rho.shape[-1].bit_length() - 1):
+        rho = _kraus_map_on_wire(rho, operators, wire)
+    return rho
+
+
+#: The attribute by which a circuit function that evolves its segments in
+#: torch (``AnalogRydbergLayer`` with ``gamma > 0``) builds its own noisy
+#: version for ``position="all"``: ``func.<name>(channel, p)`` returns the
+#: circuit function with the channel applied to ρ after every segment (see
+#: *Circuits without gates between segments* in the module docstring).
+_CHANNEL_AFTER_SEGMENTS = "_hqnn_channel_after_segments"
 
 
 def qnode_shots(qnode: object) -> int | None:
@@ -318,8 +611,167 @@ def validate_noise(
     max_p = CHANNELS[channel].max_p
     if not 0.0 <= p <= max_p:
         raise ValueError(f"{p_name} must lie in [0, {max_p}] for {channel!r}; got {p}.")
-    if position not in ("all", "end"):
-        raise ValueError(f"{position_name} must be 'all' or 'end'; got {position!r}.")
+    positions = get_args(Position)
+    if position not in positions:
+        raise ValueError(
+            f"{position_name} must be one of {', '.join(map(repr, positions))}; got {position!r}."
+        )
+
+
+#: The gates ``position="cz"`` places a channel after: the blockade CZ and CCZ
+#: of ``entangler="rydberg"`` (and the CZ ladder of ``"hardware_efficient"``).
+CZ_GATES: tuple[type[qml.operation.Operation], ...] = (qml.CZ, qml.CCZ)
+
+
+def _record_nothing(wires: object) -> None:
+    """A noise "operation" that records no gate (see ``_insert_noise``)."""
+
+
+@qml.transform
+def _insert_noise(
+    tape: qml.tape.QuantumScript, op: Callable[..., object], op_args: object, position: Position
+) -> tuple[qml.tape.QuantumScriptBatch, Callable[..., object]]:
+    """
+    ``qml.noise.insert(tape, op, op_args, position=position)``, plus ``"cz"``.
+
+    ``"all"`` and ``"end"`` go to ``qml.noise.insert`` unchanged.  ``"cz"``
+    places ``op(*op_args, wires=w)`` right after every operation in
+    :data:`CZ_GATES`, once for each of its wires ``w`` in the gate's own wire
+    order, as ``"all"`` does after every gate.  The tape is first decomposed
+    by ``qml.noise.insert`` itself, run with ``_record_nothing`` at
+    ``"start"``, so ``"cz"`` sees the operations ``"all"`` sees and its sites
+    are those of ``"all"`` that follow a CZ or CCZ.
+
+    Raises
+    ------
+    ValueError
+        At ``"cz"``, if the decomposed tape has no CZ or CCZ.
+    """
+    if position != "cz":
+        return qml.noise.insert(tape, op, op_args, position=position)
+    [decomposed], _ = qml.noise.insert(tape, _record_nothing, (), position="start")
+    args = op_args if isinstance(op_args, Sequence) else (op_args,)
+    operations: list[qml.operation.Operator] = []
+    n_gates = 0
+    for gate in decomposed.operations:
+        operations.append(gate)
+        if isinstance(gate, CZ_GATES):
+            n_gates += 1
+            for wire in gate.wires:
+                operations.extend(qml.tape.make_qscript(op)(*args, wires=wire).operations)
+    if n_gates == 0:
+        raise ValueError(
+            "position='cz' places the channel after every CZ and CCZ, and this circuit has "
+            "no CZ or CCZ, so it would run without noise.  entangler='rydberg' and "
+            "'hardware_efficient' emit them; for gate noise on another circuit use "
+            "position='all'."
+        )
+    new_tape = decomposed.copy(operations=operations)
+
+    def null_postprocessing(results: Sequence[object]) -> object:
+        return results[0]
+
+    return [new_tape], null_postprocessing
+
+
+def _mark_site(wires: object) -> None:
+    """A noise "operation" that records one ``Identity`` per site (``_noise_site_count``)."""
+    qml.Identity(wires=wires)
+
+
+def _noise_site_count(
+    qnode: qml.QNode, position: Position, *args: object, **kwargs: object
+) -> int:
+    """
+    The number ``k`` of channel sites the density path places on ``qnode``'s
+    circuit at ``position``, for the inputs ``*args, **kwargs``.
+
+    A site is one wire of one channel insertion, so ``k`` is the exponent of
+    the erasure kept fraction ``(1 − p)^k`` (*Atom loss* in the module
+    docstring; :func:`_erasure_kept_fraction`).  It is counted by running the
+    same insertion as the density path, :func:`_insert_noise`, twice on the
+    circuit's tape: once with :func:`_mark_site`, which records one
+    ``Identity`` wherever a channel would go, and once with
+    :func:`_record_nothing`, which records none but decomposes the tape the
+    same way.  ``k`` is the difference in operation count.  What that
+    insertion does therefore defines ``k``:
+
+    * ``"all"``: the sum of the gate widths, after ``qml.noise.insert`` has
+      expanded templates and adjoints, so ``BasicEntanglerLayers`` on three
+      wires counts as three ``RX`` and three ``CNOT``, 9 sites.  An operation
+      that is not a gate but has wires, such as ``Barrier``, is a site as
+      well, because the channel is inserted after it.  A state preparation
+      at the start of the tape, such as ``AmplitudeEmbedding``, is not:
+      ``qml.noise.insert`` places no channel after the tape's leading
+      preparations, and a device that decomposes them into gates does so
+      only after the insertion (``default.qubit`` and ``default.mixed``
+      apply them whole).
+    * ``"end"``: one site per wire of the tape, ``n_qubits`` for a circuit
+      that acts on or measures every wire.
+    * ``"cz"``: ``2·#CZ + 3·#CCZ`` on the same expanded tape; a circuit
+      without either raises, as :func:`_insert_noise` does.
+
+    Raises
+    ------
+    ValueError
+        If ``position`` is unknown; at ``"cz"`` if the circuit has no CZ or
+        CCZ; and at ``"all"`` on a circuit that applies the channel after its
+        own segments (:class:`~hqnn_forge.encoding.AnalogRydbergLayer` with
+        ``gamma > 0``, *Circuits without gates between segments* in the module
+        docstring), whose sites are not on its tape.
+    """
+    positions = get_args(Position)
+    if position not in positions:
+        raise ValueError(
+            f"position must be one of {', '.join(map(repr, positions))}; got {position!r}."
+        )
+    if position == "all" and hasattr(qnode.func, _CHANNEL_AFTER_SEGMENTS):
+        raise ValueError(
+            "The sites at position 'all' of a circuit that applies the channel after its own "
+            "segments (AnalogRydbergLayer with gamma > 0) are not on its tape, so they cannot "
+            "be counted from it."
+        )
+    # level=0, the circuit as written: _noisy_qnode builds a new QNode from
+    # qnode.func, without the QNode's own transforms (a layer's batch
+    # expansion, or the noise a post-hoc block inserted), and inserts into that.
+    tape = qml.workflow.construct_tape(qnode, level=0)(*args, **kwargs)
+    [marked], _ = _insert_noise(tape, _mark_site, (), position=position)
+    [bare], _ = _insert_noise(tape, _record_nothing, (), position=position)
+    return len(marked.operations) - len(bare.operations)
+
+
+def _erasure_kept_fraction(p: float, n_sites: int) -> float:
+    """
+    The probability ``(1 − p)^k`` that no atom is lost at any of ``k = n_sites``
+    sites: the fraction of samples an erasure keeps (*Atom loss* in the module
+    docstring).
+
+    Derivation.  At one site, atom loss has the Kraus operators
+    ``K0 = sqrt(1 − p) I`` (no loss), ``K1 = sqrt(p) |1⟩⟨0|`` and
+    ``K2 = sqrt(p) |1⟩⟨1|``.  An erasure flags a sample in which any site
+    took ``K1`` or ``K2``, so a kept sample took ``K0`` at every site.  With
+    ``U_j`` the gates between sites, its unnormalised state is
+    ``K0 U_k ⋯ K0 U_1 ρ U_1† K0† ⋯ U_k† K0†``.  ``K0`` is a multiple of the
+    identity, so it commutes with every ``U_j``; the ``k`` factors
+    ``sqrt(1 − p)`` on each side give ``(1 − p)^(k/2)`` there, so
+    ``(1 − p)^k`` for both sides together: the state is
+    ``(1 − p)^k U ρ U†``, with ``U = U_k ⋯ U_1`` the noiseless circuit.  Its
+    trace, the probability of the sample being kept, is ``(1 − p)^k``
+    because ``Tr(U ρ U†) = 1``; it is dimensionless and does not depend on
+    the state or the weights.  ``k = 0`` keeps every sample (``(1 − p)^0 =
+    1``, also at ``p = 1``), ``p = 0`` keeps every sample and ``p = 1``
+    with ``k ≥ 1`` none.
+
+    Raises
+    ------
+    ValueError
+        If ``p`` is outside [0, 1] or ``n_sites`` is not a non-negative int.
+    """
+    if not 0.0 <= p <= 1.0:
+        raise ValueError(f"p must lie in [0, 1.0] for 'atom_loss'; got {p}.")
+    if isinstance(n_sites, bool) or not isinstance(n_sites, int) or n_sites < 0:
+        raise ValueError(f"n_sites must be a non-negative int; got {n_sites!r}.")
+    return (1.0 - p) ** n_sites
 
 
 def _noisy_qnode(
@@ -331,8 +783,15 @@ def _noisy_qnode(
     # density noise with shots is refused when the layer is built
     # (TrainingNoiseMixin._init_training_noise); revisit this if that ever changes.
     device = qml.device("default.mixed", wires=n_qubits, seed=None)
+    after_segments = getattr(qnode.func, _CHANNEL_AFTER_SEGMENTS, None)
+    if position == "all" and after_segments is not None:
+        # The circuit applies the channel to ρ itself, after every segment
+        # (module docstring, *Circuits without gates between segments*).
+        return qml.QNode(
+            after_segments(channel, p), device, diff_method="backprop", interface="torch"
+        )
     base = qml.QNode(qnode.func, device, diff_method="backprop", interface="torch")
-    return qml.noise.insert(base, CHANNELS[channel].op, p, position=position)
+    return _insert_noise(base, CHANNELS[channel].op, p, position=position)
 
 
 def training_noise_qnode(
@@ -388,7 +847,7 @@ def _pauli_trajectories(
         qml.RZ(torch.pi * ((u == 2) | (u == 3)).to(torch.float64), wires=wires)
         qml.RX(torch.pi * ((u == 1) | (u == 2)).to(torch.float64), wires=wires)
 
-    return qml.noise.insert(tape, pauli_error, (), position=position)
+    return _insert_noise(tape, pauli_error, (), position=position)
 
 
 @qml.transform
@@ -398,8 +857,8 @@ def _kraus_trajectories(
     """
     ``tape`` with one weighted Kraus branch per sample at every channel site.
 
-    At each site branch 1 is drawn with the fixed probability ``q`` and branch
-    ``i`` applies ``K_i / sqrt(q_i)``.  The state is left unnormalised, so an
+    At each site branch ``i ≥ 1`` is drawn with the fixed probability ``q_i``
+    (branch 0 with the rest) and branch ``i`` applies ``K_i / sqrt(q_i)``.  The state is left unnormalised, so an
     expectation value is ``⟨ψ|O|ψ⟩`` of the weighted state, and its average
     over draws is ``Σ_i ⟨ψ|K_i† O K_i|ψ⟩``: the channel's output, exactly,
     site by site.  See the module docstring for what this rules out.
@@ -408,12 +867,22 @@ def _kraus_trajectories(
     kraus = CHANNELS[channel].kraus
     assert kraus is not None  # check_kraus_trajectories refuses a channel without
     matrices, q = kraus(p)
+    # One uniform r per sample and site: branch 1 for r < q_1, branch 2 for
+    # q_1 ≤ r < q_1 + q_2, ..., branch 0 for r ≥ Σ q_i.  bucketize counts the
+    # edges at or below r, so branch = (count + 1) mod (number of branches);
+    # with one jump branch this is ``r < q``, as before #419.  The edges are
+    # cast to r's dtype, as the scalar ``q`` was in that comparison, so the
+    # same uniforms give the same branches bit for bit (in float64 a uniform
+    # between q and its float32 rounding would switch branch).
+    edges = torch.tensor(np.cumsum(q), dtype=torch.float64)
+    n_branches = len(q) + 1
 
     def kraus_branch(wires: object) -> None:
-        u = (torch.rand(shape) < q).long()
+        r = torch.rand(shape)
+        u = (torch.bucketize(r, edges.to(r.dtype), right=True) + 1) % n_branches
         qml.QubitUnitary(matrices[u], wires=wires, unitary_check=False)
 
-    return qml.noise.insert(tape, kraus_branch, (), position=position)
+    return _insert_noise(tape, kraus_branch, (), position=position)
 
 
 #: Differentiation methods whose gradient through the weighted Kraus branches
@@ -438,7 +907,7 @@ def check_kraus_trajectories(channel: str, qnode: qml.QNode) -> None:
     Raise ``ValueError`` if ``channel``'s trajectories cannot run on ``qnode``.
 
     Only channels that are not drawn as Pauli errors are affected: amplitude
-    damping, sampled by weighted Kraus branches.  Their states are
+    damping and atom loss, sampled by weighted Kraus branches.  Their states are
     unnormalised, so the gradient is right only for the methods in
     :data:`KRAUS_DIFF_METHODS` (``adjoint`` was off by 0.17 on a two-qubit
     test circuit, #357; ``diff_method=None`` computes none and is allowed),
@@ -487,8 +956,8 @@ def trajectory_noise_qnode(
     a fresh error pattern per sample (see the module docstring).  The average
     over draws equals :func:`training_noise_qnode`'s output.  The Pauli
     channels -- depolarizing, bit flip, phase flip, and phase damping, which
-    is a phase flip -- are drawn as Pauli errors; amplitude damping as
-    weighted Kraus branches, which rules out ``adjoint``, shots and devices
+    is a phase flip -- are drawn as Pauli errors; amplitude damping and atom
+    loss as weighted Kraus branches, which rules out ``adjoint``, shots and devices
     other than ``default.qubit`` and ``lightning.qubit`` (see
     :func:`check_kraus_trajectories`).
 
@@ -496,13 +965,29 @@ def trajectory_noise_qnode(
     ------
     ValueError
         If ``p`` is 0 or out of range, ``position`` is unknown, or amplitude
-        damping is asked for on a ``qnode`` whose differentiation method,
-        device or shots :func:`check_kraus_trajectories` refuses.
+        damping or atom loss is asked for on a ``qnode`` whose differentiation method,
+        device or shots :func:`check_kraus_trajectories` refuses; and at
+        ``"all"`` on the circuit of
+        :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0``,
+        which has no gate between its segments and holds ρ anyway, so
+        sampling there would save no memory over the exact channel
+        (*Circuits without gates between segments* in the module docstring;
+        #717).
     """
     validate_noise(p, position, channel=channel)
     if p == 0.0:
         raise ValueError(
             "trajectory_noise_qnode needs p > 0; p = 0 is the noiseless QNode itself."
+        )
+    if position == "all" and hasattr(qnode.func, _CHANNEL_AFTER_SEGMENTS):
+        raise ValueError(
+            "noise_method='trajectories' at position 'all' is not available on a circuit that "
+            "evolves its segments outside the circuit (AnalogRydbergLayer with gamma > 0): "
+            "drawn after its one density-matrix preparation, the errors would act once, as "
+            "at 'end', not after every segment, and the circuit holds the 4^N density matrix "
+            "anyway, so sampling would save no memory.  Use noise_method='density', which "
+            "applies the channel exactly after every segment at that same cost, or position "
+            "'end'."
         )
     if not _kraus_sampled(channel):
         return _pauli_trajectories(qnode, p=p, position=position, channel=channel)
@@ -1100,13 +1585,16 @@ def apply_depolarizing_noise(
         A hybrid classifier or an encoding layer.
     p:
         Strength of each channel: the depolarizing probability in [0, 0.75],
-        or the damping / flip probability in [0, 1].
+        or the damping / flip / loss probability in [0, 1].
     position:
-        ``"all"`` or ``"end"``; see the module docstring.
+        ``"all"``, ``"end"`` or ``"cz"`` (after every CZ and CCZ only); see
+        the module docstring.
     channel:
         ``"depolarizing"`` (default), ``"amplitude_damping"``,
-        ``"phase_damping"``, ``"bit_flip"`` or ``"phase_flip"``; see the module
-        docstring.
+        ``"phase_damping"``, ``"bit_flip"``, ``"phase_flip"`` or
+        ``"atom_loss"`` (a lost atom read out as ``|1⟩``, so that
+        ``noise_sweep(..., channel="atom_loss")`` sweeps the loss rate); see
+        the module docstring.
 
     Yields
     ------
@@ -1292,6 +1780,122 @@ def noise_sweep(
     return points
 
 
+def erasure_kept_fraction(
+    model: nn.Module, X: torch.Tensor, p: float, *, position: Position = "all"
+) -> torch.Tensor:
+    """
+    The fraction ``(1 − p)^k`` of ``X``'s samples an erasure keeps: atom loss
+    at rate ``p`` per site that imaging detects, so that the lost samples are
+    discarded (#702).
+
+    The predictions on the kept samples are the clean ones,
+    ``model.predict_proba(X)`` outside any noise block, whatever ``p``; this
+    is the one number erasure adds to them.  ``k`` is the number of sites
+    ``qml.noise.insert`` places on the circuit ``X`` runs through, as for
+    ``channel="atom_loss"`` in :func:`apply_depolarizing_noise` at the same
+    ``position``: ``n_qubits`` at ``"end"`` (the wires of the tape), the sum
+    of the gate widths at ``"all"`` (templates expanded, as the insertion
+    expands them), ``2·#CZ + 3·#CCZ`` at ``"cz"``.
+
+    Derivation.  At one site atom loss has the Kraus operators
+    ``K0 = sqrt(1 − p) I`` (no loss), ``K1 = sqrt(p) |1⟩⟨0|`` and
+    ``K2 = sqrt(p) |1⟩⟨1|`` (*Atom loss* in the module docstring).  An
+    erasure flags a circuit execution in which any of the ``k`` sites took
+    ``K1`` or ``K2``, so an unflagged one took ``K0`` at every site.  With
+    ``U_1, …, U_k`` the gates between the sites, its unnormalised state is
+    ``K0 U_k ⋯ K0 U_1 ρ U_1† K0† ⋯ U_k† K0†``.  ``K0`` is a multiple of the
+    identity and commutes with every ``U_j``.  The ``k`` factors
+    ``sqrt(1 − p)`` on each side give ``(1 − p)^(k/2)`` there, so
+    ``(1 − p)^k`` for both sides together, and the
+    post-selected state is ``(1 − p)^k U ρ U†``, with ``U = U_k ⋯ U_1`` the
+    noiseless circuit.  Its trace is the probability of no flag, the kept
+    fraction ``(1 − p)^k`` (``Tr U ρ U† = 1``), the same for every input and
+    every weight.  Renormalising by it gives ``U ρ U†``, the clean state, so
+    ``E[O | unflagged] = Tr(O U ρ U†) = ⟨O⟩_clean``, and, as ``(1 − p)^k``
+    does not depend on θ, its gradient is the clean gradient.
+
+    The flag belongs to one execution, i.e. to one shot, not to one data row.
+    With ``N`` shots per row the number of kept shots is
+    ``Binomial(N, (1 − p)^k)``, ``N (1 − p)^k`` effective shots on average,
+    each an unbiased shot of the clean circuit; with exact expectations no row
+    is lost.  This function does not sample that; the shot cost of an erasure
+    at the expected count is ``shot_sweep(model, X, [round(N * kept)])`` with
+    ``kept = float(erasure_kept_fraction(model, X, p)[0])``, a plain float:
+    ``shot_sweep`` takes ``int`` shot counts, not tensors.
+
+    Parameters
+    ----------
+    model:
+        A classifier with ``predict_proba`` and a quantum layer (the hybrid
+        classifiers), as for :func:`noise_sweep`.
+    X:
+        Inputs.  ``predict_proba`` runs once on them to obtain the inputs of
+        the circuit, after the classical encoder and the layer's
+        ``prepare_inputs``, on which ``k`` is counted.
+    p:
+        The loss probability per site, in [0, 1].
+    position:
+        ``"all"``, ``"end"`` or ``"cz"``, as in :func:`apply_depolarizing_noise`.
+
+    Returns
+    -------
+    torch.Tensor
+        Shape ``(n_samples,)``, float64: ``(1 − p)^k`` for each row of ``X``,
+        in [0, 1], never NaN.  ``k`` is counted on each row's own circuit.
+        For the layers in this library the tape the insertion sees does not
+        depend on the input, so every entry is the same: an angle-type
+        embedding's gates do not, and the amplitude embedding's state
+        preparation is no site (:func:`_noise_site_count`): ``default.qubit``
+        and ``default.mixed`` apply it whole, and a device that decomposes it,
+        leaving out zero-angle rotations, does so after the insertion.  ``p = 0`` gives ones and ``p = 1`` zeros
+        (every layer has ``k ≥ 1``).
+
+    Raises
+    ------
+    ValueError
+        If ``p`` is outside [0, 1] or ``position`` is unknown; at ``"cz"`` if
+        the circuit has no CZ or CCZ; at ``"all"`` on
+        :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0``,
+        whose sites at ``"all"`` are not on its tape (*Circuits without gates
+        between segments*).
+    TypeError
+        If ``model`` has no ``predict_proba`` or no quantum layer.
+    RuntimeError
+        If ``predict_proba`` does not run the quantum layer exactly once.
+    """
+    validate_noise(p, position, channel="atom_loss")
+    predict = getattr(model, "predict_proba", None)
+    if not callable(predict):
+        raise TypeError(
+            f"erasure_kept_fraction needs a model with predict_proba; got {type(model).__name__}."
+        )
+    _, qlayer, _ = resolve_encoding_layer(model, "erasure_kept_fraction")
+    # The inputs the QNode receives, after the classical encoder and the
+    # layer's prepare_inputs, recorded on their way into the TorchLayer.
+    inputs: list[torch.Tensor] = []
+    handle = qlayer.register_forward_pre_hook(lambda _module, args: inputs.append(args[0]))
+    try:
+        predict(X)
+    finally:
+        handle.remove()
+    if len(inputs) != 1:
+        raise RuntimeError(
+            f"erasure_kept_fraction expected predict_proba to run the quantum layer once; "
+            f"it ran {len(inputs)} times."
+        )
+    # Inside apply_depolarizing_noise or apply_shots, the layer's own QNode is
+    # the one they replaced.
+    qnode = (
+        getattr(qlayer, "_hqnn_noise_original", None)
+        or getattr(qlayer, "_hqnn_shots_original", None)
+        or qlayer.qnode
+    )
+    weights = dict(qlayer.qnode_weights.items())
+    with torch.no_grad():
+        counts = [_noise_site_count(qnode, position, row, **weights) for row in inputs[0]]
+    return torch.tensor([_erasure_kept_fraction(float(p), k) for k in counts], dtype=torch.float64)
+
+
 # ---------------------------------------------------------------------------
 # Shot noise
 # ---------------------------------------------------------------------------
@@ -1314,7 +1918,7 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
     ``noise_method="trajectories"`` training noise samples its train-mode
     trajectories with the block's shots as well; one with ``"density"``
     training noise, which simulates the exact channel, raises in train mode,
-    and so does one with amplitude-damping trajectories, whose unnormalised
+    and so does one with amplitude-damping or atom-loss trajectories, whose unnormalised
     states cannot be sampled (eval mode, where training noise is off, is
     unaffected in both cases).  The original
     QNodes are restored on exit, including when the block raises.
@@ -1324,14 +1928,18 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
     TypeError
         If ``model`` has no quantum layer.
     ValueError
-        If ``shots`` is not ``None`` or a positive ``int``.
+        If ``shots`` is invalid or the device cannot execute without shots.
     RuntimeError
         If the layer is already inside ``apply_shots`` or a ``p > 0``
         :func:`apply_depolarizing_noise` block, whose exact channel shots
         would not apply to.
     """
     # Imported here: hqnn_forge.encoding imports this module.
-    from hqnn_forge.encoding._common import expand_batch_dimension, validate_shots
+    from hqnn_forge.encoding._common import (
+        expand_batch_dimension,
+        validate_device_shots,
+        validate_shots,
+    )
 
     validate_shots(shots, "parameter-shift")
     layer, qlayer, _ = resolve_encoding_layer(model, "apply_shots")
@@ -1343,6 +1951,7 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
             "simulates the exact channel on default.mixed."
         )
     original = qlayer.qnode
+    validate_device_shots(original.device, shots)
     func = original.func
     # A circuit function that checks its own input gradients (amplitude
     # embedding) holds the construction-time diff_method; under backprop its
@@ -1434,12 +2043,13 @@ def shot_sweep(
     Raises
     ------
     ValueError
-        If ``n_repeats < 1``, only one of ``y`` and ``score_fn`` is given, or a
-        shot count is invalid -- checked before the first evaluation.
+        If ``n_repeats < 1``, only one of ``y`` and ``score_fn`` is given, a
+        shot count is invalid, or ``shots`` contains ``None`` and the device
+        cannot execute without shots -- checked before the first evaluation.
     TypeError
-        If ``model`` has no ``predict_proba``.
+        If ``model`` has no ``predict_proba`` or no quantum layer.
     """
-    from hqnn_forge.encoding._common import validate_shots
+    from hqnn_forge.encoding._common import validate_device_shots, validate_shots
 
     if (y is None) != (score_fn is None):
         raise ValueError("pass both y and score_fn, or neither.")
@@ -1453,6 +2063,9 @@ def shot_sweep(
     counts = list(shots)
     for count in counts:
         validate_shots(count, "parameter-shift")
+    if None in counts:
+        _, qlayer, _ = resolve_encoding_layer(model, "shot_sweep")
+        validate_device_shots(qlayer.qnode.device, None)
     points = []
     for count in counts:
         with apply_shots(model, count):

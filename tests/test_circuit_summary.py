@@ -15,13 +15,15 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from math import comb
 from types import MappingProxyType
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import pennylane as qml
 import pytest
 import torch
+from packaging.version import Version
 
 from hqnn_forge.diagnostics import (
     CircuitSummary,
@@ -29,9 +31,16 @@ from hqnn_forge.diagnostics import (
     draw_circuit,
     gradient_variance,
 )
-from hqnn_forge.diagnostics.circuit import _logical_tape, _written_tape, sample_input
+from hqnn_forge.diagnostics.circuit import (
+    _decompose_logical,
+    _logical_tape,
+    _written_tape,
+    count_inert_weights,
+    sample_input,
+)
 from hqnn_forge.encoding import AmplitudeEncodingLayer, QuantumEncodingLayer, is_circuit_layer
 from hqnn_forge.encoding.angle_embedding import DeviceName, DiffMethod
+from hqnn_forge.encoding.data_reuploading import DataReuploadingLayer
 from hqnn_forge.encoding.iqp_embedding import IQPEncodingLayer
 from hqnn_forge.models import HybridBinaryClassifier, ParallelHybridClassifier
 
@@ -42,6 +51,8 @@ class _Backend(TypedDict):
 
 
 CPU: _Backend = {"device_name": "default.qubit", "diff_method": "backprop"}
+
+PENNYLANE_046 = Version(qml.__version__) >= Version("0.46.0.dev0")
 
 
 class TestAngleEncodingCounts:
@@ -429,7 +440,9 @@ class TestAmplitudeEmbedding:
     def test_summary_counts_the_full_state_preparation(self, n_qubits: int) -> None:
         summary = circuit_summary(_amplitude(n_qubits))
         full = 2**n_qubits - 1
-        assert summary.gate_counts["RY"] == full and summary.gate_counts["RZ"] == full
+        assert summary.gate_counts["RY"] == full
+        assert summary.gate_counts["RZ"] == full
+        assert summary.gate_counts["CNOT"] == 2 ** (n_qubits + 1) - 4 + n_qubits
         assert summary.gate_counts["Rot"] == n_qubits
 
     def test_the_counts_bound_every_real_input(self) -> None:
@@ -438,15 +451,22 @@ class TestAmplitudeEmbedding:
         layer = _amplitude(3)
         bound = circuit_summary(layer).gate_counts
         g = torch.Generator().manual_seed(1)
+        seen_ry = set()
         seen_rz = set()
         for _ in range(20):
             x = torch.randn(8, generator=g, dtype=torch.float64)
             counts = Counter(op.name for op in _logical_tape(layer, x).operations)
             assert all(counts[gate] <= bound[gate] for gate in counts), counts
-            seen_rz.add(counts["RZ"])
-        assert max(seen_rz) == bound["RZ"]
+            seen_ry.add(counts["RY"])
+            if not PENNYLANE_046:
+                seen_rz.add(counts["RZ"])
+        assert max(seen_ry) == bound["RY"]
+        if not PENNYLANE_046:
+            assert max(seen_rz) == bound["RZ"]
         positive = Counter(op.name for op in _logical_tape(layer, torch.ones(8)).operations)
-        assert positive["RZ"] == 0  # why the default sample has a negative entry
+        assert positive["RY"] < bound["RY"]
+        if not PENNYLANE_046:
+            assert positive["RZ"] == 0  # on 0.45, why the default sample has a negative entry
 
     def test_padded_features(self) -> None:
         layer = _amplitude(3, n_features=5)
@@ -496,7 +516,10 @@ class TestAmplitudeEmbedding:
     def test_draw_default_and_width_check(self) -> None:
         layer = _amplitude(3)
         drawing = draw_circuit(layer)
-        assert all(f"{w}: " in drawing for w in range(3)) and "RZ(" in drawing
+        assert all(f"{w}: " in drawing for w in range(3)) and "RY(" in drawing
+        assert "RZ(" in drawing
+        nograd_drawing = draw_circuit(layer, sample_input(layer).detach())
+        assert ("RZ(" in nograd_drawing) == (not PENNYLANE_046)
         with pytest.raises(ValueError, match=r"one sample of shape \(8,\)"):
             draw_circuit(layer, torch.zeros(3))
 
@@ -518,3 +541,264 @@ class TestAmplitudeEmbedding:
         )
         assert "RX(0.00)" in draw_circuit(layer)
         assert sample_input(layer).tolist() == [0.0, 0.0, 0.0]
+
+    def test_parameter_shift_sample_has_no_grad_and_summary_succeeds(self) -> None:
+        layer = AmplitudeEncodingLayer(
+            n_qubits=3,
+            n_layers=1,
+            device_name="default.qubit",
+            diff_method="parameter-shift",
+        )
+        sample = sample_input(layer)
+        assert not sample.requires_grad
+
+        summary = circuit_summary(layer)
+        assert summary.gate_counts["RY"] == 2**3 - 1
+        assert summary.gate_counts["Rot"] == 3
+        assert summary.gate_counts.get("RZ", 0) == (0 if PENNYLANE_046 else 2**3 - 1)
+        assert summary.gate_counts["CNOT"] == (9 if PENNYLANE_046 else 15)
+
+        drawing = draw_circuit(layer)
+        assert "RY(" in drawing
+        assert ("RZ(" in drawing) == (not PENNYLANE_046)
+
+    @staticmethod
+    def _assert_summary_matches_training_tape(
+        summary: CircuitSummary,
+        qlayer: qml.qnn.TorchLayer,
+        prepared_inputs: torch.Tensor,
+    ) -> None:
+        weights = dict(qlayer.qnode_weights.items())
+        tape = qml.workflow.construct_tape(qlayer.qnode, level="top")(prepared_inputs, **weights)
+        decomposed = _decompose_logical(tape)
+        actual_counts = Counter(op.name for op in decomposed.operations)
+        actual_two_qubit = sum(1 for op in decomposed.operations if len(op.wires) >= 2)
+
+        assert summary.gate_counts == dict(actual_counts)
+        assert summary.n_two_qubit_gates == actual_two_qubit
+        assert summary.n_gates == len(decomposed.operations)
+
+    def test_circuit_summary_matches_training_forward_tape_with_classical_encoder(
+        self,
+    ) -> None:
+        """
+        Issue #705: for an amplitude layer behind a classical encoder, the
+        diagnostic summary matches the gates and two-qubit count produced by the
+        training forward pass.
+        """
+        model = HybridBinaryClassifier(
+            n_input_features=6,
+            n_qubits=3,
+            n_layers=1,
+            encoding_type="amplitude",
+            use_classical_encoder=True,
+            device_name="default.qubit",
+            diff_method="backprop",
+            init_strategy="normal",
+        )
+        summary = circuit_summary(model)
+        assert summary.gate_counts == {
+            "CNOT": 15,
+            "RY": 7,
+            "RZ": 7,
+            "Rot": 3,
+        }
+
+        x = torch.randn(2, 6, requires_grad=True)
+        enc = model.classical_encoder(x)
+        assert enc.requires_grad
+        sample = enc[0]
+        prepared = model.quantum_layer.prepare_inputs(sample)
+        assert prepared.requires_grad
+
+        self._assert_summary_matches_training_tape(summary, model.quantum_layer.qlayer, prepared)
+
+    def test_circuit_summary_matches_training_forward_tape_padded(self) -> None:
+        """
+        Issue #705: for a padded amplitude layer, the diagnostic summary matches
+        the gates executed by its gradient-carrying training forward pass.
+        """
+        layer = AmplitudeEncodingLayer(
+            n_qubits=3,
+            n_layers=1,
+            n_features=4,
+            device_name="default.qubit",
+            diff_method="backprop",
+        )
+        summary = circuit_summary(layer)
+
+        x = torch.randn(4, dtype=torch.float64, requires_grad=True)
+        prepared = layer.prepare_inputs(x)
+        assert prepared.requires_grad
+
+        self._assert_summary_matches_training_tape(summary, layer.qlayer, prepared)
+
+    def test_circuit_summary_matches_training_forward_tape_full(self) -> None:
+        """
+        Issue #705: for a full-width amplitude layer, the diagnostic summary matches
+        the gates executed by its gradient-carrying training forward pass.
+        """
+        layer = _amplitude(3)
+        summary = circuit_summary(layer)
+
+        x = torch.randn(8, dtype=torch.float64, requires_grad=True)
+        prepared = layer.prepare_inputs(x)
+        assert prepared.requires_grad
+
+        self._assert_summary_matches_training_tape(summary, layer.qlayer, prepared)
+
+
+# ---------------------------------------------------------------------------
+# Independence from the caller's grad mode (#707)
+# ---------------------------------------------------------------------------
+
+
+def _angle_backprop() -> QuantumEncodingLayer:
+    torch.manual_seed(0)
+    return QuantumEncodingLayer(
+        n_qubits=3, n_layers=1, device_name="default.qubit", diff_method="backprop"
+    )
+
+
+def _reuploading_scaled() -> DataReuploadingLayer:
+    # The input meets a trainable weight inside the QNode (input scaling), so
+    # an inference tensor there would have to be saved for backward.
+    torch.manual_seed(0)
+    return DataReuploadingLayer(
+        n_qubits=3,
+        n_layers=2,
+        trainable_input_scaling=True,
+        device_name="default.qubit",
+        diff_method="backprop",
+    )
+
+
+_GRAD_MODES = {"no_grad": torch.no_grad, "inference_mode": torch.inference_mode}
+
+
+class TestGradModeIndependence:
+    @pytest.mark.parametrize("mode", sorted(_GRAD_MODES))
+    @pytest.mark.parametrize(
+        "make_layer",
+        [_angle_backprop, _amplitude, _reuploading_scaled],
+        ids=["angle", "amplitude", "reuploading-scaled"],
+    )
+    def test_summary_and_drawing_match_grad_mode(
+        self, make_layer: Callable[[], torch.nn.Module], mode: str
+    ) -> None:
+        layer = make_layer()
+        summary, drawing = circuit_summary(layer), draw_circuit(layer)
+        with _GRAD_MODES[mode]():
+            assert circuit_summary(layer) == summary
+            assert draw_circuit(layer) == drawing
+
+    def test_amplitude_keeps_the_gradient_decomposition_under_no_grad(self) -> None:
+        # The backprop amplitude sample requires grad, so every RZ block of the
+        # state preparation stays, also when the caller has grad mode off.
+        with torch.no_grad():
+            summary = circuit_summary(_amplitude(3))
+        assert summary.gate_counts["RY"] == 7
+        assert summary.gate_counts["RZ"] == 7
+
+    @pytest.mark.parametrize(
+        "make_layer",
+        [_angle_backprop, _reuploading_scaled],
+        ids=["angle", "reuploading-scaled"],
+    )
+    def test_inference_tensor_input_is_drawn(
+        self, make_layer: Callable[[], torch.nn.Module]
+    ) -> None:
+        # float64, so as_tensor does not copy the inference tensor on the way in.
+        layer = make_layer()
+        expected = draw_circuit(layer, torch.tensor([0.1, 0.2, 0.3], dtype=torch.float64))
+        with torch.inference_mode():
+            x = torch.tensor([0.1, 0.2, 0.3], dtype=torch.float64)
+            assert draw_circuit(layer, x) == expected
+        assert draw_circuit(layer, x) == expected
+
+
+def _analog() -> torch.nn.Module:
+    from hqnn_forge.encoding import AnalogRydbergLayer
+
+    torch.manual_seed(0)
+    return AnalogRydbergLayer(3, 2)
+
+
+def _qlayer(layer: torch.nn.Module) -> Any:
+    # nn.Module's __getattr__ is typed as Tensor | Module; the qlayer is a TorchLayer.
+    return layer.qlayer
+
+
+def _tape_of(layer: torch.nn.Module) -> qml.tape.QuantumScript:
+    x = torch.tensor([0.6, -0.9, 1.3], dtype=torch.float64)
+    qlayer = _qlayer(layer)
+    return qml.workflow.construct_tape(qlayer.qnode, level=0)(x, **qlayer.qnode_weights)
+
+
+def _reuploading_strongly() -> DataReuploadingLayer:
+    # Each layer's weights[l : l + 1] go to StronglyEntanglingLayers whole, so without
+    # grad the template takes a graphless view of the weight, not a Rot angle of it.
+    torch.manual_seed(0)
+    return DataReuploadingLayer(
+        n_qubits=3,
+        n_layers=2,
+        trainable_input_scaling=True,
+        entangler="strongly_entangling",
+        device_name="default.qubit",
+        diff_method="backprop",
+    )
+
+
+_TAPE_LAYERS = [_angle_backprop, _reuploading_scaled, _reuploading_strongly, _analog]
+_TAPE_IDS = ["angle", "reuploading-scaled", "reuploading-strongly", "analog"]
+# The last layer's trailing RZ (the ω of each qubit's Rot) commutes with the Z readout,
+# through the CNOTs after it too, so 3 entries are inert; the analog layer's generic
+# QubitUnitary leaves none inert.
+_TAPE_INERT = {"angle": 3, "reuploading-scaled": 3, "reuploading-strongly": 3, "analog": 0}
+
+
+class TestCountInertWeightsGradMode:
+    """#721: a tape built without grad is refused, a tape built with it counts in any mode."""
+
+    def test_a_tape_disconnected_from_the_weights_is_refused(self) -> None:
+        # The contract change of #725: this tape used to count all 3 entries of w inert,
+        # but it looks the same as a tape built without grad, where that count is wrong.
+        w = torch.zeros(3, requires_grad=True)
+        tape = qml.tape.QuantumScript(
+            [qml.RX(0.3, 0), qml.RY(torch.tensor(0.2), 0)], [qml.expval(qml.Z(0))]
+        )
+        with pytest.raises(ValueError, match="no graph to the weights.*grad mode on"):
+            count_inert_weights(tape, [w])
+        # Weights that do not require grad are not counted, so nothing is refused.
+        assert count_inert_weights(tape, [w.detach()]) == 0
+
+    @pytest.mark.parametrize("mode", sorted(_GRAD_MODES))
+    @pytest.mark.parametrize("make_layer", _TAPE_LAYERS, ids=_TAPE_IDS)
+    def test_a_tape_built_without_grad_is_refused(
+        self, make_layer: Callable[[], torch.nn.Module], mode: str
+    ) -> None:
+        # The analog layer's QubitUnitary is computed from the weights, so without grad
+        # it does not require grad: it used to be skipped and all 6 weights counted inert.
+        layer = make_layer()
+        weights = list(_qlayer(layer).qnode_weights.values())
+        with _GRAD_MODES[mode]():
+            tape = _tape_of(layer)
+        with pytest.raises(ValueError, match="no graph to the weights.*grad mode on"):
+            count_inert_weights(tape, weights)
+
+    @pytest.mark.parametrize("mode", sorted(_GRAD_MODES))
+    @pytest.mark.parametrize(
+        ("make_layer", "expected"),
+        [(make, _TAPE_INERT[name]) for make, name in zip(_TAPE_LAYERS, _TAPE_IDS, strict=True)],
+        ids=_TAPE_IDS,
+    )
+    def test_a_tape_built_with_grad_counts_the_same_in_any_mode(
+        self, make_layer: Callable[[], torch.nn.Module], expected: int, mode: str
+    ) -> None:
+        layer = make_layer()
+        weights = list(_qlayer(layer).qnode_weights.values())
+        tape = _tape_of(layer)
+        assert count_inert_weights(tape, weights) == expected
+        with _GRAD_MODES[mode]():
+            assert count_inert_weights(tape, weights) == expected
+        assert circuit_summary(layer).n_inert_params == expected

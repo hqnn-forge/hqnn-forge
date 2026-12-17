@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import pytest
 import torch
+from torch.autograd import forward_ad
 
 import hqnn_forge.rydberg.feature_map as feature_map_module
 from hqnn_forge._encoding_contract import is_circuit_layer
@@ -35,9 +37,11 @@ from hqnn_forge.rydberg import (
     DEFAULT_C6,
     MAX_ATOMS,
     AtomRegister,
+    GlobalDrivePulseEncoding,
     PulseEncoding,
     RydbergFeatureMap,
     readout,
+    rydberg_hamiltonian,
 )
 
 C128 = torch.complex128
@@ -222,15 +226,47 @@ class TestPulseEncoding:
         with pytest.raises(TypeError, match="X must hold real numbers"):
             PulseEncoding(1, omega=1.0).detunings(torch.zeros(1, 1, dtype=C128))
 
+    @pytest.mark.parametrize(
+        ("X", "what"),
+        [
+            (None, "NoneType"),
+            ([["0.5"]], "text"),
+            ([[0.5], [None]], "an element of type NoneType"),
+        ],
+    )
+    def test_rejects_inputs_that_are_not_numbers(self, X: Any, what: str) -> None:
+        """#527: these failed inside NumPy or torch, without the argument's name."""
+        with pytest.raises(TypeError, match=re.escape(f"X must hold real numbers; got {what}.")):
+            PulseEncoding(1, omega=1.0).detunings(X)
+
+    def test_rejects_ragged_inputs(self) -> None:
+        with pytest.raises(ValueError, match="^X must be rectangular"):
+            PulseEncoding(2, omega=1.0).detunings([[0.0, 1.0], [2.0]])
+
     @pytest.mark.parametrize("n_features", [0, -1, 2.0, True, "3", None])
     def test_rejects_a_bad_width(self, n_features: Any) -> None:
         with pytest.raises(ValueError, match="n_features must be an integer >= 1"):
             PulseEncoding(n_features, omega=1.0)
 
-    @pytest.mark.parametrize("omega", [0.0, -1.0, math.nan, math.inf, "1", True])
+    @pytest.mark.parametrize(
+        "omega", [0.0, -1.0, math.nan, math.inf, "1", True, pytest.param(10**400, id="1e400")]
+    )
     def test_rejects_a_bad_omega(self, omega: Any) -> None:
         with pytest.raises(ValueError, match="omega must be a finite number > 0"):
             PulseEncoding(2, omega=omega)
+
+    def test_a_tensor_omega_is_refused_naming_item(self) -> None:
+        """#527 (D2), through the shared helper; ``.item()`` gives ``ΩT = π`` and ``Δ_max = √3 Ω``."""
+        omega = torch.tensor(OMEGA, dtype=torch.float64)
+        message = (
+            f"omega must be a finite number > 0, not a tensor; got {omega!r}. Pass "
+            f"omega.item() to use its value: no derivative with respect to omega is taken."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            PulseEncoding(2, omega=omega)  # type: ignore[arg-type]
+        encoding = PulseEncoding(2, omega=omega.item())
+        assert encoding.omega * encoding.t == pytest.approx(math.pi, rel=1e-15)
+        assert encoding.delta_max / encoding.omega == pytest.approx(math.sqrt(3), rel=1e-15)
 
     @pytest.mark.parametrize("omega", [1e-320, 1.1e308])
     def test_rejects_an_omega_whose_default_pulse_is_not_finite(self, omega: float) -> None:
@@ -864,7 +900,7 @@ class TestShots:
 
         gen2 = torch.Generator().manual_seed(seed)
         delta = feature_map._encoding.detunings(x)
-        rho = feature_map._evolve(delta)
+        rho = feature_map._evolve(delta)[:, 0]  # (samples, n_t = 1, 2^N, 2^N) since #804
         populations = rho.diagonal(dim1=-2, dim2=-1).real.clamp(min=0.0).to(gen2.device)
         frequencies = torch.empty_like(populations)
         for sample in range(populations.shape[0]):
@@ -1002,6 +1038,10 @@ class TestConfig:
             "n_steps": 30,
             "interactions": False,
             "correlations": True,
+            "readout_error": None,
+            "position_jitter": 0.0,
+            "jitter_samples": None,
+            "jitter_seed": None,
         }
 
     @pytest.mark.parametrize(("gamma", "n_steps"), [(0.0, None), (0.7 * OMEGA, 35)])
@@ -1048,6 +1088,8 @@ class TestConfig:
             {"gamma": OMEGA},
             {"n_steps": 3},
             {"interactions": False},
+            {"readout_error": [0.01, 0.08]},
+            {"position_jitter": 0.5, "jitter_samples": 2, "jitter_seed": 0},
         ]
         for change in changes:
             changed = RydbergFeatureMap(**{**base, **change}).transform(x)
@@ -1098,6 +1140,127 @@ class TestNotAnEncodingLayer:
         x = inputs(2, 2).requires_grad_()
         assert not feature_map.transform(x).requires_grad
         assert not feature_map.states(x).requires_grad
+
+
+#: ``X`` of :class:`TestListsOfTensorsAsX`, by hand: ``σ(0) = 1/2``, ``σ(ln 3) = 3/4``.
+LN3 = math.log(3.0)
+
+
+def x_encodings() -> list[Any]:
+    """Both encodings with the detunings ``2 σ(x)``: ``Δ_max = 2`` and ``Δ_local = 2``."""
+    return [
+        pytest.param(PulseEncoding(2, omega=1.0, delta_max=2.0), id="PulseEncoding"),
+        pytest.param(
+            GlobalDrivePulseEncoding(2, omega=1.0, levels=None, t_ramp=0.0, delta_local=2.0),
+            id="GlobalDrivePulseEncoding",
+        ),
+    ]
+
+
+class TestListsOfTensorsAsX:
+    """
+    #527 (decision on ``X``): a list or tuple of tensors is read as its values, as one tensor is.
+
+    ``detunings`` detaches ``X`` whatever its form ("without a gradient"), so
+    the refusal ``rydberg_hamiltonian`` gives such a list for ``omega`` and
+    ``delta``, naming ``torch.stack(...)`` to keep a derivative, does not
+    apply: the stacked call keeps none either.  Expected values by hand:
+    ``Δ = 2 σ(x) = (1, 3/2)`` for ``x = (0, ln 3)``.
+    """
+
+    TORCH_FUNC_REFUSAL = (
+        "X must be one tensor, such as torch.stack(...) of its elements, inside a torch.func "
+        "transform; got a list of the transform's tensors, which NumPy cannot read. The result "
+        "carries no derivative with respect to X either way."
+    )
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(lambda p, q: [[p, q]], id="list"),
+            pytest.param(lambda p, q: ((p, q),), id="tuple"),
+            pytest.param(lambda p, q: [[0.0, LN3], [p, q]], id="one row of tensors"),
+        ],
+    )
+    def test_tensors_that_require_grad_give_the_values_without_a_gradient(
+        self, encoding: Any, build: Callable[[torch.Tensor, torch.Tensor], Any]
+    ) -> None:
+        """On the parent of #527 torch raised "Can't call numpy() on Tensor that requires grad"."""
+        p = torch.tensor(0.0, dtype=F64, requires_grad=True)
+        q = torch.tensor(LN3, dtype=F64, requires_grad=True)
+        assert torch.is_grad_enabled()
+        delta = encoding.detunings(build(p, q))
+        assert not delta.requires_grad
+        assert delta[-1].tolist() == [1.0, pytest.approx(1.5, rel=1e-15)]
+        assert torch.equal(delta[-1], encoding.detunings(torch.stack([p, q])[None])[0])
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    def test_dual_tensors_give_the_values_without_a_tangent_as_on_main(
+        self, encoding: Any
+    ) -> None:
+        """A list of ``make_dual`` tensors was accepted before #527, and the stacked one is."""
+        q = torch.tensor(LN3, dtype=F64)
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(torch.tensor(0.0, dtype=F64), torch.tensor(1.0, dtype=F64))
+            delta = encoding.detunings([[dual, q]])
+            stacked = encoding.detunings(torch.stack([dual, q])[None])
+            assert forward_ad.unpack_dual(delta).tangent is None
+            assert forward_ad.unpack_dual(stacked).tangent is None
+        assert delta[0].tolist() == [1.0, pytest.approx(1.5, rel=1e-15)]
+        assert torch.equal(delta, stacked)
+
+    @pytest.mark.parametrize("encoding", x_encodings())
+    @pytest.mark.parametrize("transform", ["grad", "jvp"])
+    def test_a_list_of_torch_func_tensors_is_refused_naming_torch_stack(
+        self, encoding: Any, transform: str
+    ) -> None:
+        """
+        NumPy cannot read the tensors of a ``torch.func`` transform.
+
+        Before #527 that was torch's "Cannot access data pointer of Tensor that
+        doesn't have storage" (``jvp``) or "Can't call numpy() on Tensor that
+        requires grad" (``grad``).  The ``torch.stack`` the message names runs
+        inside the transform, and its derivative is 0, as the message says.
+        """
+        q = torch.tensor(LN3, dtype=F64)
+        zero = torch.tensor(0.0, dtype=F64)
+
+        def listed(x: torch.Tensor) -> torch.Tensor:
+            return encoding.detunings([[x, q]]).sum()
+
+        def stacked(x: torch.Tensor) -> torch.Tensor:
+            return encoding.detunings(torch.stack([x, q])[None]).sum()
+
+        def run(function: Callable[[torch.Tensor], torch.Tensor]) -> torch.Tensor:
+            if transform == "grad":
+                return torch.func.grad(function)(zero)
+            return torch.func.jvp(function, (zero,), (torch.tensor(1.0, dtype=F64),))[1]
+
+        with pytest.raises(TypeError, match=f"^{re.escape(self.TORCH_FUNC_REFUSAL)}$"):
+            run(listed)
+        assert run(stacked).item() == 0.0
+
+    def test_transform_reads_a_list_of_tensors_as_its_values(self) -> None:
+        """The map passes ``X`` to ``detunings``: the features of the floats, without a gradient."""
+        feature_map = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0
+        )
+        expected = feature_map.transform([[0.0, LN3]])
+        p = torch.tensor(0.0, dtype=F64, requires_grad=True)
+        q = torch.tensor(LN3, dtype=F64)
+        assert torch.equal(feature_map.transform([[p, q]]), expected)
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(torch.tensor(0.0, dtype=F64), torch.tensor(1.0, dtype=F64))
+            features = feature_map.transform([[dual, q]])
+            assert forward_ad.unpack_dual(features).tangent is None
+        assert torch.equal(features, expected)
+
+    def test_omega_and_delta_of_rydberg_hamiltonian_still_refuse_such_a_list(self) -> None:
+        """The exemption is ``X``'s alone: D1 of #527 holds for the pulse arguments."""
+        p = torch.tensor(0.5, dtype=F64, requires_grad=True)
+        with pytest.raises(TypeError, match=r"^delta must be one tensor to keep a derivative"):
+            rydberg_hamiltonian(chain(2), 1.0, [p, p], c6=DEFAULT_C6)
 
 
 class TestValidation:
@@ -1155,6 +1318,27 @@ class TestValidation:
                 chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=gamma, n_steps=5
             )
 
+    @pytest.mark.parametrize("name", ["gamma", "t"])
+    def test_a_tensor_gamma_or_t_is_refused_as_evolve_refuses_it(self, name: str) -> None:
+        """
+        ``gamma``, and ``t`` through the encoding, are numbers as ``evolve``'s
+        are (#530): a 0-d tensor gets the message naming ``.item()``.
+        """
+        value = torch.tensor(0.5, dtype=torch.float64)
+        message = (
+            f"{name} must be a finite number >= 0, not a tensor; got {value!r}. "
+            f"Pass {name}.item() to use its value: no derivative with respect to "
+            f"{name} is taken."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            RydbergFeatureMap(
+                chain(2),
+                {"n_features": 2, "omega": OMEGA, "t": value if name == "t" else 0.5},
+                c6=DEFAULT_C6,
+                gamma=value if name == "gamma" else 0.5,  # type: ignore[arg-type]
+                n_steps=5,
+            )
+
     @pytest.mark.parametrize("c6", [math.nan, math.inf, None, "1"])
     def test_rejects_a_bad_c6(self, c6: Any) -> None:
         with pytest.raises(ValueError, match="c6 must be a finite number"):
@@ -1168,6 +1352,30 @@ class TestValidation:
                 chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0, **{name: value}
             )
 
+    @pytest.mark.parametrize("name", ["interactions", "correlations"])
+    @pytest.mark.parametrize("value", [np.True_, np.False_, np.array([True, False])[0]])
+    def test_a_numpy_bool_is_refused_naming_bool(self, name: str, value: Any) -> None:
+        """
+        #527 (D3): a Python ``bool`` only, as ``ccz`` of the encoding layers.
+
+        The message names ``bool(...)``, and the map built with it records
+        the plain ``bool`` that a map built with the literal records.
+        """
+        message = f"{name} must be a bool; got {value!r}. Pass bool({name}) for a NumPy bool."
+        arguments: dict[str, Any] = {"c6": DEFAULT_C6, "gamma": 0.0}
+        with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
+            RydbergFeatureMap(
+                chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: value}
+            )
+        built = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: bool(value)}
+        )
+        literal = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), **{**arguments, name: value.item()}
+        )
+        assert type(built.get_config()[name]) is bool
+        assert json.dumps(built.get_config()) == json.dumps(literal.get_config())
+
     @pytest.mark.parametrize("encoding", [None, 4, "logistic", [2, 1.0]])
     def test_rejects_another_kind_of_encoding(self, encoding: Any) -> None:
         with pytest.raises(TypeError, match="encoding must be a PulseEncoding"):
@@ -1178,16 +1386,44 @@ class TestValidation:
         [
             (
                 {"n_features": 2, "omega": OMEGA, "scale": 2.0},
-                "'scale'",
+                (
+                    "encoding has the key 'scale', which PulseEncoding does not take; its keys "
+                    "are n_features, omega, t, delta_max."
+                ),
             ),
-            ({"n_features": 2}, "'omega'"),
-            ({"omega": OMEGA}, "'n_features'"),
+            (
+                {"n_features": 2, "omega": OMEGA, "levels": 4},
+                (
+                    "encoding has the key 'levels', which PulseEncoding does not take; its keys "
+                    "are n_features, omega, t, delta_max."
+                ),
+            ),
+            (
+                {"n_features": 2, "omega": OMEGA, "levels": None, "t_ramp": 0.1, "dt": 1},
+                (
+                    "encoding has the key 'dt', which GlobalDrivePulseEncoding does not take; its "
+                    "keys are n_features, omega, levels, t_ramp, n_ramp_segments, t, delta_local."
+                ),
+            ),
+            (
+                {"n_features": 2},
+                "encoding lacks the key 'omega', which PulseEncoding requires.",
+            ),
+            (
+                {"omega": OMEGA},
+                "encoding lacks the key 'n_features', which PulseEncoding requires.",
+            ),
+            (
+                {"n_features": 2, "omega": OMEGA, "t_ramp": 0.1},
+                "encoding lacks the key 'levels', which GlobalDrivePulseEncoding requires.",
+            ),
         ],
     )
     def test_an_encoding_dict_with_a_wrong_key_is_a_type_error(
         self, encoding: dict[str, Any], message: str
     ) -> None:
-        with pytest.raises(TypeError, match=message):
+        """#527: the message names the ``encoding`` argument, not ``__init__``."""
+        with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
             RydbergFeatureMap(chain(2), encoding, c6=DEFAULT_C6, gamma=0.0)
 
     def test_positions_in_place_of_a_register_are_validated_as_a_register(self) -> None:
@@ -1207,3 +1443,716 @@ class TestValidation:
                 call(torch.zeros(shape))
         with pytest.raises(ValueError, match="X must be finite"):
             call([[0.0, math.nan, 0.0]])
+
+
+def confusion_reference(
+    feature_map: RydbergFeatureMap, x: torch.Tensor, p01: float, p10: float
+) -> torch.Tensor:
+    """
+    The features read through the detection error, by brute force over bitstrings.
+
+    From the exact diagonal of ``ρ`` (``feature_map.states``): the probability
+    of reading ``m`` when the atoms are in ``k`` is the product over the atoms
+    of the confusion matrix ``[[1 − p01, p01], [p10, 1 − p10]]`` (row the true
+    bit, column the read bit), and each read feature is
+    ``Σ_k Σ_m ρ_kk P(m | k) b_i(m)`` (and ``b_i(m) b_j(m)``), with the bit
+    ``b_i(k) = (k >> (N − 1 − i)) & 1`` of the model page.  No formula of the
+    feature map is used.
+    """
+    confusion = [[1.0 - p01, p01], [p10, 1.0 - p10]]
+    n = feature_map.n_features_in
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, n)] if feature_map.correlations else []
+
+    def bit(k: int, i: int) -> int:
+        return (k >> (n - 1 - i)) & 1
+
+    rows = []
+    for rho in feature_map.states(x):
+        populations = rho.diagonal().real.tolist()
+        read = [0.0] * 2**n
+        for k, population in enumerate(populations):
+            for m in range(2**n):
+                probability = 1.0
+                for i in range(n):
+                    probability *= confusion[bit(k, i)][bit(m, i)]
+                read[m] += population * probability
+        singles = [sum(read[m] for m in range(2**n) if bit(m, i)) for i in range(n)]
+        both = [sum(read[m] for m in range(2**n) if bit(m, i) and bit(m, j)) for i, j in pairs]
+        rows.append(singles + both)
+    return torch.tensor(rows, dtype=F64)
+
+
+def flipped_shots_reference(
+    feature_map: RydbergFeatureMap,
+    x: torch.Tensor,
+    shots: int,
+    seed: int,
+    readout_error: tuple[float, float] | None,
+) -> torch.Tensor:
+    """
+    Shot estimates drawn by hand in the order the feature map documents.
+
+    First the bitstrings of every sample, in order, as ``torch.multinomial``
+    over the diagonal of ρ; then, sample by sample, one ``torch.rand((S, N))``
+    from the same generator, row ``s`` the ``s``-th shot in ascending basis
+    index, column ``i`` atom ``i``: a 0 reads 1 when ``u < p01``, a 1 reads 0
+    when ``u < p10``.  The features are counted from the read bits directly.
+    """
+    generator = torch.Generator().manual_seed(seed)
+    n = feature_map.n_features_in
+    populations = feature_map.states(x).diagonal(dim1=-2, dim2=-1).real.clamp(min=0.0)
+    drawn = [
+        torch.multinomial(row, shots, replacement=True, generator=generator) for row in populations
+    ]
+    rows = []
+    for outcomes in drawn:
+        true_index = outcomes.sort().values
+        bits = torch.stack([(true_index >> (n - 1 - i)) & 1 for i in range(n)], dim=1)
+        if readout_error is None:
+            read = bits.bool()
+        else:
+            p01, p10 = readout_error
+            u = torch.rand((shots, n), generator=generator, dtype=F64)
+            read = torch.where(bits == 1, u >= p10, u < p01)
+        counts = [int(read[:, i].sum()) for i in range(n)]
+        if feature_map.correlations:
+            counts += [
+                int((read[:, i] & read[:, j]).sum()) for i in range(n) for j in range(i + 1, n)
+            ]
+        rows.append([count / shots for count in counts])
+    return torch.tensor(rows, dtype=F64)
+
+
+class TestReadoutError:
+    """
+    ``readout_error=(p01, p10)``: each atom read through a confusion matrix (#730).
+
+    ``p01`` = P(read 1 | atom in ``|g⟩``), ``p10`` = P(read 0 | atom in ``|r⟩``).
+    The exact features are checked against closed forms and against a brute
+    force over bitstrings; the shot estimates against those exact features,
+    and against draws made by hand in the documented order.
+    """
+
+    #: Aquila's detection error, an asymmetric pair, and one with ``p01 + p10 > 1``.
+    ERRORS = [(0.01, 0.08), (0.2, 0.05), (0.7, 0.6)]
+
+    def build(
+        self,
+        n: int = 3,
+        readout_error: Any = None,
+        *,
+        gamma: float = 0.0,
+        correlations: bool = True,
+    ) -> RydbergFeatureMap:
+        return RydbergFeatureMap(
+            chain(n),
+            PulseEncoding(n, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=gamma,
+            n_steps=None if gamma == 0 else 20,
+            correlations=correlations,
+            readout_error=readout_error,
+        )
+
+    @pytest.mark.parametrize(("p01", "p10"), ERRORS)
+    def test_one_resonant_atom_after_a_pi_pulse_reads_1_minus_p10(
+        self, p01: float, p10: float
+    ) -> None:
+        """``Δ ≈ 0`` (``x = −40``), ``ΩT = π``: ``⟨n⟩ = 1``, so the feature is ``1 − p10``."""
+        feature_map = RydbergFeatureMap(
+            AtomRegister([[0.0, 0.0]]),
+            PulseEncoding(1, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.0,
+            readout_error=(p01, p10),
+        )
+        assert feature_map.transform([[-40.0]]).item() == pytest.approx(1 - p10, abs=1e-12)
+
+    @pytest.mark.parametrize(("p01", "p10"), ERRORS)
+    def test_one_resonant_atom_after_a_2pi_pulse_reads_p01(self, p01: float, p10: float) -> None:
+        """``Δ ≈ 0``, ``ΩT = 2π``: ``⟨n⟩ = 0``, so the feature is ``p01``."""
+        feature_map = RydbergFeatureMap(
+            AtomRegister([[0.0, 0.0]]),
+            PulseEncoding(1, omega=OMEGA, t=2 * math.pi / OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.0,
+            readout_error=(p01, p10),
+        )
+        assert feature_map.transform([[-40.0]]).item() == pytest.approx(p01, abs=1e-12)
+
+    @pytest.mark.parametrize(("p01", "p10"), ERRORS)
+    @pytest.mark.parametrize("n", [2, 3])
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    def test_exact_features_equal_the_brute_force_over_read_bitstrings(
+        self, p01: float, p10: float, n: int, gamma: float
+    ) -> None:
+        """
+        Atoms and pairs, in the documented order, against the confusion matrix
+        summed over the ``2^N`` true and ``2^N`` read bitstrings.
+
+        The brute force weights every term by ``ρ_kk``, the formulas take
+        ``Σ_k ρ_kk = 1``: they differ by at most ``|1 − Tr ρ|`` (times ``p01``
+        or ``p01²``), which the splitting leaves at about ``2e-14``.
+        """
+        feature_map = self.build(n, (p01, p10), gamma=gamma)
+        x = inputs(5, n, seed=20)
+        expected = confusion_reference(feature_map, x, p01, p10)
+        trace = feature_map.states(x).diagonal(dim1=-2, dim2=-1).real.sum(dim=-1)
+        tolerance = 1e-14 + (1 - trace).abs().max().item()
+        assert torch.allclose(feature_map.transform(x), expected, rtol=0, atol=tolerance)
+
+    @pytest.mark.parametrize(("p01", "p10"), ERRORS)
+    def test_exact_features_are_the_formulas_of_the_issue(self, p01: float, p10: float) -> None:
+        """``p01 + c ⟨n_i⟩`` and ``p01² + p01 c (⟨n_i⟩ + ⟨n_j⟩) + c² ⟨n_i n_j⟩``."""
+        x = inputs(4, 3, seed=21)
+        clean = self.build(3).transform(x)
+        noisy = self.build(3, (p01, p10)).transform(x)
+        c = 1 - p01 - p10
+        assert torch.allclose(noisy[:, :3], p01 + c * clean[:, :3], rtol=0, atol=1e-15)
+        for column, (i, j) in enumerate([(0, 1), (0, 2), (1, 2)], start=3):
+            expected = p01**2 + p01 * c * (clean[:, i] + clean[:, j]) + c**2 * clean[:, column]
+            assert torch.allclose(noisy[:, column], expected, rtol=0, atol=1e-15)
+
+    @pytest.mark.parametrize("readout_error", [(0.2, 0.05), (0.05, 0.3)])
+    def test_the_mean_of_shot_estimates_is_the_exact_noisy_feature(
+        self, readout_error: tuple[float, float]
+    ) -> None:
+        """
+        400 estimates of 25 shots each average to the exact noisy features
+        within 6 standard errors ``√(F′(1 − F′)/(400 · 25))``, atoms and pairs.
+
+        Every read bit is a Bernoulli variable of mean ``F′``, the exact noisy
+        feature, so this holds for an unbiased estimator; the clean features
+        lie further off than that for these errors.
+        """
+        feature_map = self.build(3, readout_error)
+        x = inputs(4, 3, seed=22)
+        exact = feature_map.transform(x)
+        generator = torch.Generator().manual_seed(7)
+        repeats, shots = 400, 25
+        mean = torch.stack(
+            [feature_map.transform(x, shots=shots, generator=generator) for _ in range(repeats)]
+        ).mean(dim=0)
+        standard_error = (exact * (1 - exact) / (repeats * shots)).sqrt()
+        assert bool(((mean - exact).abs() <= 6 * standard_error).all())
+        clean = self.build(3).transform(x)
+        assert bool(((mean - clean).abs() > 6 * standard_error).any())
+
+    @pytest.mark.parametrize("shots", [50, 800])
+    def test_the_error_of_flipped_shots_has_the_binomial_variance_of_the_noisy_feature(
+        self, shots: int
+    ) -> None:
+        """
+        ``Σ (F̂ − F′)² / Σ F′(1 − F′)/S`` is 1 on average: the read bits of
+        each shot are flipped, so the spread is that of a device with this
+        error, not the clean spread scaled by ``1 − p01 − p10`` (as #486
+        describes for the layers).  The band is the one of
+        ``TestShots.test_the_error_has_the_binomial_variance``.
+        """
+        feature_map = self.build(4, (0.2, 0.25))
+        x = inputs(768, 4, seed=23)
+        exact = feature_map.transform(x)
+        estimates = feature_map.transform(
+            x, shots=shots, generator=torch.Generator().manual_seed(shots)
+        )
+        ratio = ((estimates - exact) ** 2).sum() / (exact * (1 - exact) / shots).sum()
+        assert ratio.item() == pytest.approx(1.0, abs=0.15)
+
+    def test_the_same_seed_repeats_the_estimates_and_another_does_not(self) -> None:
+        feature_map = self.build(3, (0.01, 0.08))
+        x = inputs(6, 3, seed=24)
+        first = feature_map.transform(x, shots=200, generator=torch.Generator().manual_seed(5))
+        again = feature_map.transform(x, shots=200, generator=torch.Generator().manual_seed(5))
+        other = feature_map.transform(x, shots=200, generator=torch.Generator().manual_seed(6))
+        assert torch.equal(first, again)
+        assert not torch.equal(first, other)
+
+    @pytest.mark.parametrize("readout_error", [(0.01, 0.08), (0.7, 0.6), None])
+    @pytest.mark.parametrize("chunk_size", [None, 1, 3])
+    def test_shots_are_drawn_in_the_documented_order(
+        self, readout_error: tuple[float, float] | None, chunk_size: int | None
+    ) -> None:
+        """
+        Bit for bit the hand-drawn estimates of :func:`flipped_shots_reference`:
+        every bitstring first, then the flips sample by sample, whatever the
+        chunking.
+        """
+        feature_map = self.build(3, readout_error)
+        x = inputs(5, 3, seed=25)
+        estimates = feature_map.transform(
+            x, shots=60, generator=torch.Generator().manual_seed(11), chunk_size=chunk_size
+        )
+        expected = flipped_shots_reference(feature_map, x, 60, 11, readout_error)
+        assert torch.equal(estimates, expected)
+
+    @pytest.mark.parametrize(("readout_error", "direction"), [((0.3, 0.0), 1), ((0.0, 0.3), -1)])
+    def test_the_error_flips_the_bitstrings_drawn_without_it(
+        self, readout_error: tuple[float, float], direction: int
+    ) -> None:
+        """
+        From one seed, an error that only turns 0 into 1 lowers no count (and
+        the reverse raises none): the bitstrings are those drawn without the
+        error, and only flipped.  Over 2 chunks of 3 samples.
+        """
+        x = inputs(6, 3, seed=26)
+        clean = self.build(3).transform(
+            x, shots=100, generator=torch.Generator().manual_seed(3), chunk_size=3
+        )
+        noisy = self.build(3, readout_error).transform(
+            x, shots=100, generator=torch.Generator().manual_seed(3), chunk_size=3
+        )
+        assert bool((direction * (noisy - clean) >= 0).all())
+        assert bool((noisy != clean).any())
+
+    @pytest.mark.parametrize("readout_error", [None, (0, 0), (0.0, 0.0), [0, 0.0]])
+    @pytest.mark.parametrize("correlations", [False, True])
+    def test_none_and_no_error_give_the_features_without_it_bit_for_bit(
+        self, readout_error: Any, correlations: bool
+    ) -> None:
+        """
+        Exact: ``readout`` of the states.  Shots: the hand-drawn estimates
+        without flips, and the generator is left where the map without the
+        option leaves it (no flips are drawn).
+        """
+        feature_map = self.build(3, readout_error, correlations=correlations)
+        without = self.build(3, correlations=correlations)
+        x = inputs(5, 3, seed=27)
+        assert torch.equal(
+            feature_map.transform(x), readout(without.states(x), pairs=correlations)
+        )
+        generator = torch.Generator().manual_seed(4)
+        estimates = feature_map.transform(x, shots=70, generator=generator)
+        reference_generator = torch.Generator().manual_seed(4)
+        assert torch.equal(
+            estimates, without.transform(x, shots=70, generator=reference_generator)
+        )
+        assert torch.equal(estimates, flipped_shots_reference(without, x, 70, 4, None))
+        assert torch.equal(generator.get_state(), reference_generator.get_state())
+
+    @pytest.mark.parametrize("readout_error", [None, *ERRORS])
+    def test_transform_is_the_error_applied_to_the_readout_of_the_states(
+        self, readout_error: tuple[float, float] | None
+    ) -> None:
+        """
+        What the docstring of ``states`` states.  Without the error,
+        ``readout(states(X))`` is ``transform(X)`` bit for bit.  With it, each
+        pair of atoms' joint distribution is rebuilt from ``readout(states(X))``
+        alone (``P(1,1) = ⟨n_i n_j⟩``, ``P(1,0) = ⟨n_i⟩ − ⟨n_i n_j⟩``, …) and
+        pushed through ``C ⊗ C`` by hand, with
+        ``C = [[1 − p01, p01], [p10, 1 − p10]]`` (row the true bit, column the
+        read bit); one atom's marginal through ``C``.  No formula of the
+        feature map is used.
+        """
+        feature_map = self.build(3, readout_error, gamma=0.4 * OMEGA)
+        x = inputs(4, 3, seed=29)
+        read = readout(feature_map.states(x), pairs=True)
+        features = feature_map.transform(x)
+        if readout_error is None:
+            assert torch.equal(read, features)
+            return
+        p01, p10 = readout_error
+        confusion = torch.tensor([[1 - p01, p01], [p10, 1 - p10]], dtype=F64)
+        n = 3
+        pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
+        rows = []
+        for row in read.tolist():
+            singles = []
+            for i in range(n):
+                marginal = torch.tensor([1 - row[i], row[i]], dtype=F64)
+                singles.append((marginal @ confusion)[1].item())
+            both = []
+            for column, (i, j) in enumerate(pairs, start=n):
+                ni, nj, nij = row[i], row[j], row[column]
+                # joint[a, b] = P(atom i true bit a, atom j true bit b)
+                joint = torch.tensor([[1 - ni - nj + nij, nj - nij], [ni - nij, nij]], dtype=F64)
+                read_joint = confusion.T @ joint @ confusion
+                both.append(read_joint[1, 1].item())
+            rows.append(singles + both)
+        expected = torch.tensor(rows, dtype=F64)
+        assert not torch.allclose(read, features, rtol=0, atol=1e-3)
+        assert torch.allclose(features, expected, rtol=0, atol=1e-12)
+
+    def test_config_records_the_pair_and_rebuilds_the_map_through_json(self) -> None:
+        feature_map = self.build(3, np.array([0.01, 0.08]), gamma=0.5 * OMEGA)
+        assert feature_map.readout_error == (0.01, 0.08)
+        assert feature_map.readout_error is not None
+        assert all(type(p) is float for p in feature_map.readout_error)
+        config = feature_map.get_config()
+        assert config["readout_error"] == [0.01, 0.08]
+        assert json.loads(json.dumps(config)) == config
+        rebuilt = RydbergFeatureMap(**json.loads(json.dumps(config)))
+        assert rebuilt.get_config() == config
+        x = inputs(4, 3, seed=28)
+        assert torch.equal(rebuilt.transform(x), feature_map.transform(x))
+        assert "readout_error=(0.01, 0.08)" in repr(feature_map)
+        assert self.build(3).readout_error is None
+
+    @pytest.mark.parametrize(
+        "readout_error",
+        [
+            (1.5, 0.0),
+            (0.0, -0.1),
+            (math.nan, 0.0),
+            (0.1,),
+            (0.1, 0.2, 0.3),
+            0.1,
+            "ab",
+            (True, 0.0),
+        ],
+    )
+    def test_rejects_a_bad_pair_naming_the_argument(self, readout_error: Any) -> None:
+        with pytest.raises(ValueError, match="readout_error"):
+            self.build(2, readout_error)
+
+
+def jittered_registers(
+    register: AtomRegister, sigma: float, samples: int, seed: int
+) -> list[AtomRegister]:
+    """
+    The displaced registers in the order the feature map documents, drawn by hand.
+
+    One ``torch.randn((K, N, 2), float64)`` from a CPU generator seeded with
+    ``seed``: entry ``[k, i, c]`` displaces coordinate ``c`` (0 = x, 1 = y) of
+    atom ``i`` in realisation ``k`` by ``σ`` times it.
+    """
+    generator = torch.Generator().manual_seed(seed)
+    z = torch.randn((samples, register.n_atoms, 2), generator=generator, dtype=F64)
+    return [AtomRegister(register.positions + sigma * z[k]) for k in range(samples)]
+
+
+class TestPositionJitter:
+    """
+    ``position_jitter=σ``: ``K`` displaced registers, drawn once, mixed (#731).
+
+    The features are checked against the mean of maps built by hand on the
+    displaced registers, the spread of the drawn couplings against its
+    linearisation, and the shot estimates against the exact features.
+    """
+
+    def build(
+        self,
+        n: int = 3,
+        sigma: Any = 0.4,
+        samples: Any = 5,
+        seed: Any = 3,
+        *,
+        register: AtomRegister | None = None,
+        gamma: float = 0.0,
+        interactions: bool = True,
+        correlations: bool = True,
+        readout_error: Any = None,
+    ) -> RydbergFeatureMap:
+        return RydbergFeatureMap(
+            chain(n) if register is None else register,
+            PulseEncoding(n, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=gamma,
+            n_steps=None if gamma == 0 else 20,
+            interactions=interactions,
+            correlations=correlations,
+            readout_error=readout_error,
+            position_jitter=sigma,
+            jitter_samples=samples,
+            jitter_seed=seed,
+        )
+
+    def by_hand(self, feature_map: RydbergFeatureMap, register: AtomRegister) -> RydbergFeatureMap:
+        """The same map without jitter, on ``register``."""
+        config = feature_map.get_config()
+        config.update(
+            register=register.positions.tolist(),
+            position_jitter=0.0,
+            jitter_samples=None,
+            jitter_seed=None,
+        )
+        return RydbergFeatureMap(**config)
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    @pytest.mark.parametrize("correlations", [False, True])
+    def test_without_interactions_the_jitter_changes_nothing_bit_for_bit(
+        self, gamma: float, correlations: bool
+    ) -> None:
+        """Positions enter only through ``V_ij``: exact, states and shots, and the generator."""
+        jittered = self.build(
+            3, 1.5, 3, gamma=gamma, interactions=False, correlations=correlations
+        )
+        plain = self.build(
+            3, 0.0, None, None, gamma=gamma, interactions=False, correlations=correlations
+        )
+        x = inputs(6, 3, seed=30)
+        assert torch.equal(jittered.transform(x), plain.transform(x))
+        assert torch.equal(jittered.states(x), plain.states(x))
+        generator = torch.Generator().manual_seed(2)
+        reference_generator = torch.Generator().manual_seed(2)
+        assert torch.equal(
+            jittered.transform(x, shots=50, generator=generator),
+            plain.transform(x, shots=50, generator=reference_generator),
+        )
+        assert torch.equal(generator.get_state(), reference_generator.get_state())
+
+    @pytest.mark.parametrize("n", [2, 3])
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    def test_features_are_the_mean_of_maps_on_the_displaced_registers(
+        self, n: int, gamma: float
+    ) -> None:
+        """
+        The mean over the same ``K`` draws of maps built by hand on each
+        displaced :class:`AtomRegister`, atoms and pairs, to rounding; and far
+        from the map without jitter, so the agreement is not trivial.
+        """
+        feature_map = self.build(n, 0.6, 5, 3, gamma=gamma)
+        x = inputs(4, n, seed=31)
+        registers = jittered_registers(chain(n), 0.6, 5, 3)
+        expected = torch.stack(
+            [self.by_hand(feature_map, register).transform(x) for register in registers]
+        ).mean(dim=0)
+        features = feature_map.transform(x)
+        assert torch.allclose(features, expected, rtol=0, atol=1e-14)
+        plain = self.build(n, 0.0, None, None, gamma=gamma).transform(x)
+        assert (features - plain).abs().max().item() > 1e-3
+
+    def test_states_are_the_mixture_of_the_displaced_states(self) -> None:
+        """``states`` returns ``ρ̄ = (1/K) Σ_k ρ_k``, and the features are read from it."""
+        feature_map = self.build(3, 0.6, 4, 9, gamma=0.5 * OMEGA)
+        x = inputs(3, 3, seed=32)
+        registers = jittered_registers(chain(3), 0.6, 4, 9)
+        expected = torch.stack(
+            [self.by_hand(feature_map, register).states(x) for register in registers]
+        ).mean(dim=0)
+        states = feature_map.states(x)
+        assert (states - expected).abs().max().item() < 1e-14
+        assert torch.equal(feature_map.transform(x), readout(states, pairs=True))
+
+    def test_one_realisation_is_the_map_on_its_register_bit_for_bit(self) -> None:
+        """``K = 1``: ``ρ̄ = ρ_0``, with no division."""
+        feature_map = self.build(3, 0.6, 1, 5)
+        (register,) = jittered_registers(chain(3), 0.6, 1, 5)
+        x = inputs(4, 3, seed=33)
+        expected = self.by_hand(feature_map, register).transform(x)
+        assert torch.equal(feature_map.transform(x), expected)
+
+    @pytest.mark.parametrize("v_over_omega", [1.0, 100.0])
+    def test_the_spread_of_the_nearest_neighbour_coupling_is_the_linearised_one(
+        self, v_over_omega: float
+    ) -> None:
+        """
+        ``sd(V) = 6 √2 σ V / a`` to first order in ``σ/a``.
+
+        At ``σ = 0.01 µm`` (``σ/a`` of 1.2e-3 at ``a = R_b`` and 2.5e-3 at
+        4.03 µm) the second-order terms are below 1e-2 relative.  The sample
+        standard deviation of ``K = 4000`` draws has a relative standard error
+        of ``1/√(2(K − 1)) = 1.1 %``; the band is 5 of them.  The draws are
+        those the map itself drew, so a map that scaled or dropped a
+        displacement fails here.
+        """
+        sigma, samples = 0.01, 4000
+        register = chain(2, v_over_omega)
+        drawn = self.build(2, sigma, samples, 12, register=register)._jitter_registers
+        assert len(drawn) == samples
+        a = float(register.positions[1, 0])
+        v = DEFAULT_C6 / a**6
+        couplings = torch.tensor(
+            [float(r.interaction_matrix(DEFAULT_C6)[0, 1]) for r in drawn], dtype=F64
+        )
+        expected = 6 * math.sqrt(2) * sigma * v / a
+        tolerance = 5 / math.sqrt(2 * (samples - 1))
+        assert couplings.std().item() / expected == pytest.approx(1.0, abs=tolerance)
+
+    def test_the_same_seed_repeats_the_features_and_another_does_not(self) -> None:
+        x = inputs(4, 3, seed=34)
+        first = self.build(3, 0.6, 3, 21).transform(x)
+        again = self.build(3, 0.6, 3, 21).transform(x)
+        other = self.build(3, 0.6, 3, 22).transform(x)
+        assert torch.equal(first, again)
+        assert (first - other).abs().max().item() > 1e-4
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    def test_the_config_alone_fixes_the_draws_whatever_torchs_global_seed(
+        self, gamma: float
+    ) -> None:
+        """
+        Two maps built from one config under different global seeds are equal.
+
+        The draws come from ``jitter_seed`` alone, which is why it is required
+        with ``σ > 0`` (#731 Decision): a cache keyed on ``get_config()``, like
+        the benchmark's, can then never hold one map's features under another's
+        settings.  Building the map leaves torch's global generator as it was.
+        """
+        config = json.loads(json.dumps(self.build(3, 0.6, 4, 21, gamma=gamma).get_config()))
+        x = inputs(5, 3, seed=40)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(1)
+            state = torch.random.get_rng_state()
+            first = RydbergFeatureMap(**config)
+            assert torch.equal(torch.random.get_rng_state(), state)
+            torch.manual_seed(2)
+            second = RydbergFeatureMap(**config)
+        assert first.get_config() == second.get_config() == config
+        assert torch.equal(first.transform(x), second.transform(x))
+        assert torch.equal(first.states(x), second.states(x))
+        # Features that differ come with configs that differ.
+        other = RydbergFeatureMap(**{**config, "jitter_seed": 22})
+        assert other.get_config() != config
+        assert (other.transform(x) - first.transform(x)).abs().max().item() > 1e-4
+
+    @pytest.mark.parametrize("chunk_size", [1, 2, 3, None])
+    def test_chunk_sizes_change_the_features_by_rounding_only(
+        self, chunk_size: int | None
+    ) -> None:
+        """
+        The draws are made at construction and shared by every sample, so the
+        chunk changes the rounding only (``TestChunks.ROUNDING``), and the
+        shot estimates not at all.
+        """
+        feature_map = self.build(3, 0.6, 3, 8, gamma=OMEGA)
+        x = inputs(7, 3, seed=35)
+        whole = feature_map.transform(x, chunk_size=7)
+        chunked = feature_map.transform(x, chunk_size=chunk_size)
+        assert (chunked - whole).abs().max().item() <= TestChunks.ROUNDING
+        shots_whole = feature_map.transform(
+            x, shots=80, generator=torch.Generator().manual_seed(6), chunk_size=7
+        )
+        shots_chunked = feature_map.transform(
+            x, shots=80, generator=torch.Generator().manual_seed(6), chunk_size=chunk_size
+        )
+        assert torch.equal(shots_chunked, shots_whole)
+
+    def test_the_mean_of_shot_estimates_is_the_exact_jittered_feature(self) -> None:
+        """
+        400 estimates of 25 shots of each of 4 inputs average to the exact
+        jittered features within 6 standard errors ``√(F(1 − F)/(400 · 25))``,
+        atoms and pairs.  The features without jitter lie further off than
+        that, so the test can tell the two apart.
+        """
+        register = chain(3, 10.0)
+        feature_map = self.build(3, 0.5, 8, 4, register=register)
+        x = inputs(4, 3, seed=36)
+        exact = feature_map.transform(x)
+        repeats, shots = 400, 25
+        estimates = feature_map.transform(
+            x.repeat(repeats, 1), shots=shots, generator=torch.Generator().manual_seed(13)
+        )
+        mean = estimates.reshape(repeats, 4, -1).mean(dim=0)
+        standard_error = (exact * (1 - exact) / (repeats * shots)).sqrt()
+        assert bool(((mean - exact).abs() <= 6 * standard_error).all())
+        plain = self.build(3, 0.0, None, None, register=register).transform(x)
+        assert bool(((mean - plain).abs() > 6 * standard_error).any())
+
+    @pytest.mark.parametrize("readout_error", [None, (0.01, 0.08)])
+    def test_shots_are_drawn_from_the_mixture_in_the_documented_order(
+        self, readout_error: tuple[float, float] | None
+    ) -> None:
+        """Bit for bit the bitstrings drawn by hand from the diagonal of ``ρ̄``, then the flips."""
+        feature_map = self.build(3, 0.6, 3, 2, readout_error=readout_error)
+        x = inputs(5, 3, seed=37)
+        estimates = feature_map.transform(x, shots=60, generator=torch.Generator().manual_seed(11))
+        expected = flipped_shots_reference(feature_map, x, 60, 11, readout_error)
+        assert torch.equal(estimates, expected)
+
+    def test_the_detection_error_acts_after_the_mixture(self) -> None:
+        """The formulas of #730 applied to the jittered features."""
+        p01, p10 = 0.2, 0.05
+        x = inputs(4, 3, seed=38)
+        clean = self.build(3, 0.6, 4, 6).transform(x)
+        noisy = self.build(3, 0.6, 4, 6, readout_error=(p01, p10)).transform(x)
+        c = 1 - p01 - p10
+        assert torch.allclose(noisy[:, :3], p01 + c * clean[:, :3], rtol=0, atol=1e-15)
+        for column, (i, j) in enumerate([(0, 1), (0, 2), (1, 2)], start=3):
+            expected = p01**2 + p01 * c * (clean[:, i] + clean[:, j]) + c**2 * clean[:, column]
+            assert torch.allclose(noisy[:, column], expected, rtol=0, atol=1e-15)
+
+    def test_a_displacement_that_breaks_the_coupling_names_its_realisation(self) -> None:
+        """
+        ``C6 = 1.7e308`` at 1 µm is finite; a realisation that brings the two
+        atoms closer than ``(1.7e308 / 1.798e308)^(1/6) = 0.9907`` µm is not.
+        The seed is one for which realisation 0 is fine and a later one is not.
+        """
+        c6 = 1.7e308
+        register = AtomRegister.chain(2, 1.0)
+        failing = []
+        for k, displaced in enumerate(jittered_registers(register, 0.05, 6, 11)):
+            try:
+                displaced.interaction_matrix(c6)
+            except ValueError:
+                failing.append(k)
+        assert failing
+        assert failing[0] > 0
+        with pytest.raises(
+            ValueError, match=rf"realisation {failing[0]} .*not finite for atoms 0 and 1"
+        ):
+            RydbergFeatureMap(
+                register,
+                PulseEncoding(2, omega=OMEGA),
+                c6=c6,
+                gamma=0.0,
+                position_jitter=0.05,
+                jitter_samples=6,
+                jitter_seed=11,
+            )
+        # Without interactions the positions do not matter, and nothing is
+        # refused, not even displacements that overflow to infinity.
+        for sigma in (0.05, 1e308):
+            RydbergFeatureMap(
+                register,
+                PulseEncoding(2, omega=OMEGA),
+                c6=c6,
+                gamma=0.0,
+                interactions=False,
+                position_jitter=sigma,
+                jitter_samples=6,
+                jitter_seed=11,
+            )
+
+    def test_config_records_the_jitter_and_rebuilds_the_map_through_json(self) -> None:
+        feature_map = self.build(3, 0.25, np.int64(3), np.int64(17), gamma=0.5 * OMEGA)
+        assert feature_map.position_jitter == 0.25
+        assert type(feature_map.jitter_samples) is int
+        assert type(feature_map.jitter_seed) is int
+        config = feature_map.get_config()
+        assert config["position_jitter"] == 0.25
+        assert config["jitter_samples"] == 3
+        assert config["jitter_seed"] == 17
+        assert json.loads(json.dumps(config)) == config
+        rebuilt = RydbergFeatureMap(**json.loads(json.dumps(config)))
+        assert rebuilt.get_config() == config
+        x = inputs(4, 3, seed=39)
+        assert torch.equal(rebuilt.transform(x), feature_map.transform(x))
+        assert "position_jitter=0.25, jitter_samples=3, jitter_seed=17" in repr(feature_map)
+        plain = self.build(3, 0.0, None, None)
+        assert plain.position_jitter == 0.0
+        assert plain.jitter_samples is None
+        assert plain.jitter_seed is None
+
+    @pytest.mark.parametrize("sigma", [-0.1, math.nan, math.inf, "0.1", True, None])
+    def test_rejects_a_bad_jitter_naming_the_argument(self, sigma: Any) -> None:
+        with pytest.raises(ValueError, match="position_jitter must be a finite number >= 0"):
+            self.build(2, sigma, 3, 0)
+
+    @pytest.mark.parametrize("samples", [0, -2, 1.5, True])
+    def test_rejects_a_bad_number_of_realisations(self, samples: Any) -> None:
+        with pytest.raises(ValueError, match="jitter_samples must be an integer >= 1"):
+            self.build(2, 0.2, samples, 0)
+
+    def test_realisations_need_a_jitter(self) -> None:
+        with pytest.raises(ValueError, match=r"jitter_samples .*position_jitter > 0"):
+            self.build(2, 0.0, 3, None)
+
+    def test_a_jitter_needs_realisations(self) -> None:
+        with pytest.raises(ValueError, match="jitter_samples is required when position_jitter"):
+            self.build(2, 0.2, None, 0)
+
+    def test_a_jitter_needs_a_seed(self) -> None:
+        with pytest.raises(
+            ValueError,
+            match=r"jitter_seed is required when position_jitter > 0: .*get_config\(\) fixes them.*jitter_seed=0",
+        ):
+            self.build(2, 0.2, 3, None)
+
+    def test_a_seed_needs_a_jitter(self) -> None:
+        with pytest.raises(ValueError, match=r"jitter_seed .*position_jitter > 0"):
+            self.build(2, 0.0, None, 3)
+
+    @pytest.mark.parametrize("seed", [-1, 2**64, 1.0, True, "1"])
+    def test_rejects_a_bad_seed(self, seed: Any) -> None:
+        with pytest.raises(ValueError, match="jitter_seed must be an integer in"):
+            self.build(2, 0.2, 3, seed)

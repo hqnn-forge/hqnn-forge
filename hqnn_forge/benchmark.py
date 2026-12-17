@@ -15,7 +15,9 @@ every fold the hybrid model and its control (:func:`classical_baseline`,
 matched to the hybrid's live parameter count) get exactly the same:
 
 * **Scaling.**  Features are standardised with the mean and standard deviation
-  of the fold's training part only, then applied to every row of the fold.
+  of the fold's training part only, then applied to every row of the fold
+  (:func:`~hqnn_forge.preprocessing.standardise_features`, so a column
+  constant there up to rounding is only centred).
 * **Validation split.**  The training part is split once more, stratified: one
   ``validation_folds``-th is held out for early stopping and threshold tuning.
   It holds only real rows.
@@ -69,7 +71,10 @@ The runner compares exactly two models. For three or more models, use
 :func:`~hqnn_forge.evaluation.friedman_test` (including Iman--Davenport),
 followed by :func:`~hqnn_forge.evaluation.nemenyi_critical_difference` for
 all pairs or :func:`~hqnn_forge.evaluation.compare_to_control` with
-Holm-adjusted p-values against one control (Demšar 2006).
+Holm-adjusted p-values against one control (Demšar 2006).  To tune and
+score those models as the runner does, draw each fold's configurations with
+:func:`sample_configs` and train and score every fit with
+:func:`fit_and_predict`, as ``examples/benchmark_rydberg_features.py`` does.
 
 References
 ----------
@@ -105,7 +110,7 @@ from hqnn_forge.evaluation import (
 )
 from hqnn_forge.models import BinaryClassifierBase, HybridBinaryClassifier
 from hqnn_forge.noise import Position, apply_depolarizing_noise, validate_noise
-from hqnn_forge.preprocessing import oversample_fold, stratified_kfold
+from hqnn_forge.preprocessing import oversample_fold, standardise_features, stratified_kfold
 from hqnn_forge.training import train_model
 from hqnn_forge.utils import FocalLoss, classical_baseline
 
@@ -115,6 +120,7 @@ __all__: list[str] = [
     "MODELS",
     "TUNABLE",
     "BenchmarkResult",
+    "FitPrediction",
     "FitScore",
     "FoldResult",
     "HybridBuilder",
@@ -122,7 +128,9 @@ __all__: list[str] = [
     "Tuning",
     "default_hybrid",
     "fingerprint",
+    "fit_and_predict",
     "run_benchmark",
+    "sample_configs",
     "write_csv",
 ]
 
@@ -254,22 +262,14 @@ class BenchmarkResult:
     control's per-dataset ``mcc_mean``, each dataset weighted equally.
     ``datasets`` gives their order, ``models`` the subtraction order
     (hybrid minus control), ``n_datasets`` the total, and ``n_pairs`` the
-    count of non-zero differences (a difference of at most 1e-12 is a
-    round-off tie). ``wilcoxon_statistic`` is W+; ``wilcoxon_p``,
-    ``wilcoxon_min_p`` and ``rank_biserial`` describe this cross-dataset
-    test, separate from the within-dataset record columns.
+    count of non-zero differences (differences of at most 1e-12, the
+    default ``atol`` of ``wilcoxon_signed_rank``, count as zero).
+    ``wilcoxon_statistic`` is W+; ``wilcoxon_p``, ``wilcoxon_min_p`` and
+    ``rank_biserial`` describe this cross-dataset test, separate from the
+    within-dataset record columns.
     All mean MCCs tied: statistic and p-values are NaN, effect is 0.
     One dataset: ``None``.
     """
-
-
-_MEAN_TIE_ATOL = 1e-12
-"""Mean-MCC differences at most this large are ties, not round-off wins.
-
-Equal fold MCCs averaged in another order can differ by a few ulp (mean of
-[.1, .2, .3] minus mean of [.3, .2, .1] is 5.6e-17); MCC differences that
-test sets can actually produce are many orders of magnitude larger.
-"""
 
 
 def _holm_adjust(records: list[dict[str, Any]]) -> None:
@@ -298,13 +298,14 @@ def _cross_dataset(records: list[dict[str, Any]]) -> dict[str, Any] | None:
     Row d contributes dimensionless MCC mean M[d,m] =
     sum_f sum_s MCC[d,f,m,s] / (n_folds * n_seeds), already in mcc_mean.
     Larger datasets get no extra weight. For differences M[d,hybrid] -
-    M[d,control], discard zeros (|difference| <= ``_MEAN_TIE_ATOL``) and
-    rank absolute values, ties averaged. W+ and W- sum the positive and
-    negative ranks; the two-sided Wilcoxon test gives the p-value and its
-    attainable floor for these ranks, and r = (W+ - W-) / (W+ + W-) is
-    positive in favour of the hybrid. With n non-zero pairs in the exact
-    regime, the floor is 2 / 2**n. No non-zero pairs means an undefined
-    test (NaN) and effect 0, as for fold tests.
+    M[d,control], discard zeros (differences of at most 1e-12, the default
+    ``atol`` of ``wilcoxon_signed_rank``) and rank absolute values, ties
+    averaged. W+ and W- sum the positive and negative ranks; the two-sided
+    Wilcoxon test gives the p-value and its attainable floor for these
+    ranks, and r = (W+ - W-) / (W+ + W-) is positive in favour of the
+    hybrid. With n non-zero pairs in the exact regime, the floor is
+    2 / 2**n. No non-zero pairs means an undefined test (NaN) and effect 0,
+    as for fold tests.
     """
     hybrids = [row for row in records if row["model"] == "hybrid"]
     controls = [row for row in records if row["model"] == "control"]
@@ -312,13 +313,13 @@ def _cross_dataset(records: list[dict[str, Any]]) -> dict[str, Any] | None:
         return None
     a = np.array([row["mcc_mean"] for row in hybrids])
     b = np.array([row["mcc_mean"] for row in controls])
-    diffs = np.where(np.abs(a - b) <= _MEAN_TIE_ATOL, 0.0, a - b)
-    zeros = np.zeros_like(diffs)
-    n_pairs = int(np.count_nonzero(diffs))
     statistic = p_value = min_p = math.nan
-    if n_pairs:
-        test = wilcoxon_signed_rank(diffs, zeros)
+    try:
+        test = wilcoxon_signed_rank(a, b)
         statistic, p_value, min_p = test.statistic, test.p_value, test.min_p_value
+        n_pairs = test.n
+    except ValueError:
+        n_pairs = 0
     return {
         "datasets": tuple(row["dataset"] for row in hybrids),
         "models": MODELS,
@@ -327,7 +328,7 @@ def _cross_dataset(records: list[dict[str, Any]]) -> dict[str, Any] | None:
         "wilcoxon_statistic": statistic,
         "wilcoxon_p": p_value,
         "wilcoxon_min_p": min_p,
-        "rank_biserial": rank_biserial_correlation(diffs, zeros),
+        "rank_biserial": rank_biserial_correlation(a, b),
     }
 
 
@@ -353,16 +354,6 @@ def _import_path(obj: object) -> str:
     return f"{getattr(obj, '__module__', '?')}.{getattr(obj, '__qualname__', repr(obj))}"
 
 
-def _standardise(
-    X: npt.NDArray[np.float64], rows: npt.NDArray[np.intp]
-) -> npt.NDArray[np.float64]:
-    """``X`` scaled by the mean and std of ``X[rows]``; constant columns only centred."""
-    mean = X[rows].mean(axis=0)
-    std = X[rows].std(axis=0)
-    std[std == 0] = 1.0
-    return (X - mean) / std
-
-
 def _seeds(root: np.random.SeedSequence, n: int) -> list[int]:
     return [int(s.generate_state(1)[0]) for s in root.spawn(n)]
 
@@ -384,7 +375,37 @@ class FitScore(NamedTuple):
     ece: float
 
 
-def _fit_and_score(
+class FitPrediction(NamedTuple):
+    """
+    One trained model's probabilities for its test rows, labelled at its
+    validation threshold: what :func:`fit_and_predict` returns.
+
+    Attributes
+    ----------
+    mcc:
+        Matthews correlation coefficient of the test rows at ``threshold``.
+    threshold:
+        The decision threshold, a probability in ``[0, 1]``.
+    seconds:
+        Wall-clock seconds of the training, the float32 cast of its
+        training and validation rows included.
+    epochs:
+        Epochs trained (``TrainingHistory.n_epochs``).
+    probability:
+        ``P(y = 1)`` of each test row, float32, in the order of the rows.
+    finite:
+        Whether every entry of ``probability`` is finite.
+    """
+
+    mcc: float
+    threshold: float
+    seconds: float
+    epochs: int
+    probability: torch.Tensor
+    finite: bool
+
+
+def fit_and_predict(
     model: BinaryClassifierBase,
     loss: LossBuilder,
     X_train: npt.NDArray[np.float64],
@@ -399,8 +420,75 @@ def _fit_and_score(
     batch_size: int,
     patience: int | None,
     batch_seed: int,
-) -> FitScore:
-    """Train, then score the test rows at the validation threshold."""
+) -> FitPrediction:
+    """
+    Train ``model``, then label its test rows at the validation threshold.
+
+    The training and threshold rule of :func:`run_benchmark`, shared by
+    every model it trains (tuning trials included) and by
+    ``examples/benchmark_rydberg_features.py``, so that both score a model
+    the same way.  Labels are 0/1, 1 the positive (rare) class; row ``r``
+    of ``X_*`` is the sample of label ``y_*[r]``.
+
+    Training
+    --------
+    :func:`train_model` with a fresh ``loss()``, Adam at learning rate
+    ``lr`` over every parameter of ``model``, ``max_epochs``,
+    ``batch_size`` and ``patience`` as given, MCC on ``(X_val, y_val)`` as
+    the monitored score, and the batch order of a
+    ``torch.Generator().manual_seed(batch_seed)``.  The features and labels
+    are cast to float32, the dtype of the models.  ``seconds`` is the
+    wall-clock time of that cast and of the call, in seconds; the test
+    rows are predicted outside it.
+
+    Threshold and labels
+    --------------------
+    The threshold ``t`` is ``TrainingHistory.best_threshold``: the one that
+    maximises MCC on the validation rows at the best epoch.  It is 0.5 if
+    the history records none, which happens when no epoch has a finite
+    validation MCC: :func:`train_model` scores an epoch NaN when one of its
+    validation probabilities is NaN.  Infinite logits are no such case,
+    since their probabilities 0 and 1 are finite and get a threshold.  With
+    ``p_r = P(y = 1 | x_r)`` the model's probability for test row ``r``
+    (``predict_proba``), the predicted label is
+
+    ::
+
+        ŷ_r = 1  if p_r ≥ t,  else 0
+
+    so a probability equal to the threshold counts as positive, and ``mcc``
+    is :func:`~hqnn_forge.evaluation.matthews_corrcoef` of ``y_test`` and
+    ``ŷ``: ``(TP·TN − FP·FN) / √((TP+FP)(TP+FN)(TN+FP)(TN+FN))``.
+
+    Non-finite probabilities
+    ------------------------
+    A diverged model returns NaN probabilities.  A comparison with NaN is
+    false, so every such row is labelled 0 and the MCC is still defined (0
+    when all rows are labelled 0); the run goes on.  ``finite`` is false
+    then, and a metric of the probabilities themselves (a Brier score, an
+    ECE, a PR-AUC) is to be reported as NaN rather than computed.
+
+    Parameters
+    ----------
+    model:
+        A fresh, untrained binary classifier.  It is trained in place.
+    loss:
+        Called once for the loss, e.g. :class:`FocalLoss`.
+    X_train, y_train:
+        The rows the model is trained on (synthetic ones included).
+    X_val, y_val:
+        The rows of early stopping and of the threshold.
+    X_test, y_test:
+        The rows that are scored.
+    lr, max_epochs, batch_size, patience:
+        Adam's learning rate and the :func:`train_model` settings.
+    batch_seed:
+        Seed of the batch order.
+
+    Returns
+    -------
+    FitPrediction
+    """
     as_tensor = torch.from_numpy
     start = time.perf_counter()
     history = train_model(
@@ -421,17 +509,64 @@ def _fit_and_score(
     threshold = history.best_threshold if history.best_threshold is not None else 0.5
     prob = model.predict_proba(as_tensor(X_test.astype(np.float32)))
     mcc = matthews_corrcoef(y_test, (prob >= threshold).long())
-    # A diverged model's NaN probabilities still score an MCC (every comparison
-    # is False, so all negative); they have no calibration, and must not end
-    # the run.
-    finite = bool(torch.isfinite(prob).all())
-    return FitScore(
+    return FitPrediction(
         mcc=float(mcc),
         threshold=float(threshold),
         seconds=seconds,
         epochs=history.n_epochs,
-        brier=brier_score(y_test, prob) if finite else math.nan,
-        ece=expected_calibration_error(y_test, prob, ECE_BINS, "quantile") if finite else math.nan,
+        probability=prob,
+        finite=bool(torch.isfinite(prob).all()),
+    )
+
+
+def _fit_and_score(
+    model: BinaryClassifierBase,
+    loss: LossBuilder,
+    X_train: npt.NDArray[np.float64],
+    y_train: npt.NDArray[np.int64],
+    X_val: npt.NDArray[np.float64],
+    y_val: npt.NDArray[np.int64],
+    X_test: npt.NDArray[np.float64],
+    y_test: npt.NDArray[np.int64],
+    *,
+    lr: float,
+    max_epochs: int,
+    batch_size: int,
+    patience: int | None,
+    batch_seed: int,
+) -> FitScore:
+    """
+    :func:`fit_and_predict`, with the calibration of the test probabilities.
+
+    Brier score and the ECE over :data:`ECE_BINS` quantile bins; both NaN
+    for probabilities that are not finite, which have no calibration and
+    must not end the run.
+    """
+    fit = fit_and_predict(
+        model,
+        loss,
+        X_train,
+        y_train,
+        X_val,
+        y_val,
+        X_test,
+        y_test,
+        lr=lr,
+        max_epochs=max_epochs,
+        batch_size=batch_size,
+        patience=patience,
+        batch_seed=batch_seed,
+    )
+    prob = fit.probability
+    return FitScore(
+        mcc=fit.mcc,
+        threshold=fit.threshold,
+        seconds=fit.seconds,
+        epochs=fit.epochs,
+        brier=brier_score(y_test, prob) if fit.finite else math.nan,
+        ece=expected_calibration_error(y_test, prob, ECE_BINS, "quantile")
+        if fit.finite
+        else math.nan,
     )
 
 
@@ -499,10 +634,57 @@ class Tuning:
         }
 
 
-def _sample_configs(
+def sample_configs(
     space: Mapping[str, Sequence[Any]], n_trials: int, seed: int
 ) -> list[dict[str, Any]]:
-    """``n_trials`` distinct configurations from the grid of ``space`` (all if fewer)."""
+    """
+    ``n_trials`` distinct configurations from the grid of ``space``, all of it if it has no more.
+
+    The configurations :class:`Tuning` tries for one model in one outer
+    fold, and those every arm of a fold of
+    ``examples/benchmark_rydberg_features.py`` tries.
+
+    Order
+    -----
+    The grid is the Cartesian product of the values of ``space``, keys in
+    sorted order, the last key varying fastest (:func:`itertools.product`),
+    each value list in its given order; entry ``g`` of it is the dict of
+    those keys and values.  With ``G`` entries:
+
+    * ``G <= n_trials``: the whole grid, in that order;
+    * otherwise the entries at the indices
+      ``np.random.default_rng(seed).choice(G, size=n_trials, replace=False)``,
+      a draw without replacement, returned in increasing index order, so in
+      grid order as well.
+
+    The same ``space``, ``n_trials`` and ``seed`` give the same list; the
+    order in which ``space`` lists its keys does not matter.
+
+    Parameters
+    ----------
+    space:
+        Setting name → the values to draw from, each sequence non-empty.
+    n_trials:
+        Configurations to draw, at least 1.
+    seed:
+        Seed of the draw.
+
+    Returns
+    -------
+    list of dict
+        ``min(n_trials, G)`` distinct configurations, each with every key of
+        ``space``.
+
+    Raises
+    ------
+    ValueError
+        If ``n_trials < 1`` or a setting has no values.
+    """
+    if n_trials < 1:
+        raise ValueError(f"n_trials must be >= 1; got {n_trials}.")
+    empty = sorted(name for name, values in space.items() if len(values) == 0)
+    if empty:
+        raise ValueError(f"no values to draw from for {empty}.")
     keys = sorted(space)
     grid = [dict(zip(keys, values)) for values in itertools.product(*(space[k] for k in keys))]
     if len(grid) <= n_trials:
@@ -539,7 +721,7 @@ def _evaluate_config(
     row indices, so what it sees can be checked.  Early stopping and the
     threshold use ``val_rows`` too; that favours neither model.
     """
-    X_fold = _standardise(X, fit_rows)
+    X_fold = standardise_features(X, fit_rows)
     if oversample:
         fold = oversample_fold(X_fold, y, fit_rows, val_rows, random_state=seed, **smote_options)
         X_fit, y_fit = fold.X_train, np.asarray(fold.y_train, dtype=np.int64)
@@ -582,7 +764,7 @@ def _tune(
     """The configuration with the best mean inner-fold MCC (the first, on ties)."""
     inner = stratified_kfold(y[train_part], tuning.inner_folds, random_state=seed)
     best: tuple[float, dict[str, Any]] | None = None
-    for config in _sample_configs(tuning.search_spaces[model_name], tuning.n_trials, seed):
+    for config in sample_configs(tuning.search_spaces[model_name], tuning.n_trials, seed):
         settings = {**defaults, **config}
         score = float(
             np.mean(
@@ -854,7 +1036,7 @@ def run_benchmark(
                 y[train_part], validation_folds, random_state=inner_seed
             )[0]
             train_idx, val_idx = train_part[inner_tr], train_part[inner_va]
-            X_fold = _standardise(X, train_part)
+            X_fold = standardise_features(X, train_part)
             if oversample:
                 fold = oversample_fold(
                     X_fold, y, train_idx, val_idx, random_state=smote_seed, **smote_options

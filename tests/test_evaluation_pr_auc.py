@@ -82,7 +82,12 @@ class TestAgainstScikitLearn:
         y = (torch.rand(60, generator=gen) < 0.2).long()
         y[0] = 1  # at least one positive
         p = torch.round(torch.rand(60, generator=gen), decimals=1)
-        expected = sk.average_precision_score(y.numpy(), p.numpy())
+        # The reference gets the scores widened to float64, which keeps their
+        # order and ties and so their AP.  Since 1.10 (scikit-learn#34817)
+        # scikit-learn casts its counts to the dtype of y_score, so float32
+        # scores give float32 precision and recall, about 1e-8 off; pr_auc
+        # counts in float64 whatever the input dtype.
+        expected = sk.average_precision_score(y.numpy(), p.double().numpy())
         assert pr_auc(y, p) == pytest.approx(expected, abs=1e-12)
 
     def test_no_positives_matches(self) -> None:

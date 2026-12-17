@@ -47,6 +47,12 @@ import torch.nn as nn
 
 from hqnn_forge._encoding_contract import CircuitLayer
 from hqnn_forge._resolve import resolve_encoding_layer
+from hqnn_forge.circuits import blockade_schedule
+from hqnn_forge.encoding._common import (
+    neutral_atom_radius,
+    neutral_atom_register,
+    resolve_neutral_atom_options,
+)
 
 #: Gate names a circuit is decomposed to before its resources are counted.
 #: Every gate the library's circuits emit is in here, so the count is of the
@@ -79,7 +85,10 @@ class CircuitSummary:
     n_trainable_params:
         Trainable entries in the layer's weight tensors (``requires_grad``).
     depth:
-        Longest path of gates through the logical circuit.
+        Longest path of gates through the logical circuit.  Gates on disjoint
+        wires count as parallel, so for ``entangler="rydberg"`` this is a lower
+        bound on the device depth: two CZs within the blockade radius of each
+        other cannot run together, see ``n_blockade_layers``.
     n_gates:
         Total gate count after decomposition to ``LOGICAL_GATE_SET`` (with
         ``MultiRZ`` kept only on at most two wires).
@@ -104,6 +113,18 @@ class CircuitSummary:
         The count is of **weight entries** (:func:`count_inert_weights`): an
         entry is inert when every gate parameter it feeds is inert, so it is
         on the same footing as ``n_trainable_params``.
+    n_blockade_layers:
+        For ``entangler="rydberg"``: the parallel CZ/CCZ layers of the whole
+        stack on the layer's own atom register, ``n_layers`` times
+        ``len(blockade_schedule(register, blockade_radius, ccz=ccz))``, with the
+        layer's ``atom_register``, ``blockade_radius`` and ``ccz``.  On the
+        default register, :func:`hqnn_forge.circuits.rydberg_chain`
+        ``(n_qubits)`` at
+        :data:`~hqnn_forge.circuits.RYDBERG_BLOCKADE_RADIUS`, that is
+        ``n_layers · min(3, n_qubits − 1)``.  The ``Rot`` on every atom
+        between two blocks keeps their gate layers apart, so the per-block
+        counts add.  ``None`` for every other entangler, which has no
+        blockade constraint.
     """
 
     layer_type: str
@@ -116,6 +137,7 @@ class CircuitSummary:
     device_name: str = ""
     diff_method: str = ""
     n_inert_params: int = 0
+    n_blockade_layers: int | None = None
 
     @property
     def n_effective_params(self) -> int:
@@ -142,7 +164,7 @@ class CircuitSummary:
         return d
 
     def __str__(self) -> str:
-        rows = (
+        rows: list[tuple[str, int]] = [
             ("qubits", self.n_qubits),
             ("trainable params", self.n_trainable_params),
             ("inert params", self.n_inert_params),
@@ -150,7 +172,9 @@ class CircuitSummary:
             ("depth", self.depth),
             ("gates", self.n_gates),
             ("two-qubit gates", self.n_two_qubit_gates),
-        )
+        ]
+        if self.n_blockade_layers is not None:
+            rows.append(("blockade layers", self.n_blockade_layers))
         # Gate names are indented two columns further, so they get two less padding
         width = max(
             max(len(label) for label, _ in rows),
@@ -209,16 +233,27 @@ def sample_input(layer: CircuitLayer) -> torch.Tensor:
     depend on it.
 
     Amplitude embedding has no state for the zero vector, and the gates of
-    its Möttönen state preparation *do* depend on the input: PennyLane leaves
-    out a block of rotations when all its angles are zero.  A uniform or
-    all-positive vector has no phases and so shows no ``RZ`` at all, and
-    other sign patterns drop some ``RZ`` blocks.  It gets
-    ``[-1, 2, 3, …, n_features]`` instead: distinct magnitudes and one
-    negative entry make every block non-zero, so the counts are the most any
-    input needs: ``2**n - 1`` ``RY`` and ``2**n - 1`` ``RZ`` rotations when
-    ``n_features == 2**n``.  With fewer features the zero padding leaves out
-    the ``RY`` rotations that act only on padded amplitudes (for ``n = 3``,
-    6 with 4 features, 4 with 2), since no input can make those non-zero.
+    its Möttönen state preparation depend on whether the input requires
+    gradients.  Under ``diff_method="backprop"``, the default amplitude
+    sample requires gradients (``requires_grad=True``).  This makes the
+    diagnostic count the gradient-carrying amplitude state-preparation
+    circuit, which retains every rotation in the decomposition:
+    ``2**n - 1`` ``RY``, ``2**n - 1`` ``RZ``, and ``2**(n + 1) - 4`` ``CNOT``
+    gates on both PennyLane 0.45 and 0.46, with padding included in the
+    state-preparation counts.  This circuit matches an amplitude layer
+    behind a classical encoder in training, but an amplitude layer fed raw
+    features can execute a circuit with fewer gates because its inputs do
+    not require gradients (#705, #706).
+
+    When raw inputs without gradients are supplied (e.g. passing a detached
+    tensor explicitly to :func:`draw_circuit`), PennyLane may omit zero-angle
+    rotations: on PennyLane 0.46, a real state without gradients is prepared
+    with ``RY`` and ``CNOT`` alone (no ``RZ``), and zero padding leaves out
+    rotations that act only on padded amplitudes.  Under other differentiation
+    methods (such as ``diff_method="adjoint"`` or ``"parameter-shift"``),
+    the sample carries no gradients because those methods reject input
+    gradients with ``RuntimeError``, and the summary reflects the no-gradient
+    execution.
     """
     width = input_width(layer)
     zeros = torch.zeros(1, width, dtype=torch.float64)
@@ -227,6 +262,11 @@ def sample_input(layer: CircuitLayer) -> torch.Tensor:
     except ValueError:
         full = torch.arange(1, width + 1, dtype=torch.float64)
         full[0] = -1.0
+        qlayer = getattr(layer, "qlayer", None)
+        qnode = getattr(qlayer, "qnode", None)
+        diff_method = getattr(qnode, "diff_method", None)
+        if diff_method == "backprop":
+            full = full.clone().requires_grad_(True)
         return full
     return zeros[0]
 
@@ -245,20 +285,36 @@ def _written_tape(
     The weight tensors keep their ``requires_grad`` flag, so the gate
     parameters that come from trainable weights can be told apart from the
     (non-trainable) inputs by :func:`count_inert_parameters`.
+
+    The tape is built with grad mode on and inference mode off, whatever the
+    caller's mode, so it is the same under ``torch.no_grad()`` and
+    ``torch.inference_mode()`` as outside them: the gate parameters keep their
+    autograd graph to the weights (:func:`count_inert_weights` reads it), and
+    a backprop amplitude sample keeps ``requires_grad``, which decides which
+    state-preparation gates PennyLane emits (#707).
     """
     qlayer = getattr(layer, "qlayer", None)
     if not isinstance(qlayer, qml.qnn.TorchLayer):
         raise TypeError(f"{type(layer).__name__} has no qlayer TorchLayer.")
-    raw = sample_input(layer) if inputs is None else torch.as_tensor(inputs, dtype=torch.float64)
-    if raw.ndim != 1 or raw.shape[0] != input_width(layer):
-        raise ValueError(
-            f"inputs must be one sample of shape ({input_width(layer)},); got {tuple(raw.shape)}."
+    with torch.inference_mode(False), torch.enable_grad():
+        raw = (
+            sample_input(layer) if inputs is None else torch.as_tensor(inputs, dtype=torch.float64)
         )
-    inputs = _prepare(layer, raw[None, :])[0]
-    weights = dict(qlayer.qnode_weights.items())
-    # level="top": the circuit as written, before the QNode's own transforms
-    # (batch expansion) and before the device rewrites gates it cannot run.
-    return qml.workflow.construct_tape(qlayer.qnode, level="top")(inputs, **weights)
+        if raw.is_inference():
+            # A sample made under inference_mode (as_tensor copies it only to
+            # change dtype) cannot be saved for backward where the QNode
+            # multiplies it by a trainable weight; a clone made here can.
+            raw = raw.clone()
+        if raw.ndim != 1 or raw.shape[0] != input_width(layer):
+            raise ValueError(
+                f"inputs must be one sample of shape ({input_width(layer)},); "
+                f"got {tuple(raw.shape)}."
+            )
+        inputs = _prepare(layer, raw[None, :])[0]
+        weights = dict(qlayer.qnode_weights.items())
+        # level="top": the circuit as written, before the QNode's own transforms
+        # (batch expansion) and before the device rewrites gates it cannot run.
+        return qml.workflow.construct_tape(qlayer.qnode, level="top")(inputs, **weights)
 
 
 def _logical_tape(
@@ -266,6 +322,12 @@ def _logical_tape(
 ) -> qml.tape.QuantumScript:
     """The tape the layer executes for one sample, decomposed by _decompose_logical."""
     return _decompose_logical(_written_tape(layer, inputs))
+
+
+#: Operations with one matrix parameter that are kept whole and counted as
+#: they are: the analog layer's pulse segments and, with ``gamma > 0``, its
+#: dephased final state (see _decompose_logical).
+_MATRIX_OPS = frozenset({"QubitUnitary", "QubitDensityMatrix"})
 
 
 def _decompose_logical(tape: qml.tape.QuantumScript) -> qml.tape.QuantumScript:
@@ -283,19 +345,28 @@ def _decompose_logical(tape: qml.tape.QuantumScript) -> qml.tape.QuantumScript:
     not.  It is kept, so it is not decomposed further, then dropped: a global
     phase is not a gate and would otherwise add to ``depth`` and, on two
     wires, to ``n_two_qubit_gates``.
+
+    A ``QubitUnitary`` is kept whole as well: the analog layer
+    (:class:`~hqnn_forge.encoding.AnalogRydbergLayer`) applies one per pulse
+    segment, with a matrix computed from trainable weights.  Its gate
+    decomposition would count a digital compilation of the pulse rather than
+    the device's operations, and cannot run on a matrix that requires grad.
+    So is a ``QubitDensityMatrix``, which the analog layer with ``gamma > 0``
+    prepares in place of its segments (the state the dephased pulse leaves),
+    and which has no decomposition to gates at all.
     """
     (decomposed,), _ = _decompose(
         tape,
         gate_set=(LOGICAL_GATE_SET - {"MultiRZ"}) | {"GlobalPhase"},
-        stopping_condition=_is_two_wire_multirz,
+        stopping_condition=_kept_whole,
     )
     return decomposed.copy(
         operations=[op for op in decomposed.operations if op.name != "GlobalPhase"]
     )
 
 
-def _is_two_wire_multirz(op: qml.operation.Operator) -> bool:
-    return op.name == "MultiRZ" and len(op.wires) <= 2
+def _kept_whole(op: qml.operation.Operator) -> bool:
+    return (op.name == "MultiRZ" and len(op.wires) <= 2) or op.name in _MATRIX_OPS
 
 
 class _TapeResources(NamedTuple):
@@ -447,6 +518,10 @@ def _is_diagonal_measurement(measurement: qml.measurements.MeasurementProcess) -
     return _off_diagonal_zero(obs)
 
 
+def _scalar_or_unitary(op: qml.operation.Operator) -> bool:
+    return _has_scalar_parameters(op) or op.name in _MATRIX_OPS
+
+
 def _inert_slots(tape: qml.tape.QuantumScript) -> list[tuple[Any, bool]]:
     """
     ``(value, inert)`` for every trainable gate-parameter slot of ``tape``,
@@ -461,13 +536,15 @@ def _inert_slots(tape: qml.tape.QuantumScript) -> list[tuple[Any, bool]]:
         )
     # Every gate in the set has scalar parameters, so passing it does not
     # change what stops; graph-based decomposition requires a gate_set, and
-    # emits GlobalPhase (see _decompose_logical).
+    # emits GlobalPhase (see _decompose_logical).  A QubitUnitary or
+    # QubitDensityMatrix (the analog layer's pulse segments, or its dephased
+    # final state) is kept whole and treated as fully mixing below.
     (tape,), _ = _decompose(
         tape,
         gate_set=LOGICAL_GATE_SET | {"GlobalPhase"},
-        stopping_condition=_has_scalar_parameters,
+        stopping_condition=_scalar_or_unitary,
     )
-    unexpanded = sorted({op.name for op in tape.operations if not _has_scalar_parameters(op)})
+    unexpanded = sorted({op.name for op in tape.operations if not _scalar_or_unitary(op)})
     if unexpanded:
         raise ValueError(
             "count_inert_parameters could not decompose these gates to gates with "
@@ -584,7 +661,9 @@ def count_inert_parameters(tape: qml.tape.QuantumScript) -> int:
     ``CRZ``, ``ControlledPhaseShift``, ``Adjoint(RZ)`` or a conditional
     ``RZ`` count as diagonal.  Gates that are neither diagonal nor ``CNOT``
     nor ``Rot`` are treated as fully mixing, which keeps the count a lower
-    bound for any gate.
+    bound for any gate.  A ``QubitUnitary`` is not decomposed (its matrix
+    parameter may require grad) and is treated as fully mixing too, as is a
+    ``QubitDensityMatrix``, whose matrix has no gate decomposition.
 
     Raises
     ------
@@ -616,6 +695,12 @@ def count_inert_weights(tape: qml.tape.QuantumScript, weights: Sequence[torch.Te
     entry, so both are counted inert.  Only weights with ``requires_grad``
     are counted.
 
+    The tape has to be built with grad mode on and inference mode off, so its
+    gate parameters keep their graph to ``weights`` (:func:`circuit_summary`
+    builds its tape that way whatever the caller's mode).  The count itself
+    may be called under ``torch.no_grad()`` or ``torch.inference_mode()``: it
+    turns grad mode on for its own autograd calls.
+
     Parameters
     ----------
     tape:
@@ -623,17 +708,94 @@ def count_inert_weights(tape: qml.tape.QuantumScript, weights: Sequence[torch.Te
         from ``weights`` by torch operations.
     weights:
         The weight tensors the gate parameters are computed from.
+
+    Raises
+    ------
+    ValueError
+        As :func:`count_inert_parameters`, and if the gate parameters have no
+        graph to ``weights``, as for a tape built under ``torch.no_grad()`` or
+        ``torch.inference_mode()`` (#721): no gate parameter requires grad
+        while some of ``weights`` do, or one is a slice of a weight without a
+        graph (a ``Rot`` angle, or the per-layer block a template takes).
+        A tape whose gates take no tensor that requires grad, while some of
+        ``weights`` do, is refused for that reason too, although its weights
+        would all be inert: from the tape alone it cannot be told apart from
+        one built without grad.  Count such weights directly: every entry of
+        a weight the tape does not use is inert.
     """
     leaves = [w for w in weights if w.requires_grad]
-    live = [torch.zeros(w.shape, dtype=torch.bool) for w in leaves]
-    for value, inert in _inert_slots(tape):
-        if inert or not isinstance(value, torch.Tensor) or not value.requires_grad:
-            continue
-        grads = torch.autograd.grad(value, leaves, allow_unused=True, retain_graph=True)
-        for k, grad in enumerate(grads):
-            if grad is not None:
-                live[k] |= grad.detach().cpu() != 0
+    if leaves and not _has_graph(tape):
+        # Built without grad, a parameter computed from the weights (x · w, the analog
+        # layer's QubitUnitary) does not require grad and would be skipped below, so
+        # every weight would be counted inert without a word.
+        raise ValueError(_NO_GRAPH)
+    if any(
+        isinstance(value, torch.Tensor)
+        and value.requires_grad
+        and value.grad_fn is None
+        and _detached_view_of(value, leaves)
+        for op in tape.operations
+        for value in op.data
+    ):
+        # Built without grad, a slice of a weight keeps requires_grad but has no graph.
+        # Checked on the tape as built, before _inert_slots decomposes it under grad mode
+        # below: a template's per-layer block (weights[l : l + 1]) would otherwise be
+        # sliced into Rot angles whose graph ends at that block, not at the weight, and
+        # every one of its entries would be counted inert without a word.  A Rot angle
+        # taken directly makes autograd.grad fail instead.
+        raise ValueError(_NO_GRAPH)
+    # Grad mode for the combination of a matrix parameter below and for autograd.grad,
+    # so that a tape built correctly can be counted inside no_grad or inference_mode.
+    # The masks are made here too: made under inference_mode, they could not be updated in place.
+    with torch.inference_mode(False), torch.enable_grad():
+        live = [torch.zeros(w.shape, dtype=torch.bool) for w in leaves]
+        for value, inert in _inert_slots(tape):
+            if inert or not isinstance(value, torch.Tensor) or not value.requires_grad:
+                continue
+            _mark_live(value, leaves, live)
     return sum(int((~mask).sum()) for mask in live)
+
+
+_NO_GRAPH = (
+    "count_inert_weights reads which weight entries feed each gate parameter off autograd, but "
+    "the gate parameters of this tape have no graph to the weights.  Build the tape with grad "
+    "mode on and inference mode off (outside torch.no_grad() and torch.inference_mode()), as "
+    "circuit_summary does."
+)
+
+
+def _has_graph(tape: qml.tape.QuantumScript) -> bool:
+    """Whether some gate parameter of ``tape`` is a tensor that requires grad."""
+    return any(
+        isinstance(value, torch.Tensor) and value.requires_grad
+        for op in tape.operations
+        for value in op.data
+    )
+
+
+def _detached_view_of(value: torch.Tensor, leaves: list[torch.Tensor]) -> bool:
+    """Whether ``value`` shares the storage of a leaf without being that leaf."""
+    pointer = value.untyped_storage().data_ptr()
+    return any(
+        value is not leaf and leaf.untyped_storage().data_ptr() == pointer for leaf in leaves
+    )
+
+
+def _mark_live(value: torch.Tensor, leaves: list[torch.Tensor], live: list[torch.Tensor]) -> None:
+    """Mark in ``live`` the entries of ``leaves`` that ``value``'s gradient reaches (nonzero)."""
+    if value.numel() > 1:
+        # A matrix parameter (QubitUnitary): a fixed generic linear
+        # combination of its real entries depends on every weight entry
+        # that some matrix entry depends on, except on a set of measure zero.
+        parts = torch.view_as_real(value) if value.is_complex() else value
+        coefficients = torch.rand(
+            parts.shape, generator=torch.Generator().manual_seed(0), dtype=parts.dtype
+        )
+        value = (parts * (coefficients.to(parts.device) + 0.5)).sum()
+    grads = torch.autograd.grad(value, leaves, allow_unused=True, retain_graph=True)
+    for k, grad in enumerate(grads):
+        if grad is not None:
+            live[k] |= grad.detach().cpu() != 0
 
 
 # ---------------------------------------------------------------------------
@@ -660,6 +822,15 @@ def circuit_summary(target: nn.Module) -> CircuitSummary:
         layer configuration gives the same summary on ``default.qubit`` and
         ``lightning.qubit``.
 
+        For :class:`~hqnn_forge.encoding.AnalogRydbergLayer` the gates are its
+        ``K = n_segments`` pulse segments, one ``QubitUnitary`` each, and the
+        trainable parameters its ``3K`` pulse values.  With ``gamma > 0`` the
+        circuit has no gate per segment: it prepares the state the dephased
+        pulse leaves with one ``QubitDensityMatrix``, so ``gate_counts`` is
+        ``{"QubitDensityMatrix": 1}`` and ``depth`` 1 (``n_two_qubit_gates``
+        1 from two atoms on), while the parameters are still the ``3K``
+        pulse values, none inert; the segment count is ``layer.n_segments``.
+
     Examples
     --------
     >>> from hqnn_forge.encoding import QuantumEncodingLayer
@@ -684,15 +855,21 @@ def circuit_summary(target: nn.Module) -> CircuitSummary:
     # Inertness is structural and does not depend on the input, but which
     # weight entries a gate parameter depends on is read off autograd, where
     # an input of 0 could hide a dependence (an input-times-weight angle).
-    # Distinct magnitudes and one negative entry, as in sample_input, so the
-    # amplitude encoder's state preparation keeps every rotation block.
-    generic = 0.5 + torch.rand(
-        input_width(layer), generator=torch.Generator().manual_seed(0), dtype=torch.float64
-    )
-    generic[0] = -generic[0]
-    n_inert = count_inert_weights(
-        _written_tape(layer, generic), list(qlayer.qnode_weights.values())
-    )
+    # Distinct magnitudes and one negative entry so the amplitude encoder's
+    # state preparation avoids accidental zero-angle rotation omissions
+    # (generic has no requires_grad; count_inert_weights only tracks weight
+    # gradients, and state preparation contains no trainable weights).
+    # Built, and differentiated, under the same mode override as _written_tape:
+    # a generic tensor made under the caller's inference_mode could not be
+    # saved for backward next to a trainable weight (#707).
+    with torch.inference_mode(False), torch.enable_grad():
+        generic = 0.5 + torch.rand(
+            input_width(layer), generator=torch.Generator().manual_seed(0), dtype=torch.float64
+        )
+        generic[0] = -generic[0]
+        n_inert = count_inert_weights(
+            _written_tape(layer, generic), list(qlayer.qnode_weights.values())
+        )
     return CircuitSummary(
         layer_type=type(layer).__name__,
         n_qubits=n_qubits,
@@ -706,7 +883,34 @@ def circuit_summary(target: nn.Module) -> CircuitSummary:
         device_name=str(qnode.device.name),
         diff_method=str(qnode.diff_method),
         n_inert_params=n_inert,
+        n_blockade_layers=_blockade_layers(layer, n_qubits),
     )
+
+
+def _blockade_layers(layer: CircuitLayer, n_qubits: int) -> int | None:
+    """
+    ``CircuitSummary.n_blockade_layers``: ``None`` unless ``layer.entangler == "rydberg"``.
+
+    The register, radius and ``ccz`` are the layer's own (its
+    ``atom_register``, ``blockade_radius`` and ``ccz`` attributes; a layer
+    without them, or with ``None``, runs the default chain and radius).
+    """
+    if getattr(layer, "entangler", None) != "rydberg":
+        return None
+    n_layers = getattr(layer, "n_layers", None)
+    if not isinstance(n_layers, int):
+        raise TypeError(f"{type(layer).__name__} has entangler='rydberg' but no int n_layers.")
+    register, radius, ccz = resolve_neutral_atom_options(
+        n_qubits,
+        "rydberg",
+        getattr(layer, "atom_register", None),
+        getattr(layer, "blockade_radius", None),
+        getattr(layer, "ccz", False),
+    )
+    per_block = blockade_schedule(
+        neutral_atom_register(n_qubits, register), neutral_atom_radius(radius), ccz=ccz
+    )
+    return n_layers * len(per_block)
 
 
 def draw_circuit(target: nn.Module, inputs: torch.Tensor | None = None, decimals: int = 2) -> str:
@@ -731,8 +935,12 @@ def draw_circuit(target: nn.Module, inputs: torch.Tensor | None = None, decimals
 
     Notes
     -----
-    Only the printed angles depend on ``inputs``; the gates and the wiring do
-    not, which is why :func:`circuit_summary` does not take one.
+    For angle-type embeddings, only the printed angles depend on ``inputs``;
+    the gates and the wiring do not.  For amplitude encoding, the gate
+    decomposition can also depend on whether ``inputs`` requires gradients:
+    under backpropagation, the default sample carries ``requires_grad=True``
+    to display the full training decomposition, while an explicit un-differentiated
+    sample may omit zero-angle rotations or use PennyLane 0.46's RY-only path.
     """
     layer, _, _ = resolve_encoding_layer(target, "draw_circuit")
     tape = _logical_tape(layer, inputs)

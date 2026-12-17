@@ -51,9 +51,12 @@ In that basis ``n_i`` is diagonal with entry ``b_i(k)``, and ``X_i`` flips bit
   two of these coincide (different ``i`` flip different bits) and none is on
   the diagonal, so every row holds exactly ``N`` off-diagonal entries.
 
-The matrix is real and symmetric.  It is returned as ``complex128`` because
-what consumes it (``exp(−iHt)``, a density matrix) is complex, and because a
-drive phase makes it complex (see the Notes of :func:`rydberg_hamiltonian`).
+With the default drive phase ``φ = 0`` the matrix is real and symmetric.  It
+is returned as ``complex128`` because what consumes it (``exp(−iHt)``, a
+density matrix) is complex, and because a drive phase makes it complex: with
+``φ_i`` the drive entry is ``Ω_i/2 · e^{iφ_i}`` where atom ``i`` is in ``|g⟩``
+in the row state and ``Ω_i/2 · e^{−iφ_i}`` where it is in ``|r⟩`` (derived in
+the Notes of :func:`rydberg_hamiltonian`), so the matrix stays Hermitian.
 
 References
 ----------
@@ -70,16 +73,16 @@ from typing import Any
 
 import torch
 
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _real_tensor
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _real_tensor, _refuse_mps
 
 __all__ = ["DEFAULT_C6", "MAX_ATOMS", "rydberg_hamiltonian"]
 
 #: ``C6`` of two ⁸⁷Rb atoms in ``70S₁/₂``, in rad/µs · µm⁶:
 #: ``2π × 862 690 MHz µm⁶ = 5 420 441``, positive (repulsive).  It is the
-#: value fixed in ``docs/rydberg-model.md`` and the default of PennyLane's
-#: ``qml.pulse.rydberg_interaction`` (which takes it in MHz µm⁶).  No function
-#: here defaults to it: ``c6`` is always passed, so the atom is stated at the
-#: call.
+#: value fixed in ``docs/rydberg-model.md`` and, up to PennyLane 0.45, the
+#: default of ``qml.pulse.rydberg_interaction`` (which takes it in MHz µm⁶;
+#: 0.46 removes ``qml.pulse``).  No function here defaults to it: ``c6`` is
+#: always passed, so the atom is stated at the call.
 DEFAULT_C6: float = 2 * math.pi * 862690.0
 
 #: Largest register :func:`rydberg_hamiltonian` builds a matrix for.  ``N``
@@ -90,12 +93,49 @@ DEFAULT_C6: float = 2 * math.pi * 862690.0
 MAX_ATOMS: int = 10
 
 
-def _finite_tensor(value: Any, name: str) -> torch.Tensor:
-    """``value`` as a finite ``float64`` tensor, keeping its device and graph."""
-    tensor = _real_tensor(value, name)
+def _finite_tensor(value: Any, name: str, *, detached: bool = False) -> torch.Tensor:
+    """
+    ``value`` as a finite ``float64`` tensor, keeping its device and graph.
+
+    ``detached`` is that of :func:`~hqnn_forge.rydberg.register._real_tensor`,
+    for a caller that detaches the result.
+    """
+    tensor = _real_tensor(value, name, detached=detached)
     if not bool(torch.isfinite(tensor).all()):
         raise ValueError(f"{name} must be finite; got a NaN or an infinity.")
     return tensor
+
+
+def _pulse_device(**arguments: Any) -> torch.device:
+    """
+    The device of the tensor ``arguments``, or a ``ValueError`` naming two that differ (#528).
+
+    Torch's rule for one computation: tensors on different devices are
+    refused, except a 0-d CPU tensor, which torch treats as a number.  So such
+    a tensor, a Python or NumPy number, a list and a NumPy array follow the
+    other tensors, and with no other tensor the device is the CPU.  Only
+    ``.device`` and ``.ndim`` are read, before any value: a call on
+    mismatched devices fails here without a copy or a synchronisation.  A
+    tensor on MPS is refused first, as the conversion would refuse it, so
+    that the error names the fix that works (``.cpu()``), not a move to MPS.
+    """
+    tensors = {name: value for name, value in arguments.items() if isinstance(value, torch.Tensor)}
+    for name, value in tensors.items():
+        _refuse_mps(value, name)
+    first: tuple[str, torch.device] | None = None
+    for name, value in tensors.items():
+        if value.ndim == 0 and value.device.type == "cpu":
+            continue
+        if first is None:
+            first = (name, value.device)
+        elif value.device != first[1]:
+            raise ValueError(
+                f"{first[0]} and {name} must be on one device, as torch requires of the "
+                f"tensors of one computation; got {first[0]} on {first[1]} and {name} on "
+                f"{value.device}. Move one with .to(...); a Python number, list or NumPy "
+                f"array, or a 0-d CPU tensor, follows the other arguments' device."
+            )
+    return torch.device("cpu") if first is None else first[1]
 
 
 def _bits(n: int, device: torch.device) -> torch.Tensor:
@@ -117,15 +157,18 @@ def rydberg_hamiltonian(
     *,
     c6: float,
     interactions: bool = True,
+    phase: Any = 0.0,
 ) -> torch.Tensor:
     """
     The dense Rydberg Hamiltonian of a register, for one or a batch of pulses.
 
     ::
 
-        H = Σ_i Ω_i/2 · X_i  −  Σ_i Δ_i n_i  +  Σ_{i<j} C6/|r_i − r_j|⁶ · n_i n_j
+        H = Σ_i Ω_i/2 · (cos φ_i X_i − sin φ_i Y_i)  −  Σ_i Δ_i n_i
+            +  Σ_{i<j} C6/|r_i − r_j|⁶ · n_i n_j
 
-    with ``n_i = |r⟩⟨r|_i``, in rad/µs.  The derivation of every matrix
+    with ``n_i = |r⟩⟨r|_i``, in rad/µs, and the drive phase ``φ_i = 0`` by
+    default, which leaves ``Ω_i/2 · X_i``.  The derivation of every matrix
     element, the sign conventions and the basis ordering (atom ``i`` is tensor
     factor and PennyLane wire ``i``, atom 0 the most significant bit of the
     index) are in the module docstring.
@@ -145,55 +188,106 @@ def rydberg_hamiltonian(
         sign is not restricted; a negative Ω is a drive of phase π.
     delta:
         Detuning Δ_i in rad/µs, one per atom: shape ``(N,)``, or
-        ``(batch, N)`` for a batch.
+        ``(batch, N)`` for a batch.  ``omega``, ``delta`` and ``phase`` are
+        tensors or any real-valued array-like; a list or tuple is converted
+        through NumPy, so one holding a tensor that requires grad or has a
+        forward-mode tangent is refused: pass ``torch.stack(...)`` of its
+        elements to keep the derivative (see "Gradients" in the Notes).
     c6:
         The ``C6`` coefficient in rad/µs · µm⁶, e.g. :data:`DEFAULT_C6`.
         Required, and checked, also with ``interactions=False``, so that the
-        control is the same call with one flag changed.
+        control is the same call with one flag changed.  A Python or NumPy
+        number: a tensor or NumPy array, also a 0-d one, is refused, naming
+        ``c6.item()`` for one element (``c6`` is a constant, see the Notes).
     interactions:
         ``False`` drops the term ``Σ_{i<j} V_ij n_i n_j`` and nothing else.
         The result is then the Kronecker sum of the single-atom Hamiltonians
         ``[[0, Ω_i/2], [Ω_i/2, −Δ_i]]``: the non-interacting control
         (``V_ij = 0`` exactly, not a large spacing).
+    phase:
+        Drive phase φ in radians, default 0: a scalar or one value per atom,
+        with the shapes accepted for ``omega`` (``()``, ``(N,)``,
+        ``(batch, N)`` or ``(batch, 1)``).  The drive of atom ``i`` becomes
+        ``Ω_i/2 · (cos φ_i X_i − sin φ_i Y_i) = Ω_i/2 · (e^{iφ_i} |g⟩⟨r|_i
+        + e^{−iφ_i} |r⟩⟨g|_i)``, the form of ``docs/rydberg-model.md`` and of
+        the trainable analog layer (#420); see "Drive phase" in the Notes.
 
     Returns
     -------
     torch.Tensor
-        ``complex128``, on the device of ``delta``.  Shape ``(2^N, 2^N)`` if
+        ``complex128``, on the device of the tensor arguments (see "Devices"
+        in the Notes): that of ``delta`` when it is a tensor, and the CPU
+        when none of the three is a tensor.  Shape ``(2^N, 2^N)`` if
         neither ``omega`` nor ``delta`` has a batch axis, else
         ``(batch, 2^N, 2^N)`` with sample ``b`` built from ``omega[b]`` and
         ``delta[b]``; an argument without a batch axis is shared by all
-        samples.  The imaginary part is zero.
+        samples.  The imaginary part is zero when ``phase`` is 0.
 
     Raises
     ------
     TypeError
         If ``register`` is not an :class:`~hqnn_forge.rydberg.AtomRegister`,
-        or ``omega`` or ``delta`` is complex or boolean.
+        or ``omega``, ``delta`` or ``phase`` is complex or boolean, holds
+        something other than real numbers (``None``, text, other objects), is
+        a list or tuple holding a tensor that requires grad (while grad mode
+        is on) or has a forward-mode tangent, or is a tensor on MPS, which has
+        no ``float64`` (see "Precision" in the Notes).
     ValueError
-        If the register has more than :data:`MAX_ATOMS` atoms; if ``delta``
-        or ``omega`` has another shape than those above or their batch sizes
-        differ (a batch of 1 is not broadcast to another batch size); if
-        either holds a NaN or an infinity; or if ``c6`` is not a finite
-        number.
+        If the register has more than :data:`MAX_ATOMS` atoms; if ``delta``,
+        ``omega`` or ``phase`` is ragged, has another shape than those above
+        or their batch sizes differ (a batch of 1 is not broadcast to another
+        batch size); if any of them holds a NaN or an infinity (an ``int``
+        beyond the ``float64`` range counts as one); if two of them are
+        tensors on different devices, a 0-d CPU tensor excepted (see
+        "Devices" in the Notes); or if ``c6`` is not a finite number (a
+        tensor or NumPy array is not a number).
 
     Notes
     -----
-    * **Precision.**  ``omega`` and ``delta`` are converted to ``float64``
-      whatever their dtype, and the result is ``complex128``.
+    * **Precision.**  ``omega``, ``delta`` and ``phase`` are converted to
+      ``float64`` whatever their dtype, and the result is ``complex128``.
+      MPS has neither, so a tensor on it is refused, naming the argument and
+      ``.cpu()`` (#528).
+    * **Devices.**  ``omega``, ``delta`` and ``phase`` follow torch's rule for
+      one computation (#528): tensors on different devices are refused with
+      a ``ValueError`` naming both, where torch's own error would name
+      neither, and nothing is moved between them unasked.  A 0-d CPU tensor
+      counts as a number, as in torch, so a Python or NumPy number, a list,
+      a NumPy array or a 0-d CPU tensor is moved to the device of the other
+      arguments: ``omega=2.0`` or ``omega=torch.tensor(2.0)`` with a CUDA
+      ``delta`` gives a CUDA matrix, and so does a CUDA ``omega`` with a list
+      ``delta``.  The register's positions are constants on the CPU, so its
+      interaction matrix is copied to that device on every call.  The values
+      do not depend on the device beyond the rounding of its arithmetic,
+      and a derivative reaches each argument on its own device.
     * **Gradients.**  The matrix is linear in ``omega`` and ``delta`` and
-      built with differentiable operations: ``∂H/∂Δ_i = −n_i`` and
-      ``∂H/∂Ω_i = X_i/2`` reach tensors that require them.  The positions and
-      ``c6`` are constants.
+      built with differentiable operations: ``∂H/∂Δ_i = −n_i``,
+      ``∂H/∂Ω_i = (cos φ_i X_i − sin φ_i Y_i)/2`` and
+      ``∂H/∂φ_i = −Ω_i/2 · (sin φ_i X_i + cos φ_i Y_i)`` reach tensors that
+      require them, when each argument is one tensor.  A list of tensors
+      is converted through NumPy, which keeps no derivative: one that would
+      take a derivative along is refused rather than losing it unnoticed
+      (#527), and under ``torch.no_grad()``, where none is recorded, it
+      converts as a list of numbers does.  The positions and ``c6`` are
+      constants.
     * **Batched and unbatched calls agree bit for bit.**  Each diagonal entry
       is accumulated atom by atom in the same order either way, so sample
       ``b`` of a batched call equals the unbatched call on ``omega[b]`` and
       ``delta[b]`` exactly.
-    * **Drive phase.**  With a phase φ the drive term reads
-      ``Ω/2 · Σ_i (cos φ X_i − sin φ Y_i)`` (the trainable analog layer,
-      #420).  This function is the case ``φ = 0``.  Everything after ``delta``
-      is keyword-only, so a ``phase`` argument defaulting to 0 can be added
-      without changing any existing call.
+    * **Drive phase.**  With ``X = |g⟩⟨r| + |r⟩⟨g|`` and
+      ``Y = −i |g⟩⟨r| + i |r⟩⟨g|`` in the basis ``(|g⟩, |r⟩)``::
+
+          cos φ X − sin φ Y = (cos φ + i sin φ) |g⟩⟨r| + (cos φ − i sin φ) |r⟩⟨g|
+                            = e^{iφ} |g⟩⟨r| + e^{−iφ} |r⟩⟨g|
+
+      so the drive entry at ``(k, k XOR 2^(N−1−i))`` is ``Ω_i/2 · e^{iφ_i}``
+      where atom ``i`` is in ``|g⟩`` in the row state ``k`` (``b_i(k) = 0``)
+      and its complex conjugate where it is in ``|r⟩``.  The two entries of a
+      pair are built as one value and its conjugate, so the matrix is
+      Hermitian exactly.  ``φ`` and ``φ + 2π`` give the same matrix; a
+      negative Ω is the phase ``φ + π``.  At ``φ = 0`` the factor is exactly
+      ``1 + 0i`` and the matrix is bit for bit that of a call without
+      ``phase``.
 
     Examples
     --------
@@ -218,8 +312,10 @@ def rydberg_hamiltonian(
             f"{MAX_ATOMS} atoms; got {n} (2^{n} states, 4^{n} matrix entries per sample)."
         )
     c6 = _finite_number(c6, "c6")
+    device = _pulse_device(delta=delta, omega=omega, phase=phase)
     delta = _finite_tensor(delta, "delta")
     omega = _finite_tensor(omega, "omega")
+    phase = _finite_tensor(phase, "phase")
     if delta.ndim not in (1, 2) or delta.shape[-1] != n:
         raise ValueError(
             f"delta must have shape ({n},) or (batch, {n}), one detuning per atom; "
@@ -228,40 +324,52 @@ def rydberg_hamiltonian(
     # The accepted shapes are checked one by one, not by broadcasting: that
     # would also take an omega of shape (1,) for a global one on N > 1 atoms,
     # and a batch of 1 for any other batch size.
-    batch = {int(tensor.shape[0]) for tensor in (omega, delta) if tensor.ndim == 2}
-    atoms_last = (
-        omega.ndim == 0
-        or (omega.ndim == 1 and omega.shape[0] == n)
-        or (omega.ndim == 2 and omega.shape[1] in (1, n))
-    )
-    if not atoms_last or len(batch) > 1:
-        raise ValueError(
-            f"omega must be a scalar or have its atoms on the last axis, with shape ({n},), "
-            f"(batch, {n}) or (batch, 1), and match the batch of delta "
-            f"(shape {tuple(delta.shape)}); got shape {tuple(omega.shape)}. "
-            f"One global omega per sample has shape (batch, 1)."
+    batch = {int(tensor.shape[0]) for tensor in (omega, delta, phase) if tensor.ndim == 2}
+    for name, tensor in (("omega", omega), ("phase", phase)):
+        atoms_last = (
+            tensor.ndim == 0
+            or (tensor.ndim == 1 and tensor.shape[0] == n)
+            or (tensor.ndim == 2 and tensor.shape[1] in (1, n))
         )
-    # Both now (*batch, n) with the atoms last; *batch is () or (batch,).
+        if not atoms_last or len(batch) > 1:
+            raise ValueError(
+                f"{name} must be a scalar or have its atoms on the last axis, with shape "
+                f"({n},), (batch, {n}) or (batch, 1), and match the batch of delta "
+                f"(shape {tuple(delta.shape)}); got shape {tuple(tensor.shape)}. "
+                f"One global {name} per sample has shape (batch, 1)."
+            )
+    # All now (*batch, n) with the atoms last; *batch is () or (batch,).
     shape = (*batch, n)
-    omega = omega.to(delta.device).expand(shape)
-    delta = delta.expand(shape)
+    # .to() is differentiable: a derivative reaches each argument on its own device.
+    omega = omega.to(device).expand(shape)
+    phase = phase.to(device).expand(shape)
+    delta = delta.to(device).expand(shape)
 
     dim = 2**n
-    index = torch.arange(dim, device=delta.device)
-    bits = _bits(n, delta.device)
+    index = torch.arange(dim, device=device)
+    bits = _bits(n, device)
 
     # Detuning: -Σ_i Δ_i b_i(k), accumulated atom by atom.
-    diagonal = torch.zeros(*shape[:-1], dim, dtype=torch.float64, device=delta.device)
+    diagonal = torch.zeros(*shape[:-1], dim, dtype=torch.float64, device=device)
     for i in range(n):
         diagonal = diagonal - delta[..., i, None] * bits[:, i]
     if interactions:
         # Interaction: +Σ_{i<j} V_ij b_i(k) b_j(k); the strict upper triangle is i < j.
-        v = torch.triu(register.interaction_matrix(c6), diagonal=1).to(delta.device)
+        # The register keeps its positions on the CPU; V is copied on every call.
+        v = torch.triu(register.interaction_matrix(c6), diagonal=1).to(device)
         diagonal = diagonal + ((bits @ v) * bits).sum(dim=-1)
 
     h = torch.diag_embed(diagonal.to(torch.complex128))
-    # Drive: Ω_i/2 at (k, k XOR 2^(n-1-i)), the index with atom i's bit flipped.
-    half_omega = (omega / 2).to(torch.complex128)
+    # Drive: Ω_i/2 · e^{iφ_i} at (k, k XOR 2^(n-1-i)), the index with atom i's
+    # bit flipped, where b_i(k) = 0 (|g⟩ in the row), and its conjugate where
+    # b_i(k) = 1.  e^{iφ} = cos φ + i sin φ, exactly 1 + 0i at φ = 0.  The
+    # conjugate of a zero imaginary part is −0.0; 0 − 0.0 is +0.0, and the
+    # real part is kept as is (Ω = −0.0 too), so at φ = 0 even the sign bits
+    # are those of the real matrix.
+    up = (omega / 2) * torch.polar(torch.ones_like(phase), phase)
+    down = torch.complex(up.real, 0.0 - up.imag)
     for i in range(n):
-        h[..., index, index ^ (1 << (n - 1 - i))] = half_omega[..., i, None]
+        h[..., index, index ^ (1 << (n - 1 - i))] = torch.where(
+            bits[:, i] == 0, up[..., i, None], down[..., i, None]
+        )
     return h
