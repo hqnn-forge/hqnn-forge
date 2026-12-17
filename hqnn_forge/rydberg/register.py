@@ -156,33 +156,44 @@ def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
     return int(value)
 
 
-#: The most atoms :meth:`AtomRegister.chain`, :meth:`~AtomRegister.ring` and
-#: :meth:`~AtomRegister.grid` build (#868).  They number the atoms with
-#: ``torch.arange``, which computes its length ``⌈(end − start) / step⌉`` in
-#: ``float64``.  Every integer up to ``2^53`` is a ``float64`` and ``2^53 + 1``
-#: is not: it rounds to ``2^53``, so ``torch.arange(2**53 + 1)`` has one element
-#: too few and ``torch.arange(2**53 + 3)`` one too many.  Further up torch fails
-#: with errors that name no argument: a ``RuntimeError`` where its size
-#: calculation overflows ``int64`` (``2^62`` atoms, ``2^63 − 1``), an
-#: ``OverflowError`` where the count does not convert to one (``2^64``).
-_MOST_ATOMS_BUILT = 2**53
+#: The largest count whose indices ``0, …, count − 1`` are all exact in ``float64``
+#: (#868).  Every integer up to ``2^53`` is a ``float64`` and ``2^53 + 1`` is not:
+#: it rounds to ``2^53``.  :meth:`AtomRegister.chain` and :meth:`~AtomRegister.ring`
+#: number the atoms with ``torch.arange(n, dtype=torch.float64)``, which computes
+#: its values and its length in ``float64``: ``torch.arange(2**53 - 1, 2**53 + 2,
+#: dtype=torch.float64)`` is ``[2^53 − 1, 2^53, 2^53]``, two atoms with one index.
+#: :meth:`~AtomRegister.grid` takes its column and row indices ``c`` and ``r`` as
+#: ``float64``, so the bound holds for ``rows`` and ``cols`` each.
+_MOST_INDICES = 2**53
+
+#: The most atoms whose positions torch holds: an ``(n, 2)`` ``float64`` tensor
+#: has ``16 n`` bytes, and torch refuses a size whose byte count overflows
+#: ``int64`` (``RuntimeError: Storage size calculation overflowed``), so
+#: ``n <= (2^63 − 1) // 16 = 2^59 − 1``.  Only ``grid`` reaches it, with
+#: ``rows · cols`` atoms; ``chain`` and ``ring`` stop at :data:`_MOST_INDICES`.
+_MOST_POSITIONS = (2**63 - 1) // 16
 
 
-def _atoms_built(value: Any, name: str) -> int:
+def _index_count(value: Any, name: str) -> int:
     """
-    ``value`` as an atom count of ``chain``, ``ring`` or ``grid``, or a ``ValueError``.
+    ``value`` as a count of ``chain``, ``ring`` or ``grid``, or a ``ValueError``.
 
-    :func:`_positive_integer`, and at most :data:`_MOST_ATOMS_BUILT` (``2^53``),
-    the largest count ``torch.arange`` makes exactly.  The bound is the
-    constructors' own, set where the count reaches ``torch.arange``: the
-    other counts go through :func:`_positive_integer` alone and keep no upper
-    bound (``n_steps`` at ``gamma = 0`` and ``chunk_size`` take any).
+    :func:`_positive_integer`, and at most :data:`_MOST_INDICES` (``2^53``),
+    so that every atom, row or column has its own ``float64`` index.  Above
+    it two atoms would share an index, and so a position, or torch fails
+    with an error that names no argument: a ``RuntimeError`` where its size
+    calculation overflows ``int64`` (``2^62``, ``2^63 − 1``), an
+    ``OverflowError`` where the count does not convert to one (``2^64``).
+    The bound is the constructors' own, set where the count becomes an
+    index: the other counts go through :func:`_positive_integer` alone and
+    keep no upper bound (``n_steps`` at ``gamma = 0`` and ``chunk_size``
+    take any).
     """
     count = _positive_integer(value, name)
-    if count > _MOST_ATOMS_BUILT:
+    if count > _MOST_INDICES:
         raise ValueError(
-            f"{name} must be at most 2^53 = {_MOST_ATOMS_BUILT}, the largest count "
-            f"torch.arange makes exactly; got {_shown(value)}."
+            f"{name} must be at most 2^53 = {_MOST_INDICES}, the largest count whose "
+            f"indices are exact in float64; got {_shown(value)}."
         )
     return count
 
@@ -383,9 +394,11 @@ class AtomRegister:
     a statement about the atom, not the geometry: the ``C6 / r⁶`` form is a
     long-distance one, and ``docs/rydberg-model.md`` does not use it below
     4 µm.  The register has no upper limit on the number of atoms; the dense
-    Hamiltonian has (:data:`~hqnn_forge.rydberg.MAX_ATOMS`).  :meth:`chain`,
-    :meth:`ring` and :meth:`grid` build at most ``2^53`` atoms, the largest
-    count ``torch.arange``, which numbers them, makes exactly.  What a device
+    Hamiltonian has (:data:`~hqnn_forge.rydberg.MAX_ATOMS`).  :meth:`chain`
+    and :meth:`ring` build at most ``2^53`` atoms, and :meth:`grid` at most
+    ``2^53`` rows and columns: the largest count whose indices are exact in
+    ``float64``.  :meth:`grid` builds at most ``2^59 − 1`` atoms in all, the
+    most whose ``float64`` positions torch holds.  What a device
     allows, a smallest spacing and a region, is reported on request by
     :meth:`device_violations` and never refused here.
 
@@ -458,7 +471,7 @@ class AtomRegister:
             ``spacing`` is not a finite number ``> 0`` (a tensor or NumPy array
             is not a number).
         """
-        n = _atoms_built(n_atoms, "n_atoms")
+        n = _index_count(n_atoms, "n_atoms")
         a = _finite_number(spacing, "spacing", positive=True)
         x = torch.arange(n, dtype=torch.float64) * a
         return cls(torch.stack([x, torch.zeros_like(x)], dim=1))
@@ -496,7 +509,7 @@ class AtomRegister:
             ``spacing`` is not a finite number ``> 0`` (a tensor or NumPy array
             is not a number).
         """
-        n = _atoms_built(n_atoms, "n_atoms")
+        n = _index_count(n_atoms, "n_atoms")
         a = _finite_number(spacing, "spacing", positive=True)
         if n == 1:
             return cls(torch.zeros(1, 2, dtype=torch.float64))
@@ -533,8 +546,9 @@ class AtomRegister:
         Parameters
         ----------
         rows, cols:
-            Number of rows and of columns, each at least 1, with at most
-            ``2^53`` atoms ``rows · cols`` (class Notes).
+            Number of rows and of columns, each at least 1 and at most
+            ``2^53``, with at most ``2^59 − 1`` atoms ``rows · cols`` (class
+            Notes).
         spacing:
             Distance between neighbouring atoms of a row or of a column in
             µm, finite and positive.
@@ -542,23 +556,23 @@ class AtomRegister:
         Raises
         ------
         ValueError
-            If ``rows`` or ``cols`` is not an integer ``>= 1``, ``rows · cols``
-            is above ``2^53`` (the message names ``rows`` or ``cols`` when one
-            alone is), or ``spacing`` is not a finite number ``> 0`` (a tensor
-            or NumPy array is not a number).
+            If ``rows`` or ``cols`` is not an integer ``>= 1`` or is above
+            ``2^53``, ``rows · cols`` is above ``2^59 − 1``, or ``spacing`` is
+            not a finite number ``> 0`` (a tensor or NumPy array is not a
+            number).
 
         Examples
         --------
         >>> AtomRegister.grid(2, 2, spacing=5.0).positions.tolist()
         [[0.0, 0.0], [5.0, 0.0], [0.0, 5.0], [5.0, 5.0]]
         """
-        n_rows = _atoms_built(rows, "rows")
-        n_cols = _atoms_built(cols, "cols")
-        if n_rows * n_cols > _MOST_ATOMS_BUILT:
+        n_rows = _index_count(rows, "rows")
+        n_cols = _index_count(cols, "cols")
+        if n_rows * n_cols > _MOST_POSITIONS:
             raise ValueError(
-                f"rows * cols must be at most 2^53 = {_MOST_ATOMS_BUILT}, the largest count "
-                f"torch.arange makes exactly; got rows={_shown(rows)}, cols={_shown(cols)} "
-                f"({n_rows * n_cols} atoms)."
+                f"rows * cols must be at most 2^59 - 1 = {_MOST_POSITIONS}, the most atoms "
+                f"whose float64 positions torch holds; got rows={_shown(rows)}, "
+                f"cols={_shown(cols)} ({n_rows * n_cols} atoms)."
             )
         a = _finite_number(spacing, "spacing", positive=True)
         k = torch.arange(n_rows * n_cols)

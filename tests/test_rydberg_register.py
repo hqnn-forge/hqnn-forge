@@ -439,13 +439,13 @@ class TestGrid:
             AtomRegister.grid(2, 2, -1.0)
 
 
-#: The end of the refusal of an atom count above ``2^53`` (#868).
-BEYOND_ARANGE = "the largest count torch.arange makes exactly"
+#: The end of the refusal of a count above ``2^53`` (#868).
+INEXACT = "the largest count whose indices are exact in float64"
 
-#: Counts that torch cannot hold, one per way it failed before #868: ``2^62`` and
-#: ``2^63 − 1`` (rounded to ``2^63`` on the way) overflow its size calculation,
-#: ``2^64`` and ``10^30`` its conversion to ``int64``; ``2^53 + 1`` it holds, but
-#: ``torch.arange(2**53 + 1)`` has ``2^53`` elements.
+#: Counts above ``2^53``, one per way torch failed or erred before #868:
+#: ``2^53 + 1`` atoms would be numbered ``…, 2^53, 2^53``; ``2^62`` and ``2^63 − 1``
+#: (rounded to ``2^63`` on the way) overflow its size calculation, ``2^64`` and
+#: ``10^30`` its conversion to ``int64``.
 BEYOND_2_53 = [
     pytest.param(2**53 + 1, id="2^53+1"),
     pytest.param(2**62, id="2^62"),
@@ -456,41 +456,85 @@ BEYOND_2_53 = [
 ]
 
 
-class TestAtomCountsBeyondTorchArange:
+class _Built(Exception):
+    """Raised in place of ``torch.arange`` by :func:`arange_count`, holding the count."""
+
+
+@pytest.fixture
+def arange_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``torch.arange`` raises :class:`_Built` with its first argument: nothing is allocated."""
+
+    def record(end: int, *args: Any, **kwargs: Any) -> torch.Tensor:
+        raise _Built(end)
+
+    monkeypatch.setattr(torch, "arange", record)
+
+
+class TestCountsBeyondWhatTheRegisterBuilds:
     """
-    #868: ``chain``, ``ring`` and ``grid`` refuse more than ``2^53`` atoms, naming the count.
+    #868: ``chain``, ``ring`` and ``grid`` refuse a count they cannot build, naming it.
 
-    They number the atoms with ``torch.arange``, which computes its length in
-    ``float64``: every integer up to ``2^53`` is a ``float64``, ``2^53 + 1``
-    is not and rounds to ``2^53``.  The bound is checked against torch, on
-    the meta device, which allocates nothing.
+    A count above ``2^53`` (``n_atoms``, ``rows``, ``cols``) has indices that
+    ``float64`` does not hold, and ``rows · cols`` above ``2^59 − 1`` atoms
+    has more positions than torch holds.  Both bounds are checked against
+    torch and float64 first, then at the boundary, where the count reaches
+    ``torch.arange`` (replaced, so that nothing is allocated).
     """
 
-    def test_torch_arange_makes_2_53_elements_exactly_and_not_2_53_plus_1(self) -> None:
-        assert torch.arange(2**53, device="meta").numel() == 2**53
-        assert torch.arange(2**53, dtype=torch.float64, device="meta").numel() == 2**53
-        assert torch.arange(2**53 + 1, device="meta").numel() == 2**53  # one short
-        assert torch.arange(2**53 + 3, device="meta").numel() == 2**53 + 4  # one over
-        assert register_module._MOST_ATOMS_BUILT == 2**53
+    def test_float64_holds_the_indices_up_to_2_53_and_not_one_more(self) -> None:
+        assert float(2**53) == 2**53
+        assert float(2**53 + 1) == 2**53
+        # chain's and ring's numbering, at its top: two atoms with the index 2^53.
+        numbered = torch.arange(2**53 - 1, 2**53 + 2, dtype=torch.float64)
+        assert numbered.tolist() == [2**53 - 1, 2**53, 2**53]
+        # Its length is computed in float64 too: 2^53 + 3 rounds to 2^53 + 4.
+        assert torch.arange(2**53, 2**53 + 3, dtype=torch.float64).numel() == 4
+        assert register_module._MOST_INDICES == 2**53
 
-    def test_the_bound_itself_is_accepted(self) -> None:
-        count = register_module._atoms_built(np.int64(2**53), "n_atoms")
-        assert count == 9007199254740992
-        assert type(count) is int
+    def test_torch_holds_2_59_minus_1_positions_and_not_one_more(self) -> None:
+        """An ``(n, 2)`` ``float64`` tensor has ``16 n`` bytes, counted in ``int64``."""
+        assert 16 * (2**59 - 1) <= 2**63 - 1 < 16 * 2**59
+        held = torch.empty((2**59 - 1, 2), dtype=torch.float64, device="meta")
+        assert held.numel() == 2**60 - 2
+        with pytest.raises(RuntimeError, match="Storage size calculation overflowed"):
+            torch.empty((2**59, 2), dtype=torch.float64, device="meta")
+        assert register_module._MOST_POSITIONS == 2**59 - 1
+
+    @pytest.mark.usefixtures("arange_count")
+    @pytest.mark.parametrize(
+        ("build", "count"),
+        [
+            pytest.param(
+                lambda: AtomRegister.chain(np.int64(2**53), 5.0),  # type: ignore[arg-type]
+                2**53,
+                id="chain",
+            ),
+            pytest.param(lambda: AtomRegister.ring(2**53, 5.0), 2**53, id="ring"),
+            pytest.param(lambda: AtomRegister.grid(2**53, 1, 5.0), 2**53, id="grid-rows"),
+            pytest.param(lambda: AtomRegister.grid(1, 2**53, 5.0), 2**53, id="grid-cols"),
+            # 2^59 − 1 = 179951 · 3203431780337, each factor below 2^53.
+            pytest.param(
+                lambda: AtomRegister.grid(179951, 3203431780337, 5.0), 2**59 - 1, id="grid-both"
+            ),
+        ],
+    )
+    def test_the_bounds_themselves_reach_torch(
+        self, build: Callable[[], AtomRegister], count: int
+    ) -> None:
+        with pytest.raises(_Built) as built:
+            build()
+        assert built.value.args == (count,)
+        assert type(built.value.args[0]) is int
 
     @pytest.mark.parametrize("count", BEYOND_2_53)
     def test_chain_names_n_atoms(self, count: Any) -> None:
-        message = (
-            f"n_atoms must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; got {count!r}."
-        )
+        message = f"n_atoms must be at most 2^53 = 9007199254740992, {INEXACT}; got {count!r}."
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             AtomRegister.chain(count, 5.0)
 
     @pytest.mark.parametrize("count", BEYOND_2_53)
     def test_ring_names_n_atoms(self, count: Any) -> None:
-        message = (
-            f"n_atoms must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; got {count!r}."
-        )
+        message = f"n_atoms must be at most 2^53 = 9007199254740992, {INEXACT}; got {count!r}."
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             AtomRegister.ring(count, 5.0)
 
@@ -498,34 +542,33 @@ class TestAtomCountsBeyondTorchArange:
     @pytest.mark.parametrize("count", BEYOND_2_53)
     def test_grid_names_rows_or_cols(self, name: str, count: Any) -> None:
         shape = {"rows": 1, "cols": 1, name: count}
-        message = (
-            f"{name} must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; got {count!r}."
-        )
+        message = f"{name} must be at most 2^53 = 9007199254740992, {INEXACT}; got {count!r}."
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             AtomRegister.grid(shape["rows"], shape["cols"], 5.0)
 
     @pytest.mark.parametrize(
         ("rows", "cols"),
         [
-            pytest.param(2**27, 2**26 + 1, id="2^53+2^27"),
+            pytest.param(2**53, 64, id="2^59"),
+            pytest.param(179951, 3203431780337 + 1, id="2^59-1+179951"),
             pytest.param(2**32, 2**32, id="2^64"),
-            pytest.param(2**53, 2, id="2^54"),
+            pytest.param(2**53, 2**53, id="2^106"),
         ],
     )
     def test_grid_names_both_when_only_their_product_is_too_many(
         self, rows: int, cols: int
     ) -> None:
-        assert rows <= 2**53 and cols <= 2**53 < rows * cols
+        assert rows <= 2**53 and cols <= 2**53 and rows * cols > 2**59 - 1
         message = (
-            f"rows * cols must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; "
-            f"got rows={rows}, cols={cols} ({rows * cols} atoms)."
+            "rows * cols must be at most 2^59 - 1 = 576460752303423487, the most atoms whose "
+            f"float64 positions torch holds; got rows={rows}, cols={cols} ({rows * cols} atoms)."
         )
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             AtomRegister.grid(rows, cols, 5.0)
 
     def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
         message = (
-            f"n_atoms must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; "
+            f"n_atoms must be at most 2^53 = 9007199254740992, {INEXACT}; "
             "got an int of 5001 digits."
         )
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
