@@ -440,10 +440,10 @@ class TestGrid:
 
 
 #: The end of the refusal of a count above ``2^53`` (#868).
-INEXACT = "the largest count whose indices are exact in float64"
+INEXACT = "the largest count up to which every integer is exact in float64"
 
 #: Counts above ``2^53``, one per way torch failed or erred before #868:
-#: ``2^53 + 1`` atoms would be numbered ``…, 2^53, 2^53``; ``2^62`` and ``2^63 − 1``
+#: ``2^53 + 1`` rounds to ``2^53``, one atom too few; ``2^62`` and ``2^63 − 1``
 #: (rounded to ``2^63`` on the way) overflow its size calculation, ``2^64`` and
 #: ``10^30`` its conversion to ``int64``.
 BEYOND_2_53 = [
@@ -474,17 +474,21 @@ class TestCountsBeyondWhatTheRegisterBuilds:
     """
     #868: ``chain``, ``ring`` and ``grid`` refuse a count they cannot build, naming it.
 
-    A count above ``2^53`` (``n_atoms``, ``rows``, ``cols``) has indices that
-    ``float64`` does not hold, and ``rows · cols`` above ``2^59 − 1`` atoms
+    A count above ``2^53`` (``n_atoms``, ``rows``, ``cols``) is not exact in
+    ``float64`` or has indices that are not, and ``rows · cols`` above ``2^59 − 1`` atoms
     has more positions than torch holds.  Both bounds are checked against
     torch and float64 first, then at the boundary, where the count reaches
     ``torch.arange`` (replaced, so that nothing is allocated).
     """
 
-    def test_float64_holds_the_indices_up_to_2_53_and_not_one_more(self) -> None:
+    def test_float64_holds_every_integer_up_to_2_53_and_not_one_more(self) -> None:
         assert float(2**53) == 2**53
         assert float(2**53 + 1) == 2**53
-        # chain's and ring's numbering, at its top: two atoms with the index 2^53.
+        # chain's and ring's numbering, at a count of 2^53 + 1: the end rounds to
+        # 2^53, so arange builds one atom too few (2 here, not 3).
+        assert torch.arange(2**53 - 2, 2**53 + 1, dtype=torch.float64).numel() == 2
+        assert torch.arange(2**53 - 2, 2**53, dtype=torch.float64).numel() == 2
+        # At a count of 2^53 + 2: two atoms with the index 2^53.
         numbered = torch.arange(2**53 - 1, 2**53 + 2, dtype=torch.float64)
         assert numbered.tolist() == [2**53 - 1, 2**53, 2**53]
         # Its length is computed in float64 too: 2^53 + 3 rounds to 2^53 + 4.

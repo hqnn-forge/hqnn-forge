@@ -156,14 +156,19 @@ def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
     return int(value)
 
 
-#: The largest count whose indices ``0, …, count − 1`` are all exact in ``float64``
-#: (#868).  Every integer up to ``2^53`` is a ``float64`` and ``2^53 + 1`` is not:
-#: it rounds to ``2^53``.  :meth:`AtomRegister.chain` and :meth:`~AtomRegister.ring`
-#: number the atoms with ``torch.arange(n, dtype=torch.float64)``, which computes
-#: its values and its length in ``float64``: ``torch.arange(2**53 - 1, 2**53 + 2,
-#: dtype=torch.float64)`` is ``[2^53 − 1, 2^53, 2^53]``, two atoms with one index.
-#: :meth:`~AtomRegister.grid` takes its column and row indices ``c`` and ``r`` as
-#: ``float64``, so the bound holds for ``rows`` and ``cols`` each.
+#: The largest count up to which every integer is exact in ``float64`` (#868):
+#: the count itself and its indices ``0, …, count − 1``.  Every integer up to
+#: ``2^53`` is a ``float64`` and ``2^53 + 1`` is not: it rounds to ``2^53``.
+#: :meth:`AtomRegister.chain` and :meth:`~AtomRegister.ring` number the atoms
+#: with ``torch.arange(n, dtype=torch.float64)``, which computes its length
+#: from ``n`` and its values in ``float64``.  ``n = 2^53 + 1`` gives one atom
+#: too few: ``torch.arange(2**53 - 2, 2**53 + 1, dtype=torch.float64)`` has 2
+#: elements, not 3.  From ``n = 2^53 + 2`` two atoms share an index:
+#: ``torch.arange(2**53 - 1, 2**53 + 2, dtype=torch.float64)`` is
+#: ``[2^53 − 1, 2^53, 2^53]``.  :meth:`~AtomRegister.grid` takes its column and
+#: row indices ``c < cols`` and ``r < rows`` as ``float64``, which alone would
+#: allow ``2^53 + 1``; it keeps the bound for ``rows`` and ``cols`` each, so
+#: that ``grid(1, n, a)`` stays ``chain(n, a)``.
 _MOST_INDICES = 2**53
 
 #: The most atoms whose positions torch holds: an ``(n, 2)`` ``float64`` tensor
@@ -179,9 +184,11 @@ def _index_count(value: Any, name: str) -> int:
     ``value`` as a count of ``chain``, ``ring`` or ``grid``, or a ``ValueError``.
 
     :func:`_positive_integer`, and at most :data:`_MOST_INDICES` (``2^53``),
-    so that every atom, row or column has its own ``float64`` index.  Above
-    it two atoms would share an index, and so a position, or torch fails
-    with an error that names no argument: a ``RuntimeError`` where its size
+    so that the count and every index below it are exact in ``float64``.
+    Above it ``chain`` and ``ring`` would build one atom too few
+    (``2^53 + 1``) or two atoms with one index, and so one position (from
+    ``2^53 + 2``), or torch fails with an error that names no argument: a
+    ``RuntimeError`` where its size
     calculation overflows ``int64`` (``2^62``, ``2^63 − 1``), an
     ``OverflowError`` where the count does not convert to one (``2^64``).
     The bound is the constructors' own, set where the count becomes an
@@ -192,8 +199,8 @@ def _index_count(value: Any, name: str) -> int:
     count = _positive_integer(value, name)
     if count > _MOST_INDICES:
         raise ValueError(
-            f"{name} must be at most 2^53 = {_MOST_INDICES}, the largest count whose "
-            f"indices are exact in float64; got {_shown(value)}."
+            f"{name} must be at most 2^53 = {_MOST_INDICES}, the largest count up to "
+            f"which every integer is exact in float64; got {_shown(value)}."
         )
     return count
 
@@ -396,8 +403,8 @@ class AtomRegister:
     4 µm.  The register has no upper limit on the number of atoms; the dense
     Hamiltonian has (:data:`~hqnn_forge.rydberg.MAX_ATOMS`).  :meth:`chain`
     and :meth:`ring` build at most ``2^53`` atoms, and :meth:`grid` at most
-    ``2^53`` rows and columns: the largest count whose indices are exact in
-    ``float64``.  :meth:`grid` builds at most ``2^59 − 1`` atoms in all, the
+    ``2^53`` rows and columns: the largest count up to which every integer
+    is exact in ``float64``.  :meth:`grid` builds at most ``2^59 − 1`` atoms in all, the
     most whose ``float64`` positions torch holds.  What a device
     allows, a smallest spacing and a region, is reported on request by
     :meth:`device_violations` and never refused here.

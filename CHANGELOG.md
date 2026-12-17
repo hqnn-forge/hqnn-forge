@@ -1360,10 +1360,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule; its `raw_constant_columns`, `feature_constant_columns` and every other number are
   unchanged (#524, #615, #877)
 - `AtomRegister.chain`, `ring` and `grid` refuse an `n_atoms`, `rows` or `cols` above `2^53`,
-  the largest count whose indices are exact in `float64`, and a grid of more than `2^59 - 1`
-  atoms, the most whose positions torch holds, with the documented `ValueError` naming the
-  count (`rows * cols` for the latter). `10**30` raised torch's `OverflowError` and `2**62` its
-  `RuntimeError`, which named no argument; the other counts keep no upper bound (#868, #885)
+  the largest count up to which every integer is exact in `float64`, and a grid of more than
+  `2^59 - 1` atoms, the most whose positions torch holds, with the documented `ValueError`
+  naming the count (`rows * cols` for the latter). `10**30` raised torch's `OverflowError` and
+  `2**62` its `RuntimeError`, which named no argument; the other counts keep no upper bound
+  (#868, #885)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
