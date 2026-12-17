@@ -439,6 +439,122 @@ class TestGrid:
             AtomRegister.grid(2, 2, -1.0)
 
 
+#: The end of the refusal of an atom count above ``2^53`` (#868).
+BEYOND_ARANGE = "the largest count torch.arange makes exactly"
+
+#: Counts that torch cannot hold, one per way it failed before #868: ``2^62`` and
+#: ``2^63 − 1`` (rounded to ``2^63`` on the way) overflow its size calculation,
+#: ``2^64`` and ``10^30`` its conversion to ``int64``; ``2^53 + 1`` it holds, but
+#: ``torch.arange(2**53 + 1)`` has ``2^53`` elements.
+BEYOND_2_53 = [
+    pytest.param(2**53 + 1, id="2^53+1"),
+    pytest.param(2**62, id="2^62"),
+    pytest.param(2**63 - 1, id="2^63-1"),
+    pytest.param(np.uint64(2**64 - 1), id="np.uint64(2^64-1)"),
+    pytest.param(2**64, id="2^64"),
+    pytest.param(10**30, id="10^30"),
+]
+
+
+class TestAtomCountsBeyondTorchArange:
+    """
+    #868: ``chain``, ``ring`` and ``grid`` refuse more than ``2^53`` atoms, naming the count.
+
+    They number the atoms with ``torch.arange``, which computes its length in
+    ``float64``: every integer up to ``2^53`` is a ``float64``, ``2^53 + 1``
+    is not and rounds to ``2^53``.  The bound is checked against torch, on
+    the meta device, which allocates nothing.
+    """
+
+    def test_torch_arange_makes_2_53_elements_exactly_and_not_2_53_plus_1(self) -> None:
+        assert torch.arange(2**53, device="meta").numel() == 2**53
+        assert torch.arange(2**53, dtype=torch.float64, device="meta").numel() == 2**53
+        assert torch.arange(2**53 + 1, device="meta").numel() == 2**53  # one short
+        assert torch.arange(2**53 + 3, device="meta").numel() == 2**53 + 4  # one over
+        assert register_module._MOST_ATOMS_BUILT == 2**53
+
+    def test_the_bound_itself_is_accepted(self) -> None:
+        count = register_module._atoms_built(np.int64(2**53), "n_atoms")
+        assert count == 9007199254740992
+        assert type(count) is int
+
+    @pytest.mark.parametrize("count", BEYOND_2_53)
+    def test_chain_names_n_atoms(self, count: Any) -> None:
+        message = (
+            f"n_atoms must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; got {count!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.chain(count, 5.0)
+
+    @pytest.mark.parametrize("count", BEYOND_2_53)
+    def test_ring_names_n_atoms(self, count: Any) -> None:
+        message = (
+            f"n_atoms must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; got {count!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.ring(count, 5.0)
+
+    @pytest.mark.parametrize("name", ["rows", "cols"])
+    @pytest.mark.parametrize("count", BEYOND_2_53)
+    def test_grid_names_rows_or_cols(self, name: str, count: Any) -> None:
+        shape = {"rows": 1, "cols": 1, name: count}
+        message = (
+            f"{name} must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; got {count!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.grid(shape["rows"], shape["cols"], 5.0)
+
+    @pytest.mark.parametrize(
+        ("rows", "cols"),
+        [
+            pytest.param(2**27, 2**26 + 1, id="2^53+2^27"),
+            pytest.param(2**32, 2**32, id="2^64"),
+            pytest.param(2**53, 2, id="2^54"),
+        ],
+    )
+    def test_grid_names_both_when_only_their_product_is_too_many(
+        self, rows: int, cols: int
+    ) -> None:
+        assert rows <= 2**53 and cols <= 2**53 < rows * cols
+        message = (
+            f"rows * cols must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; "
+            f"got rows={rows}, cols={cols} ({rows * cols} atoms)."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.grid(rows, cols, 5.0)
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        message = (
+            f"n_atoms must be at most 2^53 = 9007199254740992, {BEYOND_ARANGE}; "
+            "got an int of 5001 digits."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.chain(10**5000, 5.0)
+
+    def test_the_other_counts_keep_no_upper_bound(self) -> None:
+        """
+        The bound is the register's, not ``_positive_integer``'s (#868).
+
+        At ``gamma = 0`` the evolution is exact and does not use ``n_steps``,
+        and a ``chunk_size`` above the batch is one chunk: both give the
+        features they give without the count, bit for bit, at ``10^30``.
+        """
+        assert register_module._positive_integer(10**30, "n_steps") == 10**30
+        omega = OMEGA_REF
+        register = AtomRegister.chain(2, AtomRegister.blockade_radius(DEFAULT_C6, omega))
+        X = torch.tensor([[1.0, -1.0], [0.5, 2.0]], dtype=torch.float64)
+
+        def features(n_steps: int | None, chunk_size: int | None) -> torch.Tensor:
+            feature_map = RydbergFeatureMap(
+                register, PulseEncoding(2, omega=omega), c6=DEFAULT_C6, gamma=0.0, n_steps=n_steps
+            )
+            return feature_map.transform(X, chunk_size=chunk_size)
+
+        exact = features(None, None)
+        assert torch.equal(features(10**30, None), exact)
+        assert torch.equal(features(None, 10**30), exact)
+
+
 class TestInteractionMatrix:
     def test_a_3_4_5_triangle_by_hand(self) -> None:
         """Distances 3, 4 and 5 µm: ``V = C6 / 729``, ``C6 / 4096``, ``C6 / 15625``."""
