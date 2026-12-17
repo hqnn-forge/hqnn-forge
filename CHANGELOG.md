@@ -1359,6 +1359,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports it and `standardise_with_centred_columns` instead of keeping its own copy of the
   rule; its `raw_constant_columns`, `feature_constant_columns` and every other number are
   unchanged (#524, #615, #877)
+- `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
+  before any data is loaded, instead of failing with a traceback after the credit-card CSV
+  is loaded (#676, #679)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
