@@ -670,3 +670,14 @@ APA.
 - Henriet et al. (2020) — *Quantum computing with neutral atoms*
 - Fisher (1936) — *The use of multiple measurements in taxonomic problems*
 - Roy & Vetterli (2007) — *The effective rank: a measure of effective dimensionality*
+
+---
+
+## Ethical Notice
+
+hqnn-forge is intended to support responsible academic, educational, and civilian research into
+hybrid quantum-classical machine learning. The maintainers ask users and contributors to refrain
+from military, surveillance and dual-use applications. Please read our
+[Ethical Notice](https://github.com/hqnn-forge/hqnn-forge/blob/main/ETHICAL_NOTICE.md) for the
+project's intended uses, contributor principles, and ethical expectations. It is not a licence:
+the software remains licensed under Apache 2.0.
