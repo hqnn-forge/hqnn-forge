@@ -87,6 +87,33 @@ class TestByHand:
         result = standardise_features(column[:, None], rows)
         np.testing.assert_array_equal(result[:, 0], [1.0, -1.0, 0.0])
 
+    @pytest.mark.parametrize("k", [1, 2, 3])
+    def test_up_to_three_ulps_either_side_on_two_rows_is_only_centred(self, k: int) -> None:
+        """
+        ``1.5 ± k · 2⁻⁵²`` on two rows: mean 1.5 and variance ``k² · 2⁻¹⁰⁴``
+        exactly, at most the bound ``(9 + 2 k² ε) · 2⁻¹⁰⁴`` for ``k ≤ 3`` (``k = 4``
+        above is scaled).  Without the factor 2 of the mean-error term the bound
+        would be ``2.25 · 2⁻¹⁰⁴`` and ``k = 2`` would be scaled to ``±1``.
+        """
+        column = np.array([1.5 + k * ULP, 1.5 - k * ULP, 1.5])
+        rows = np.array([0, 1])
+        assert column[rows].var() == k**2 * ULP**2 <= _bound(2, 1.5, k**2 * ULP**2)
+        result = standardise_with_centred_columns(column[:, None], rows)
+        np.testing.assert_array_equal(result.features[:, 0], [k * ULP, -k * ULP, 0.0])
+        assert result.centred_columns == [0]
+
+    def test_a_column_of_zeros_and_a_single_fitting_row_are_only_centred(self) -> None:
+        # Column 0 is 0 on the fitting rows: μ = 0, σ = 0 and the bound is 0 as well,
+        # so the comparison must be "at most", or the column is divided by 0.
+        features = np.array([[0.0, 1.0], [0.0, 3.0], [2.0, 5.0]])
+        result = standardise_with_centred_columns(features, np.array([0, 1]))
+        np.testing.assert_array_equal(result.features, [[0.0, -1.0], [0.0, 1.0], [2.0, 3.0]])
+        assert result.centred_columns == []
+        # One fitting row: every column has σ = 0 there and is only centred on it.
+        one = standardise_with_centred_columns(features, np.array([2]))
+        np.testing.assert_array_equal(one.features, features - features[2])
+        assert one.centred_columns == []
+
     def test_the_column_means_are_summed_pairwise(self) -> None:
         # 5000 copies of one float64 next to a second column: summed row by row,
         # the mean of column 0 is off by about 1.8e-5, above the pairwise bound,
