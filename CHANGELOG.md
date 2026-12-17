@@ -1346,13 +1346,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It used to be divided by that σ, which made its rounding noise a feature of unit variance in
   both models' training. Other columns are standardised to within rounding of before: the
   column sums are now pairwise, which makes the mean more accurate, and the float64 values
-  differ by the rounding error of the old row-by-row mean, which grows with `|μ|/σ` (in random
+  differ by the rounding error of the old row-by-row sums, which grows with `|μ|/σ` (in random
   columns up to about 10⁻¹⁴ at `|μ|/σ` = 1 and 10⁻⁸ at 10⁶). The float32 inputs the models
   train on, and so the results, stay the same except where such a difference crosses a
   float32 rounding boundary: rare, and mostly in columns whose mean is large against their
-  spread (`|μ|/σ` above about 10³). There a share of the inputs moves (on 200 to 10⁴ rows,
-  0.003 to 0.02 % at 10³ and 2 to 9 % at 10⁶), each by one float32 step, or by at most 3·10⁻⁸
-  if it is smaller than ½, and the results can change too. On the datasets checked, the
+  spread (`|μ|/σ` above about 10³). There a share of the inputs moves (on 200 to 10⁴ rows, up
+  to 0.02 % at 10³ and 2 to 9 % at 10⁶), each by one float32 step, or by at most 3·10⁻⁸ if it
+  is smaller than ½, and the results can change too. On the datasets checked, the
   seeded test runs included, they are unchanged.
   `examples/does_the_quantum_layer_help.py` imports the function from the library instead of
   from the Rydberg benchmark script, so it runs on its own, and the Rydberg benchmark script
