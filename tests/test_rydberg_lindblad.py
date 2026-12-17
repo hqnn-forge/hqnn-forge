@@ -97,9 +97,13 @@ def checked_evolve(
     # in every step, so the trace drifts by a few 1e-16 per step (measured:
     # −4e-16), not as a random walk.  ``evolve`` documents up to 1.4e-15 per step;
     # two atoms at V = γ = 100 Ω drift by 1.1e-15 per step over 10 096 steps.
+    # The budget is this call's steps, so the drift is counted from the trace of
+    # ``rho0``: a chained ``rho0`` already carries the drift of the calls before
+    # it, which their own checks bounded (#881).
     steps_taken = (n_steps or 0) if gamma > 0 else 0
     drift = 1e-12 + 2e-15 * steps_taken
-    assert torch.allclose(trace, torch.ones_like(trace), rtol=0, atol=drift)
+    start = 1.0 if rho0 is None else rho0.diagonal(dim1=-2, dim2=-1).sum(dim=-1).to(C128)
+    assert torch.allclose(trace, torch.ones_like(trace) * start, rtol=0, atol=drift)
     assert torch.allclose(rho, rho.mH, rtol=0, atol=1e-12)
     # eigvalsh reads one triangle only; Hermiticity was asserted just above
     assert torch.linalg.eigvalsh(rho).min().item() >= -1e-12
