@@ -675,10 +675,31 @@ class TestRealOldCheckpoint:
             "init_std",
         ):
             assert added in message
+        # Both outputs are float32 evaluations of the same model, the file's by the
+        # old tree and this one by today's torch, so they agree to round-off only,
+        # and that scales with the head's terms, not with a fixed 1e-6: the parallel
+        # model's outputs reach 5.3, where 1e-6 is 2 ulps (bit for bit under torch
+        # 2.15; 2 ulps under 2.16 here, 3 on a CI runner).  The head computes
+        # y = b + Σ_j w_j h_j over n features; with |δh_j| <= η·max(1, |h_j|) its
+        # float32 error is at most (γ_{n+1} + η)·S, S = |b| + Σ_j |w_j|·max(1, |h_j|).
+        # n + 1 <= 8 gives γ_{n+1} ≈ 8ε, and η <= 8ε covers the features (measured
+        # against float64: at most 4.6ε, under torch 2.15 and 2.16), so two
+        # evaluations differ by at most 2·(8 + 8)·ε·S = 32 ε S.  The outputs were
+        # 1.5 ε S apart at most (32 ε S is at most 3e-5); back-filling
+        # embedding_rotation="Y" instead of "X" moves them by 0.2 to 0.6.
+        head = model.head
+        assert isinstance(head, torch.nn.Linear)
+        head_inputs: list[torch.Tensor] = []
+        hook = head.register_forward_hook(lambda _m, args, _out: head_inputs.append(args[0]))
         with torch.no_grad():
-            torch.testing.assert_close(
-                model(expected["inputs"]), expected[name], rtol=0, atol=1e-6
-            )
+            actual = model(expected["inputs"])
+            hook.remove()
+            (features,) = head_inputs
+            scale = head.bias.abs() + features.abs().clamp(min=1) @ head.weight.abs().T
+        bound = 32 * torch.finfo(torch.float32).eps * scale
+        error = (actual - expected[name]).abs()
+        assert actual.shape == expected[name].shape
+        assert (error <= bound).all(), (error / bound).max().item()
 
     def test_the_files_predate_known_args(self) -> None:
         payload = torch.load(DATA / "checkpoint_pre159_hybrid_angle.pt", weights_only=True)
