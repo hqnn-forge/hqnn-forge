@@ -1,4 +1,3 @@
-from hqnn_forge.noise import validate_noise
 """
 examples/benchmark.py
 =====================
@@ -31,6 +30,7 @@ from hqnn_forge.benchmark import run_benchmark, write_csv
 from hqnn_forge.data import load_credit_card_fraud
 from hqnn_forge.diagnostics import stratified_subsample_indices
 from hqnn_forge.models import HybridBinaryClassifier
+from hqnn_forge.noise import validate_noise
 
 
 def synthetic(n: int = 1000, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
@@ -47,6 +47,18 @@ def stratified_subset(
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     At most ``max_rows`` rows, drawn per class so the positive rate is kept.
+
+    The rows of :func:`~hqnn_forge.diagnostics.stratified_subsample_indices`
+    (largest-remainder quotas, exactly ``max_rows`` rows, every class
+    present), in their original order; all rows if there are no more than
+    ``max_rows``.  These are the rows the per-class rounding
+    ``round(max_rows · share)`` it replaces (#541) drew with the same seed
+    whenever that rounding kept ``max_rows`` rows and both classes and the
+    two quotas ``max_rows · share`` did not both end in exactly ½, as on
+    the credit-card data (492 frauds in 284,807 rows) at ``--max-rows``
+    1000, 5000, 20,000 (the default) and 50,000.  On such a tie ``round``
+    went to the even count, the quotas go to the lower label: classes of
+    5 and 3 rows at ``max_rows=4`` kept 2 and 2 and now keep 3 and 1.
     """
     keep = stratified_subsample_indices(y, max_rows, seed=seed)
     if keep.size == y.size:
@@ -93,12 +105,11 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"argument --layers: must be an integer >= 1; got {args.layers}")
     if args.seeds < 1:
         parser.error(f"argument --seeds: must be an integer >= 1; got {args.seeds}")
-    if args.noise is not None:
-        for p in args.noise:
-            try:
-                validate_noise(p, "all", p_name="--noise")
-            except ValueError as exc:
-                parser.error(str(exc))
+    for p in args.noise or ():
+        try:
+            validate_noise(p, "all", p_name="level")
+        except ValueError as exc:
+            parser.error(f"argument --noise: {exc}")
 
     datasets = {"synthetic": synthetic()}
     if args.credit_card:
@@ -142,8 +153,18 @@ def main(argv: list[str] | None = None) -> None:
     for row in result.noise:
         print(
             f"{row['dataset']}: noise p = {row['noise_level']:.2f}: hybrid MCC "
-            f"{row['hybrid_mcc_mean']:.3f} vs control {row['noise_level']:.2f}..."
+            f"{row['hybrid_mcc_mean']:.3f} vs control {row['control_mcc_mean']:.3f}, "
+            f"p(hybrid better) = {row['p_hybrid_better']:.4f}"
         )
+    for dataset, summary in result.noise_summary.items():
+        if not summary["better_noiseless"]:
+            print(f"{dataset}: the hybrid is not significantly better even without noise.")
+        elif summary["lost_at"] is None:
+            print(f"{dataset}: the hybrid stays significantly better across the sweep.")
+        else:
+            print(
+                f"{dataset}: the hybrid stops being significantly better at p = {summary['lost_at']}."
+            )
     if args.csv:
         write_csv(result.records, args.csv)
         print(f"written to {args.csv}")
