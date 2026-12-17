@@ -1344,9 +1344,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
   It used to be divided by that σ, which made its rounding noise a feature of unit variance in
-  both models' training. Results change only on datasets with such a column. On other columns the float64
-  values can differ in the last bits (the column sums are now pairwise), and the float32
-  inputs the models train on were identical on every dataset checked.
+  both models' training. Other columns are standardised to within rounding of before: the
+  column sums are now pairwise, which makes the mean more accurate, and the float64 values
+  differ in the last bits. The float32 inputs the models train on, and so the results, stay
+  the same except where such a difference crosses a float32 rounding boundary: rare, and
+  mostly in columns whose mean is large against their spread (`|μ|/σ` above about 10³),
+  where a share of the inputs moves by one float32 step and the results can change too. On
+  the datasets checked, the seeded test runs included, they are unchanged.
   `examples/does_the_quantum_layer_help.py` imports the function from the library instead of
   from the Rydberg benchmark script, so it runs on its own, and the Rydberg benchmark script
   imports it and `standardise_with_centred_columns` instead of keeping its own copy of the
