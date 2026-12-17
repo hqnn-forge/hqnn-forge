@@ -43,7 +43,12 @@ from hqnn_forge.utils import load_checkpoint, save_checkpoint
 N_QUBITS = 3
 P = 0.2
 Z = 5.0
+# Slack for round-off, which the spread of the draws does not measure (see
+# test_mean_gradient).  Both are far below Z times the standard error of every
+# entry the sampling spreads (the smallest standard error here is above 1e-4),
+# so neither decides an entry that is random.
 FLOAT32_ATOL = 1e-6
+FLOAT64_ATOL = 1e-12
 CPU: dict[str, Any] = {"device_name": "default.qubit", "diff_method": "backprop"}
 # Every encoding layer; the amplitude one takes N_QUBITS features, padded.
 LAYERS = [
@@ -92,13 +97,12 @@ def _draws(layer: Any, x: torch.Tensor, n: int) -> torch.Tensor:
     return out.reshape(n, *x.shape[:1], -1)
 
 
-def _assert_mean_within(draws: torch.Tensor, exact: torch.Tensor) -> None:
+def _assert_mean_within(
+    draws: torch.Tensor, exact: torch.Tensor, atol: float = FLOAT32_ATOL
+) -> None:
     mean = draws.mean(0)
     se = draws.std(0) / draws.shape[0] ** 0.5
-    # FLOAT32_ATOL covers entries whose spread is round-off: a parameter that
-    # cannot reach the readout has gradient 0 in every draw, up to float32
-    # error of order 1e-8, and a standard error of the same order.
-    ok = (mean - exact.to(mean.dtype)).abs() <= Z * se + FLOAT32_ATOL
+    ok = (mean - exact.to(mean.dtype)).abs() <= Z * se + atol
     assert ok.all(), (mean - exact).abs() / se
 
 
@@ -226,9 +230,20 @@ class TestMatchesTheDensityMatrix:
         # The loss gradient of one draw is an unbiased estimate of the density
         # gradient.  Chunks of draws give independent gradient estimates, whose
         # spread is the standard error of their mean.
+        #
+        # In float64, because three entries are not random: the last RZ on each
+        # wire (entries 11, 14 and 17) stands right before the ⟨Z⟩ readout, so
+        # its gradient is 0 in every draw and only round-off is left.  That
+        # round-off is a bias rather than noise: at position="end" every draw's
+        # gradient is ± the clean one, so it does not average out, and the
+        # standard error, of the same size as the spread of the round-off, does
+        # not cover it.  In float32 it reached 1.2e-6 (amplitude, "end", with
+        # torch 2.16; 8e-7 with 2.15), at the mercy of the order the kernels sum
+        # in.  In float64 it is at most 5e-15 with either, 200 times below
+        # FLOAT64_ATOL.  The draws do not depend on the dtype.
         layer = _layer(cls, noise_level=P, noise_position=position, noise_method="trajectories")
-        layer.train()
-        x = _x()
+        layer = layer.to(torch.float64).train()
+        x = _x().to(torch.float64)
         density = training_noise_qnode(
             layer.qlayer.qnode, N_QUBITS, P, position, channel="depolarizing"
         )
@@ -244,7 +259,8 @@ class TestMatchesTheDensityMatrix:
             out = layer(x.repeat(per_chunk, 1))
             (g,) = torch.autograd.grad(out.sum() / per_chunk, w)
             grads.append(g.detach())
-        _assert_mean_within(torch.stack(grads), exact)
+        assert out.dtype == torch.float64
+        _assert_mean_within(torch.stack(grads), exact, atol=FLOAT64_ATOL)
 
 
 @pytest.mark.parametrize("cls", LAYERS)
