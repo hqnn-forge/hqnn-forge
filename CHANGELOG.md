@@ -1359,6 +1359,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports it and `standardise_with_centred_columns` instead of keeping its own copy of the
   rule; its `raw_constant_columns`, `feature_constant_columns` and every other number are
   unchanged (#524, #615, #877)
+- `AtomRegister.chain`, `ring` and `grid` refuse more than `2^53` atoms with the documented
+  `ValueError` naming `n_atoms`, `rows` or `cols` (or both, when only `rows * cols` is too
+  large), where `10**30` raised torch's `OverflowError` and `2**62` its `RuntimeError`, which
+  named no argument. `2^53` is the largest count `torch.arange`, which numbers the atoms, makes
+  exactly; the other counts keep no upper bound (#868, #885)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
