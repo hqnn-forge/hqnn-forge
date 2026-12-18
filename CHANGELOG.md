@@ -1359,6 +1359,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports it and `standardise_with_centred_columns` instead of keeping its own copy of the
   rule; its `raw_constant_columns`, `feature_constant_columns` and every other number are
   unchanged (#524, #615, #877)
+- `Settings` of `examples/benchmark_rydberg_features.py` refuses an `omega` or `c6` that is not
+  a finite number > 0 (NaN, `inf`, `True`, 0 or below), an `n_steps` or `n_samples` that is
+  not an integer >= 1 (NaN, a float, `True`, 0) and a `random_state` or `separation_seed`
+  that is not an integer >= 0 (`--seed -1`), with a `ValueError` naming the setting and the
+  value. `omega=0` raised a `ZeroDivisionError`, a NaN or negative `omega` or `c6` failed only
+  once the first grid point's register or pulse was built, `n_steps` was checked only at a
+  grid point with `γ > 0`, `n_samples` only when the positive control was drawn and the seeds
+  only where a generator was made from them (#871, #886)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

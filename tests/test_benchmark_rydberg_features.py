@@ -651,6 +651,73 @@ class TestGrid:
                 dict(gamma_over_omega=(-0.1,)),
                 "gamma_over_omega needs finite values >= 0; got (-0.1,).",
             ),
+            # #871: omega and c6 finite and > 0: NaN, inf (the float a real field refuses), True,
+            # a value below the bound and a string
+            (
+                dict(omega=math.nan),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got nan.",
+            ),
+            (
+                dict(omega=math.inf),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got inf.",
+            ),
+            (
+                dict(omega=True),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got True.",
+            ),
+            (
+                dict(omega=0.0),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got 0.0.",
+            ),
+            (
+                dict(omega=-1.0),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got -1.0.",
+            ),
+            (
+                dict(omega="1.0"),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got '1.0'.",
+            ),
+            (
+                dict(c6=math.nan),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got nan.",
+            ),
+            (
+                dict(c6=math.inf),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got inf.",
+            ),
+            (
+                dict(c6=True),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got True.",
+            ),
+            (
+                dict(c6=0.0),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got 0.0.",
+            ),
+            (
+                dict(c6=-1.0),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got -1.0.",
+            ),
+            (
+                dict(c6="1.0"),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got '1.0'.",
+            ),
+            # #871: n_steps and n_samples counts >= 1, the seeds integers >= 0
+            (dict(n_steps=math.nan), "n_steps must be >= 1; got nan."),
+            (dict(n_steps=2.5), "n_steps must be >= 1; got 2.5."),
+            (dict(n_steps=True), "n_steps must be >= 1; got True."),
+            (dict(n_steps=0), "n_steps must be >= 1; got 0."),
+            (dict(n_samples=math.nan), "n_samples must be >= 1; got nan."),
+            (dict(n_samples=2.5), "n_samples must be >= 1; got 2.5."),
+            (dict(n_samples=True), "n_samples must be >= 1; got True."),
+            (dict(n_samples=0), "n_samples must be >= 1; got 0."),
+            (dict(random_state=math.nan), "random_state must be an integer >= 0; got nan."),
+            (dict(random_state=2.5), "random_state must be an integer >= 0; got 2.5."),
+            (dict(random_state=True), "random_state must be an integer >= 0; got True."),
+            (dict(random_state=-1), "random_state must be an integer >= 0; got -1."),
+            (dict(separation_seed=math.nan), "separation_seed must be an integer >= 0; got nan."),
+            (dict(separation_seed=2.5), "separation_seed must be an integer >= 0; got 2.5."),
+            (dict(separation_seed=True), "separation_seed must be an integer >= 0; got True."),
+            (dict(separation_seed=-1), "separation_seed must be an integer >= 0; got -1."),
         ],
     )
     def test_refused_settings_name_the_setting_and_the_value(
@@ -660,7 +727,10 @@ class TestGrid:
         #540, #605: values ``train_model`` or Adam would take late, or not at all, are refused
         here.  #638: so are counts that torch, PennyLane or scikit-learn would refuse late, a
         ``bool`` taken as a count, and grid values that the feature map refuses only once
-        their grid point is reached.
+        their grid point is reached.  #871: so are an ``omega`` or ``c6`` that the register's
+        spacing, the pulse or the device preset would refuse, or fail on, only at the first grid
+        point, and a solver step count, sample count or seed that is checked only where it is
+        used.
         """
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             bench.Settings(**changes)
@@ -725,6 +795,10 @@ class TestGrid:
             ("n_trials", np.int64(1)),
             ("inner_folds", np.int64(2)),
             ("max_separation_rows", np.int64(500)),
+            ("n_steps", np.int64(50)),
+            ("n_samples", np.int64(200)),
+            ("random_state", np.int64(3)),
+            ("separation_seed", np.int64(4)),
         ],
     )
     def test_numpy_integer_counts_are_accepted(self, key: str, value: np.int64) -> None:
