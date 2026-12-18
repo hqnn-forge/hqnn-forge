@@ -1340,6 +1340,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cache refuses a directory with a message that names `--no-cache`, and `--prune-cache`
   refuses to prune. An edit of the script between Python reading it and the first digest is
   still not seen (#574, #875)
+- `examples/benchmark_rydberg_features.py` read the versions and distributions in its feature
+  cache's key when the cache was built, after the datasets had loaded, so an upgrade installed
+  in between (a `uv sync` in another terminal while the datasets load, say) filed the features
+  of the modules the process had imported under the new versions, and the next run, which
+  has them, read those entries as hits. They are now read once while the script is imported,
+  after its imports and beside the code digest, and the cache keys by those. An upgrade
+  installed while the imports run, and one of a distribution imported only during the run
+  (sympy, mpmath, triton), are still not seen; #887 tracks them (#874, #888)
 - `run_benchmark` standardises every fold and every tuning trial with
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
