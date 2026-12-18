@@ -1366,7 +1366,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value. `omega=0` raised a `ZeroDivisionError`, a NaN or negative `omega` or `c6` failed only
   once the first grid point's register or pulse was built, `n_steps` was checked only at a
   grid point with `γ > 0`, `n_samples` only when the positive control was drawn and the seeds
-  only where a generator was made from them (#871)
+  only where a generator was made from them (#871, #886)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
