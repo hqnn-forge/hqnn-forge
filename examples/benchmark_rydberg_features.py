@@ -886,13 +886,14 @@ computed once and stored under ``--cache-dir``, keyed by the SHA-256
   that :func:`hqnn_forge.experiment.compare_environment` compares, i.e. the
   Python version and implementation, the version of ``hqnn_forge`` and those
   of PennyLane, pennylane-lightning, torch, NumPy, scikit-learn and SciPy
-  (:func:`key_environment`);
+  (:func:`key_environment`), read once while this script is imported, after
+  its imports (:data:`ENVIRONMENT`, #874);
 * ``code``: a SHA-256 over the name and content of every ``*.py`` file of
   the installed ``hqnn_forge`` package and of this script
   (:func:`code_fingerprint`);
 * ``distributions``: the name and version of every installed distribution
-  (:func:`installed_distributions`, #542), read when the cache is built, as
-  the environment is.
+  (:func:`installed_distributions`, #542), read when the environment is
+  (:data:`DISTRIBUTIONS`).
 
 A later request with the same inputs and settings under the same versions
 and code (another head, another tuning trial, a repeated run) reads the
@@ -922,7 +923,11 @@ an edit undone before the second digest (a checkout of another branch and
 back while the imports run): both digests hash the files as they were, the
 process may have read the other version.  In a
 process that imported ``hqnn_forge`` before this script (as the tests do),
-the package was read before either digest too.  A package without source
+the package was read before either digest too.  The versions and the
+distributions are read once, after the imports, beside the second digest
+(:data:`ENVIRONMENT`, :data:`DISTRIBUTIONS`): an upgrade installed while the
+datasets load or the features are computed does not rename the entries of
+the modules the process has imported (#874).  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
@@ -971,10 +976,14 @@ a library that is not installed as a distribution, such as a system BLAS
 that a NumPy or torch built from source links against (the wheels bundle
 theirs, which therefore changes with their versions); a change of a
 distribution that keeps its version string (an editable or git install of a
-development version); and an upgrade between the import of this script and
-the moment the cache is built, whose versions are read then while the
-process computes with the modules it has already imported (#874).  Every entry
-therefore also stores the full ``environment()`` it was computed in, and
+development version); an upgrade installed while this script's imports
+run, whose versions are read after them while the process may have imported
+the modules of the old ones (unlike the code digest, #574, the versions are
+not also read before the imports); and an upgrade of a distribution whose
+modules are imported only during the run (sympy, mpmath and triton, #542),
+installed after the import of this script and before they are imported,
+which the process computes with under the old version's name (both #887).  Every
+entry therefore also stores the full ``environment()`` it was computed in, and
 each line of an arm with a fixed map records it as ``feature_environment``,
 beside the ``environment`` of the run that wrote the line.  The two differ
 only on a hit from another platform.  The distributions are not on the
@@ -3501,6 +3510,20 @@ def _code_at_import() -> str | None:
 #: this is ``None``: the code cannot be fingerprinted.
 CODE_SHA256: str | None = _code_at_import()
 
+#: The :func:`hqnn_forge.experiment.environment` of this process, read once
+#: while this script is imported, after the imports and beside
+#: :data:`CODE_SHA256`: the versions of the modules the process has imported
+#: and computes with.  :mod:`importlib.metadata` reads the ``*.dist-info`` on
+#: disk at the time of the call, so a reading when the cache is built would
+#: see an upgrade installed in between (while the datasets load) and name the
+#: entries of the old modules after the new versions (#874).
+ENVIRONMENT: Final[dict[str, Any]] = plain_data(environment())
+
+#: :func:`installed_distributions` of this process, read once while this
+#: script is imported, beside :data:`ENVIRONMENT` and for the same reason
+#: (#874).
+DISTRIBUTIONS: Final[dict[str, str]] = installed_distributions()
+
 
 def cache_key(
     data_sha256: str,
@@ -3716,12 +3739,13 @@ class FeatureCache:
         Where the entries are; created if missing.
     env:
         The environment of the features computed through this cache.
-        Default: :func:`hqnn_forge.experiment.environment` of the running
-        process.
+        Default: :data:`ENVIRONMENT`, read once when this script was
+        imported: the process computes with the modules it has imported,
+        whatever is installed afterwards (#874).
     distributions:
         The installed distributions, name → version.  Default:
-        :func:`installed_distributions` of the running process, read here,
-        when ``env`` is.
+        :data:`DISTRIBUTIONS`, read once when this script was imported, as
+        ``env`` is.
     code_sha256:
         The code digest.  Default: :data:`CODE_SHA256`, read once when this
         script was imported: the process computes with the code it has
@@ -3749,9 +3773,9 @@ class FeatureCache:
         code_sha256: str | None = None,
     ) -> None:
         self.directory = None if directory is None else Path(directory)
-        self.environment: dict[str, Any] = plain_data(environment() if env is None else env)
+        self.environment: dict[str, Any] = plain_data(ENVIRONMENT if env is None else env)
         self.distributions: dict[str, Any] = plain_data(
-            installed_distributions() if distributions is None else distributions
+            DISTRIBUTIONS if distributions is None else distributions
         )
         self.code_sha256 = code_sha256
         if self.directory is not None:
