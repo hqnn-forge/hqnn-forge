@@ -3150,12 +3150,18 @@ class TestCache:
         assert cache.fetch(self.inputs, self.labels, rebuilt, compute).hit is True
 
     def test_the_key_is_the_hash_of_the_data_the_config_the_versions_and_the_code(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
         The key by hand: canonical JSON of the five parts, hashed; without
-        ``distributions`` the four parts of the key from before #542.
+        ``distributions`` the four parts of the key from before #542.  The
+        cache is that of the script imported here, which reads the versions
+        at its import (#874), beside the scan by hand: in a whole test
+        session, setuptools, imported after ``bench``, puts the distributions
+        it vendors on ``sys.path``.
         """
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        fresh = _script()
         config = {"config": _map_by_hand(4, 1.0, 0.5, 50).get_config()}
         env = environment()
         four = {
@@ -3173,7 +3179,7 @@ class TestCache:
         assert distributions["autoray"] == importlib.metadata.version("autoray")
         text = json.dumps({**four, "distributions": distributions}, sort_keys=True)
         expected = hashlib.sha256(text.encode()).hexdigest()
-        path = bench.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
+        path = fresh.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
         assert path == tmp_path / f"{expected}.npz"
         data = fingerprint(self.inputs, self.labels)
         assert bench.cache_key(data, config, env, _code_by_hand(), distributions) == expected
@@ -3280,7 +3286,7 @@ class TestCache:
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         bench.FeatureCache(tmp_path).fetch(self.inputs, self.labels, config, compute)
-        shuffled = dict(reversed(list(bench.installed_distributions().items())))
+        shuffled = dict(reversed(list(bench.DISTRIBUTIONS.items())))
         again = bench.FeatureCache(tmp_path, distributions=shuffled).fetch(
             self.inputs, self.labels, config, compute
         )
@@ -3911,7 +3917,7 @@ class TestCache:
         data = {"positive-control": bench.load_dataset("positive-control", settings)}
         cache = tmp_path / "cache"
         env = environment()
-        here = bench.installed_distributions()
+        here = bench.DISTRIBUTIONS
         first = bench.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 2  # arms A and B, no tuning folds
 
