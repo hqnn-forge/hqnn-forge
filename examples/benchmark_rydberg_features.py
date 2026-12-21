@@ -2772,7 +2772,8 @@ def run_seeds(random_state: int) -> dict[str, int]:
 
 def jitter_seed(random_state: int) -> int:
     """
-    The seed of the map's draws (displacements, offsets, Ω pattern): a fourth seed of the run.
+    The seed of the map's draws (displacements, detuning offsets, Rabi-frequency
+    pattern): a fourth seed of the run.
 
     The fourth child of the seed sequence ``[random_state, 2^16]`` whose first
     three children are :func:`run_seeds`: ``spawn`` numbers its children
