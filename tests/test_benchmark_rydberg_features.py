@@ -21,6 +21,10 @@ What the numbers are checked against:
   feature cache's key (#522), and over files written by the test, for the
   digests before and after the script's imports (#574); ``compare_environment``
   for which entries of the environment the key holds;
+* a scan of the ``*.dist-info/METADATA`` files on the path, for the
+  distributions in the key (#542), and of ones the test writes ahead of
+  site-packages and replaces after the script's import, for the versions read
+  at that import (#874);
 * a matrix standardised by hand, scikit-learn's ``StandardScaler`` and the
   standardisation of ``g`` for features ``½ + ε g``, for
   ``standardise_features`` (#518).
@@ -651,6 +655,73 @@ class TestGrid:
                 dict(gamma_over_omega=(-0.1,)),
                 "gamma_over_omega needs finite values >= 0; got (-0.1,).",
             ),
+            # #871: omega and c6 finite and > 0: NaN, inf (the float a real field refuses), True,
+            # a value below the bound and a string
+            (
+                dict(omega=math.nan),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got nan.",
+            ),
+            (
+                dict(omega=math.inf),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got inf.",
+            ),
+            (
+                dict(omega=True),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got True.",
+            ),
+            (
+                dict(omega=0.0),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got 0.0.",
+            ),
+            (
+                dict(omega=-1.0),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got -1.0.",
+            ),
+            (
+                dict(omega="1.0"),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got '1.0'.",
+            ),
+            (
+                dict(c6=math.nan),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got nan.",
+            ),
+            (
+                dict(c6=math.inf),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got inf.",
+            ),
+            (
+                dict(c6=True),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got True.",
+            ),
+            (
+                dict(c6=0.0),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got 0.0.",
+            ),
+            (
+                dict(c6=-1.0),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got -1.0.",
+            ),
+            (
+                dict(c6="1.0"),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got '1.0'.",
+            ),
+            # #871: n_steps and n_samples counts >= 1, the seeds integers >= 0
+            (dict(n_steps=math.nan), "n_steps must be >= 1; got nan."),
+            (dict(n_steps=2.5), "n_steps must be >= 1; got 2.5."),
+            (dict(n_steps=True), "n_steps must be >= 1; got True."),
+            (dict(n_steps=0), "n_steps must be >= 1; got 0."),
+            (dict(n_samples=math.nan), "n_samples must be >= 1; got nan."),
+            (dict(n_samples=2.5), "n_samples must be >= 1; got 2.5."),
+            (dict(n_samples=True), "n_samples must be >= 1; got True."),
+            (dict(n_samples=0), "n_samples must be >= 1; got 0."),
+            (dict(random_state=math.nan), "random_state must be an integer >= 0; got nan."),
+            (dict(random_state=2.5), "random_state must be an integer >= 0; got 2.5."),
+            (dict(random_state=True), "random_state must be an integer >= 0; got True."),
+            (dict(random_state=-1), "random_state must be an integer >= 0; got -1."),
+            (dict(separation_seed=math.nan), "separation_seed must be an integer >= 0; got nan."),
+            (dict(separation_seed=2.5), "separation_seed must be an integer >= 0; got 2.5."),
+            (dict(separation_seed=True), "separation_seed must be an integer >= 0; got True."),
+            (dict(separation_seed=-1), "separation_seed must be an integer >= 0; got -1."),
         ],
     )
     def test_refused_settings_name_the_setting_and_the_value(
@@ -660,7 +731,10 @@ class TestGrid:
         #540, #605: values ``train_model`` or Adam would take late, or not at all, are refused
         here.  #638: so are counts that torch, PennyLane or scikit-learn would refuse late, a
         ``bool`` taken as a count, and grid values that the feature map refuses only once
-        their grid point is reached.
+        their grid point is reached.  #871: so are an ``omega`` or ``c6`` that the register's
+        spacing, the pulse or the device preset would refuse, or fail on, only at the first grid
+        point, and a solver step count, sample count or seed that is checked only where it is
+        used.
         """
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             bench.Settings(**changes)
@@ -725,6 +799,10 @@ class TestGrid:
             ("n_trials", np.int64(1)),
             ("inner_folds", np.int64(2)),
             ("max_separation_rows", np.int64(500)),
+            ("n_steps", np.int64(50)),
+            ("n_samples", np.int64(200)),
+            ("random_state", np.int64(3)),
+            ("separation_seed", np.int64(4)),
         ],
     )
     def test_numpy_integer_counts_are_accepted(self, key: str, value: np.int64) -> None:
@@ -2560,6 +2638,22 @@ def _distributions_by_hand(path: Sequence[str] | None = None) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
+def _install(site: Path, name: str, version: str) -> None:
+    """
+    Install distribution ``name`` at ``version`` in ``site`` as an installer
+    leaves it, metadata only: a ``<name>-<version>.dist-info`` holding the
+    ``METADATA`` that names both, after removing the one of another version.
+    """
+    for old in site.glob(f"{name}-*.dist-info"):
+        (old / "METADATA").unlink()
+        old.rmdir()
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
+    )
+
+
 def _change_id(change: dict[str, Any]) -> str:
     packages = change.get("packages", {})
     names = [*(k for k in change if k != "packages"), *packages]
@@ -3130,12 +3224,18 @@ class TestCache:
         assert cache.fetch(self.inputs, self.labels, rebuilt, compute).hit is True
 
     def test_the_key_is_the_hash_of_the_data_the_config_the_versions_and_the_code(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
         The key by hand: canonical JSON of the five parts, hashed; without
-        ``distributions`` the four parts of the key from before #542.
+        ``distributions`` the four parts of the key from before #542.  The
+        cache is that of the script imported here, which reads the versions
+        at its import (#874), beside the scan by hand: in a whole test
+        session, setuptools, imported after ``bench``, puts the distributions
+        it vendors on ``sys.path``.
         """
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        fresh = _script()
         config = {"config": _map_by_hand(4, 1.0, 0.5, 50).get_config()}
         env = environment()
         four = {
@@ -3153,7 +3253,7 @@ class TestCache:
         assert distributions["autoray"] == importlib.metadata.version("autoray")
         text = json.dumps({**four, "distributions": distributions}, sort_keys=True)
         expected = hashlib.sha256(text.encode()).hexdigest()
-        path = bench.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
+        path = fresh.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
         assert path == tmp_path / f"{expected}.npz"
         data = fingerprint(self.inputs, self.labels)
         assert bench.cache_key(data, config, env, _code_by_hand(), distributions) == expected
@@ -3220,13 +3320,15 @@ class TestCache:
         """
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
-        here_dists = bench.installed_distributions()
+        here_dists = bench.DISTRIBUTIONS
         other_dists = {
             name: version
             for name, version in {**here_dists, **change}.items()
             if version is not None
         }
         assert other_dists != here_dists
+        # the baseline is what the cache keys by, read at the import (#874)
+        assert bench.FeatureCache(tmp_path).distributions == here_dists
 
         def other() -> Any:
             return bench.FeatureCache(tmp_path, distributions=other_dists)
@@ -3260,7 +3362,7 @@ class TestCache:
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         bench.FeatureCache(tmp_path).fetch(self.inputs, self.labels, config, compute)
-        shuffled = dict(reversed(list(bench.installed_distributions().items())))
+        shuffled = dict(reversed(list(bench.DISTRIBUTIONS.items())))
         again = bench.FeatureCache(tmp_path, distributions=shuffled).fetch(
             self.inputs, self.labels, config, compute
         )
@@ -3476,6 +3578,113 @@ class TestCache:
             _distributions_by_hand(),
         )
         assert cache.path(self.inputs, self.labels, config) == tmp_path / "cache" / f"{key}.npz"
+
+    @pytest.mark.parametrize("name", ["torch", "autoray"])
+    def test_an_upgrade_after_the_import_does_not_rename_the_entries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        """
+        #874: the versions and distributions in the key are those read when
+        the script was imported.  An upgrade installed before the cache is
+        built (while the datasets load) leaves the process computing with the
+        modules it imported, so its entries keep the names of those versions;
+        the next process, which imports the upgrade, does not read them.
+        torch is in the key's environment and among its distributions,
+        autoray among the distributions only.  The upgrade is a
+        ``*.dist-info`` replaced ahead of site-packages on the path, which
+        :mod:`importlib.metadata` reads at the time of the call.
+        """
+        installed = importlib.metadata.version(name)
+        site = tmp_path / "site"
+        _install(site, name, installed)  # the same version, first on the path
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        env_at_import = environment()
+        dists_at_import = _distributions_by_hand()
+        assert dists_at_import[name] == installed
+        fresh = _script()
+
+        _install(site, name, "99.0")
+        # as a process started now sees it, whatever the timestamp granularity of `site`
+        importlib.invalidate_caches()
+        dists_now = _distributions_by_hand()
+        assert dists_now == {**dists_at_import, name: "99.0"}
+        upgraded_env = {**env_at_import, "packages": {**env_at_import["packages"], name: "99.0"}}
+        env_now = upgraded_env if name in RECORDED_PACKAGES else env_at_import
+        assert (name in RECORDED_PACKAGES) is (name == "torch")
+        # what reading the versions now, as the cache did before #874, gives
+        assert fresh.environment() == env_now
+        assert fresh.installed_distributions() == dists_now
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        data = fingerprint(self.inputs, self.labels)
+        key = fresh.cache_key(data, config, env_at_import, _code_by_hand(), dists_at_import)
+        key_now = fresh.cache_key(data, config, env_now, _code_by_hand(), dists_now)
+        assert key != key_now
+        assert cache.path(self.inputs, self.labels, config) == directory / f"{key}.npz"
+        compute, calls = self._counting()
+        first = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, calls, first.environment) == (False, [12], env_at_import)
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        with np.load(directory / f"{key}.npz", allow_pickle=False) as stored:
+            assert json.loads(str(stored["distributions"])) == dists_at_import
+            assert json.loads(str(stored["environment"])) == env_at_import
+        # this process again: a hit on its own entry
+        again = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, compute)
+        assert (again.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(again.features, first.features)
+
+        # the next process imports the upgrade and computes under its own name
+        upgraded = _script()
+        assert (upgraded.ENVIRONMENT, upgraded.DISTRIBUTIONS) == (env_now, dists_now)
+        later = upgraded.FeatureCache(directory).fetch(self.inputs, self.labels, config, compute)
+        assert (later.hit, calls, later.environment) == (False, [12, 12], env_now)
+        assert sorted(directory.iterdir()) == sorted(
+            [directory / f"{key}.npz", directory / f"{key_now}.npz"]
+        )
+        # the values read at the import are those of the versions installed then
+        assert (fresh.ENVIRONMENT, fresh.DISTRIBUTIONS) == (env_at_import, dists_at_import)
+
+    def test_unchanged_versions_give_one_key_and_a_working_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #874 without an upgrade: the versions and distributions read at the
+        import are those read when the cache is built and those of the
+        ``METADATA`` files by hand, so there is one key; an entry written under
+        it is the only file, and a second cache reads it back as a hit.
+        """
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        fresh = _script()
+        assert fresh.ENVIRONMENT == fresh.environment() == environment()
+        assert fresh.DISTRIBUTIONS == fresh.installed_distributions() == _distributions_by_hand()
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        assert (cache.environment, cache.distributions) == (
+            environment(),
+            _distributions_by_hand(),
+        )
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        compute, calls = self._counting()
+        first = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(
+            first.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        second = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, compute)
+        assert (second.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(second.features, first.features)
 
     def test_a_package_without_source_files_is_refused_unless_nothing_is_stored(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3751,7 +3960,7 @@ class TestCache:
             assert record["feature_environment"] == (None if record["arm"] == "C" else env)
 
         upgraded = {**env, "packages": {**env["packages"], "torch": "0.0.0+other"}}
-        monkeypatch.setattr(bench, "environment", lambda: upgraded)
+        monkeypatch.setattr(bench, "ENVIRONMENT", upgraded)
         second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         for record in second:
@@ -3760,7 +3969,7 @@ class TestCache:
             assert record["feature_environment"] == (None if record["arm"] == "C" else upgraded)
 
         moved = {**env, "platform": "Elsewhere-1.0-riscv64"}
-        monkeypatch.setattr(bench, "environment", lambda: moved)
+        monkeypatch.setattr(bench, "ENVIRONMENT", moved)
         third = bench.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         for record, line in zip(third, bench.read_records(tmp_path / "c.jsonl"), strict=True):
@@ -3784,12 +3993,12 @@ class TestCache:
         data = {"positive-control": bench.load_dataset("positive-control", settings)}
         cache = tmp_path / "cache"
         env = environment()
-        here = bench.installed_distributions()
+        here = bench.DISTRIBUTIONS
         first = bench.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 2  # arms A and B, no tuning folds
 
         upgraded = {**here, "autoray": "0.0.0+other"}
-        monkeypatch.setattr(bench, "installed_distributions", lambda: upgraded)
+        monkeypatch.setattr(bench, "DISTRIBUTIONS", upgraded)
         second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         lines = bench.read_records(tmp_path / "b.jsonl")
@@ -3800,13 +4009,58 @@ class TestCache:
             assert line["feature_environment"] == record["feature_environment"]
             assert set(line) == set(record) == set(before)
 
-        monkeypatch.setattr(bench, "installed_distributions", lambda: here)
+        monkeypatch.setattr(bench, "DISTRIBUTIONS", here)
         third = bench.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         for record in third:
             assert record["feature_cache_hit"] is (record["arm"] != "C")
         for before, after in zip(first, third, strict=True):
             assert (after["mcc"], after["pr_auc"]) == (before["mcc"], before["pr_auc"])
+
+    def test_a_run_after_an_upgrade_since_the_import_keys_by_the_imported_versions(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #874 through ``run``, which builds its cache after the datasets are
+        loaded: torch upgraded on disk after the script's import is not the
+        torch the process computes with, so a second run of that process hits
+        every entry of A and B its first run wrote, and its lines record the
+        imported versions.  A process that imports the upgrade hits none.
+        """
+        installed = importlib.metadata.version("torch")
+        site = tmp_path / "site"
+        _install(site, "torch", installed)
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        env = environment()
+        fresh = _script()
+        settings = _replace(fresh.QUICK, arms=FAST, n_trials=0)
+        data = {"positive-control": fresh.load_dataset("positive-control", settings)}
+        cache = tmp_path / "cache"
+        first = fresh.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
+        stored = sorted(cache.iterdir())
+        assert len(stored) == 2  # arms A and B, no tuning folds
+
+        _install(site, "torch", "99.0")
+        importlib.invalidate_caches()
+        upgraded_env = {**env, "packages": {**env["packages"], "torch": "99.0"}}
+        assert environment() == upgraded_env
+        second = fresh.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
+        assert sorted(cache.iterdir()) == stored
+        lines = fresh.read_records(tmp_path / "b.jsonl")
+        for before, record, line in zip(first, second, lines, strict=True):
+            assert record["feature_cache_hit"] is (record["arm"] != "C")
+            assert record["environment"] == line["environment"] == env
+            assert record["feature_environment"] == (None if record["arm"] == "C" else env)
+            assert (record["mcc"], record["pr_auc"]) == (before["mcc"], before["pr_auc"])
+
+        upgraded = _script()
+        settings = _replace(upgraded.QUICK, arms=FAST, n_trials=0)
+        third = upgraded.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 4
+        for record in third:
+            assert record["feature_cache_hit"] is False
+            assert record["environment"] == upgraded_env
 
     def test_the_tuning_folds_record_their_hits_and_environments(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3821,9 +4075,9 @@ class TestCache:
         cache = tmp_path / "cache"
         env = environment()
         moved = {**env, "platform": "Elsewhere-1.0-riscv64"}
-        monkeypatch.setattr(bench, "environment", lambda: moved)
+        monkeypatch.setattr(bench, "ENVIRONMENT", moved)
         first = bench.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
-        monkeypatch.setattr(bench, "environment", lambda: env)
+        monkeypatch.setattr(bench, "ENVIRONMENT", env)
         second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
         assert first and second
         for records, hit, where in ((first, False, moved), (second, True, env)):

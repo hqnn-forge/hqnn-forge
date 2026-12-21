@@ -1340,6 +1340,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cache refuses a directory with a message that names `--no-cache`, and `--prune-cache`
   refuses to prune. An edit of the script between Python reading it and the first digest is
   still not seen (#574, #875)
+- `examples/benchmark_rydberg_features.py` read the versions and distributions in its feature
+  cache's key when the cache was built, after the datasets had loaded, so an upgrade installed
+  in between (a `uv sync` in another terminal while the datasets load, say) filed the features
+  of the modules the process had imported under the new versions, and the next run, which
+  has them, read those entries as hits. They are now read once while the script is imported,
+  after its imports and beside the code digest, and the cache keys by those. An upgrade
+  installed while the imports run, and one of a distribution imported only during the run
+  (sympy, mpmath, triton), are still not seen; #887 tracks them (#874, #888)
 - `run_benchmark` standardises every fold and every tuning trial with
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
@@ -1359,6 +1367,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports it and `standardise_with_centred_columns` instead of keeping its own copy of the
   rule; its `raw_constant_columns`, `feature_constant_columns` and every other number are
   unchanged (#524, #615, #877)
+- `AtomRegister.chain`, `ring` and `grid` refuse an `n_atoms`, `rows` or `cols` above `2^53`,
+  the largest count up to which every integer is exact in `float64`, and a grid of more than
+  `2^59 - 1` atoms, the most whose positions torch holds, with the documented `ValueError`
+  naming the count (`rows * cols` for the latter). `10**30` raised torch's `OverflowError` and
+  `2**62` its `RuntimeError`, which named no argument; the other counts keep no upper bound
+  (#868, #885)
+- `Settings` of `examples/benchmark_rydberg_features.py` refuses an `omega` or `c6` that is not
+  a finite number > 0 (NaN, `inf`, `True`, 0 or below), an `n_steps` or `n_samples` that is
+  not an integer >= 1 (NaN, a float, `True`, 0) and a `random_state` or `separation_seed`
+  that is not an integer >= 0 (`--seed -1`), with a `ValueError` naming the setting and the
+  value. `omega=0` raised a `ZeroDivisionError`, a NaN or negative `omega` or `c6` failed only
+  once the first grid point's register or pulse was built, `n_steps` was checked only at a
+  grid point with `γ > 0`, `n_samples` only when the positive control was drawn and the seeds
+  only where a generator was made from them (#871, #886)
 - `evolve` refuses `hamiltonian` and `rho0` on different devices with a `ValueError` naming
   both, before any value is read, where torch's mixed-device `RuntimeError`, which names
   neither, came after the eigendecomposition; a tensor on MPS gets the `TypeError` of

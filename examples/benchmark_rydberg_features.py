@@ -886,13 +886,14 @@ computed once and stored under ``--cache-dir``, keyed by the SHA-256
   that :func:`hqnn_forge.experiment.compare_environment` compares, i.e. the
   Python version and implementation, the version of ``hqnn_forge`` and those
   of PennyLane, pennylane-lightning, torch, NumPy, scikit-learn and SciPy
-  (:func:`key_environment`);
+  (:func:`key_environment`), read once while this script is imported, after
+  its imports (:data:`ENVIRONMENT`, #874);
 * ``code``: a SHA-256 over the name and content of every ``*.py`` file of
   the installed ``hqnn_forge`` package and of this script
   (:func:`code_fingerprint`);
 * ``distributions``: the name and version of every installed distribution
-  (:func:`installed_distributions`, #542), read when the cache is built, as
-  the environment is.
+  (:func:`installed_distributions`, #542), read when the environment is
+  (:data:`DISTRIBUTIONS`).
 
 A later request with the same inputs and settings under the same versions
 and code (another head, another tuning trial, a repeated run) reads the
@@ -922,7 +923,11 @@ an edit undone before the second digest (a checkout of another branch and
 back while the imports run): both digests hash the files as they were, the
 process may have read the other version.  In a
 process that imported ``hqnn_forge`` before this script (as the tests do),
-the package was read before either digest too.  A package without source
+the package was read before either digest too.  The versions and the
+distributions are read once, after the imports, beside the second digest
+(:data:`ENVIRONMENT`, :data:`DISTRIBUTIONS`): an upgrade installed while the
+datasets load or the features are computed does not rename the entries of
+the modules the process has imported (#874).  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
@@ -971,10 +976,14 @@ a library that is not installed as a distribution, such as a system BLAS
 that a NumPy or torch built from source links against (the wheels bundle
 theirs, which therefore changes with their versions); a change of a
 distribution that keeps its version string (an editable or git install of a
-development version); and an upgrade between the import of this script and
-the moment the cache is built, whose versions are read then while the
-process computes with the modules it has already imported (#874).  Every entry
-therefore also stores the full ``environment()`` it was computed in, and
+development version); an upgrade installed while this script's imports
+run, whose versions are read after them while the process may have imported
+the modules of the old ones (unlike the code digest, #574, the versions are
+not also read before the imports); and an upgrade of a distribution whose
+modules are imported only during the run (sympy, mpmath and triton, #542),
+installed after the import of this script and before they are imported,
+which the process computes with under the old version's name (both #887).  Every
+entry therefore also stores the full ``environment()`` it was computed in, and
 each line of an arm with a fixed map records it as ``feature_environment``,
 beside the ``environment`` of the run that wrote the line.  The two differ
 only on a hit from another platform.  The distributions are not on the
@@ -1593,13 +1602,17 @@ class Settings:
     """
     Every setting of a run; recorded in each line as ``settings``.
 
-    The counts (``n_atoms``, ``shots``, ``hidden``, ``circuit_layers``,
-    ``n_splits``, ``max_folds``, ``validation_folds``, ``max_epochs``,
-    ``batch_size``, ``patience``, ``n_trials``, ``inner_folds`` and
-    ``max_separation_rows``) are each a :class:`numbers.Integral` other than
-    ``bool`` (a NumPy integer is stored as given), or ``None`` where stated,
-    within the bound given below.  A count whose bound binds only with an arm
-    or with tuning must still be an integer without it (#638).
+    The counts (``n_atoms``, ``n_steps``, ``shots``, ``hidden``,
+    ``circuit_layers``, ``n_splits``, ``max_folds``, ``validation_folds``,
+    ``max_epochs``, ``batch_size``, ``patience``, ``n_trials``,
+    ``inner_folds``, ``n_samples`` and ``max_separation_rows``) and the seeds
+    (``random_state``, ``separation_seed``) are each a
+    :class:`numbers.Integral` other than ``bool`` (a NumPy integer is stored
+    as given), or ``None`` where stated, within the bound given below.  A
+    count whose bound binds only with an arm or with tuning must still be an
+    integer without it (#638); a field used only with some settings, such as
+    ``n_steps`` (``γ > 0``) or ``n_samples`` (the positive control), is
+    checked without them too (#871).
 
     Attributes
     ----------
@@ -1619,7 +1632,10 @@ class Settings:
         every arm, checked by :func:`positive_control` when it is loaded:
         each PCA fit takes the covariance of its ``2^N − 1`` columns.
     omega:
-        Rabi frequency Ω in rad/µs.  Default: the reference ``4π``.
+        Rabi frequency Ω in rad/µs, a finite number ``> 0`` (no ``bool``),
+        as the pulse encodings take it and as :func:`ramp_at_slew_bound`
+        needs it for the edge of :func:`device_preset`.  Default: the
+        reference ``4π``.
     omega_t:
         Pulse area ``ΩT`` in rad, the same at every grid point, a finite
         number ``> 0`` (no ``bool``), stored as a float; ``--omega-t``.
@@ -1629,7 +1645,11 @@ class Settings:
         (*A longer pulse* and the items after it under "Readout times" in the
         module docstring, #810).
     c6:
-        ``C6`` in rad/µs · µm⁶.
+        ``C6`` in rad/µs · µm⁶, a finite number ``> 0`` (no ``bool``).
+        Default :data:`~hqnn_forge.rydberg.DEFAULT_C6`.  The feature map
+        takes any finite ``C6``, but every register's spacing is a multiple
+        of the blockade radius ``(C6/Ω)^(1/6)`` (:func:`spacing`), which
+        needs ``C6 > 0``.
     v_over_omega, gamma_over_omega:
         The values whose product is the grid, each finite; ``V/Ω > 0``,
         ``γ/Ω >= 0``.
@@ -1642,11 +1662,11 @@ class Settings:
         Columns of the grid geometry, ``None`` for the default shape of
         :func:`grid_shape`; only with ``"grid"`` in ``geometries``.
     n_steps:
-        Solver steps of every map with ``γ > 0``: the square pulse's count
-        over the whole pulse ``T``, which a global drive's plateau keeps and
-        its short edge segments scale down (*Step counts* in the module
-        docstring).  Not scaled with ``omega_t``: ``200 · omega_t/π`` keeps
-        the step of the default (#810).
+        Solver steps of every map with ``γ > 0``, ``>= 1``: the square
+        pulse's count over the whole pulse ``T``, which a global drive's
+        plateau keeps and its short edge segments scale down (*Step counts*
+        in the module docstring).  Not scaled with ``omega_t``:
+        ``200 · omega_t/π`` keeps the step of the default (#810).
     shots:
         ``None`` for exact features, or the bitstrings per sample (``>= 1``),
         each feature matrix drawn from a stream of its own ("Measurement" in the
@@ -1740,20 +1760,22 @@ class Settings:
         ``>= 2`` with ``n_trials >= 1``, and its search space; its values are
         held to the bounds above.
     n_samples:
-        Samples of the positive control.
+        Samples of the positive control, ``>= 1``.
     drop_duplicates:
         Load Iranian Churn without the 300 rows that repeat an earlier one
         (``Data`` in the module docstring).  No effect on the other
         datasets.  Default ``False``, the file as published.
     random_state:
-        Root seed of every split, draw, initialisation and batch order.
+        Root seed of every split, draw, initialisation and batch order,
+        ``>= 0``, as :class:`numpy.random.SeedSequence` takes it.
     max_separation_rows:
         Maximum rows used to compute separation measures (pairwise distances
         and linear kernel), an integer ``>= 3``, or ``None`` to use all rows.
         Default 2000.  ``--max-separation-rows 0`` is ``None``.
     separation_seed:
         Seed for the class-stratified subsample draw when eligible rows
-        exceed ``max_separation_rows``. Default 0.
+        exceed ``max_separation_rows``, ``>= 0``, as
+        :func:`numpy.random.default_rng` takes it. Default 0.
     """
 
     n_atoms: int = 4
@@ -1800,13 +1822,26 @@ class Settings:
     separation_seed: int = 0
 
     def __post_init__(self) -> None:
-        # First: T = omega_t / omega enters the checks of the ramp and the readout times.
+        # First: T = omega_t / omega enters the checks of the ramp and the readout times, and
+        # omega the device preset's edge (#871).
         if not _positive_real(self.omega_t):
             raise ValueError(
                 f"omega_t, the pulse area ΩT, must be a finite number > 0 (rad); "
                 f"got {self.omega_t!r}."
             )
         object.__setattr__(self, "omega_t", float(self.omega_t))
+        if not _positive_real(self.omega):
+            raise ValueError(
+                f"omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); "
+                f"got {self.omega!r}."
+            )
+        # > 0, not only finite as the feature map takes it: every register's spacing is the
+        # blockade radius (C6/Ω)^(1/6) scaled by (V/Ω)^(-1/6) (spacing), which needs C6 > 0.
+        if not _positive_real(self.c6):
+            raise ValueError(
+                f"c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); "
+                f"got {self.c6!r}."
+            )
         # The limit of the Rydberg maps, arm D's register and arm D's depth bind only where
         # those arms run.
         bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
@@ -1822,6 +1857,9 @@ class Settings:
             )
         if self.shots is not None and not _positive_integer(self.shots):
             raise ValueError(f"shots must be >= 1 or None; got {self.shots!r}.")
+        # Also without a grid point of γ > 0, where the feature map would check it (#871).
+        if not _positive_integer(self.n_steps):
+            raise ValueError(f"n_steps must be >= 1; got {self.n_steps!r}.")
         if not isinstance(self.correlations, bool):
             # A TypeError, as the map raises it; named before any dataset is loaded.
             raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
@@ -1916,6 +1954,16 @@ class Settings:
                 f"max_separation_rows must be an integer >= {MIN_SEPARATION_ROWS} or None; "
                 f"got {rows!r}."
             )
+        # Each is otherwise checked only where it is used (#871): n_samples when the positive
+        # control is drawn, a seed where a SeedSequence or a generator is made from it.
+        if not _positive_integer(self.n_samples):
+            raise ValueError(f"n_samples must be >= 1; got {self.n_samples!r}.")
+        for name, seed in (
+            ("random_state", self.random_state),
+            ("separation_seed", self.separation_seed),
+        ):
+            if not (_integer(seed) and seed >= 0):
+                raise ValueError(f"{name} must be an integer >= 0; got {seed!r}.")
         self._check_realism()
 
     def _check_realism(self) -> None:
@@ -3501,6 +3549,20 @@ def _code_at_import() -> str | None:
 #: this is ``None``: the code cannot be fingerprinted.
 CODE_SHA256: str | None = _code_at_import()
 
+#: The :func:`hqnn_forge.experiment.environment` of this process, read once
+#: while this script is imported, after the imports and beside
+#: :data:`CODE_SHA256`: the versions of the modules the process has imported
+#: and computes with.  :mod:`importlib.metadata` reads the ``*.dist-info`` on
+#: disk at the time of the call, so a reading when the cache is built would
+#: see an upgrade installed in between (while the datasets load) and name the
+#: entries of the old modules after the new versions (#874).
+ENVIRONMENT: Final[dict[str, Any]] = plain_data(environment())
+
+#: :func:`installed_distributions` of this process, read once while this
+#: script is imported, beside :data:`ENVIRONMENT` and for the same reason
+#: (#874).
+DISTRIBUTIONS: Final[dict[str, str]] = installed_distributions()
+
 
 def cache_key(
     data_sha256: str,
@@ -3716,12 +3778,13 @@ class FeatureCache:
         Where the entries are; created if missing.
     env:
         The environment of the features computed through this cache.
-        Default: :func:`hqnn_forge.experiment.environment` of the running
-        process.
+        Default: :data:`ENVIRONMENT`, read once when this script was
+        imported: the process computes with the modules it has imported,
+        whatever is installed afterwards (#874).
     distributions:
         The installed distributions, name → version.  Default:
-        :func:`installed_distributions` of the running process, read here,
-        when ``env`` is.
+        :data:`DISTRIBUTIONS`, read once when this script was imported, as
+        ``env`` is.
     code_sha256:
         The code digest.  Default: :data:`CODE_SHA256`, read once when this
         script was imported: the process computes with the code it has
@@ -3749,9 +3812,9 @@ class FeatureCache:
         code_sha256: str | None = None,
     ) -> None:
         self.directory = None if directory is None else Path(directory)
-        self.environment: dict[str, Any] = plain_data(environment() if env is None else env)
+        self.environment: dict[str, Any] = plain_data(ENVIRONMENT if env is None else env)
         self.distributions: dict[str, Any] = plain_data(
-            installed_distributions() if distributions is None else distributions
+            DISTRIBUTIONS if distributions is None else distributions
         )
         self.code_sha256 = code_sha256
         if self.directory is not None:
