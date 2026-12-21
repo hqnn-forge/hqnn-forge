@@ -1385,6 +1385,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both, before any value is read, where torch's mixed-device `RuntimeError`, which names
   neither, came after the eigendecomposition; a tensor on MPS gets the `TypeError` of
   `rydberg_hamiltonian`, naming the argument and `.cpu()` (#870, #883)
+- Four counts that torch or `float` cannot take are refused with a `ValueError` naming the
+  count, where torch's `TypeError`, `ValueError` or `RuntimeError`, or Python's
+  `OverflowError`, named no argument. Each bound comes from where the count is used:
+  `AnalogRydbergLayer`'s `n_segments` at `(2^63 - 1) // 24`, the most segments whose
+  `(n_segments, 3)` `float64` pulse torch holds; `RydbergFeatureMap`'s `jitter_samples`, with
+  interactions, at `(2^63 - 1) // (16 N)` for the `(K, N, 2)` `float64` displacements; the
+  `shots` of `RydbergFeatureMap.transform` at `2^60 - 1` for the `int64` draw, or at
+  `(2^63 - 1) // (8 N)` with a readout error, for the `(S, N)` `float64` flips; and `n_steps`
+  of `evolve`, `RydbergFeatureMap` and `AnalogRydbergLayer` with `gamma > 0` below
+  `2^1024 - 2^970`, the counts for which the step `t / n_steps` is a `float64`. Without
+  interactions `jitter_samples`, and at `gamma = 0` `n_steps`, still take any count (#884)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)

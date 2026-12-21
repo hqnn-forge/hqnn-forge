@@ -476,6 +476,7 @@ from hqnn_forge.rydberg.lindblad import (
     _hermitian,
     _non_negative_number,
     _populations_to_features,
+    _solver_steps,
     _spread,
     _starting_count,
     _target,
@@ -486,6 +487,7 @@ from hqnn_forge.rydberg.lindblad import (
 from hqnn_forge.rydberg.register import (
     AtomRegister,
     _finite_number,
+    _held_count,
     _positive_integer,
     _shown,
 )
@@ -1447,7 +1449,10 @@ class RydbergFeatureMap:
         ``2^p τ <= T`` for its duration ``τ`` (:attr:`segment_steps`, *Solver
         steps per segment* in the module docstring), so no step is longer than
         ``T/n_steps``, and a segment longer than ``T/2``, the square pulse
-        among them, takes ``n_steps``.  The counts are never derived from the
+        among them, takes ``n_steps``.  With ``gamma > 0`` less than
+        ``2^1024 − 2^970``, the counts that convert to a finite ``float64``
+        for that step, as :func:`~hqnn_forge.rydberg.evolve` takes them
+        (#884); with ``gamma = 0`` any count is accepted.  The counts are never derived from the
         data, so the features of a sample do not depend, beyond rounding, on
         which other samples it is processed with (see :meth:`transform`).
     interactions:
@@ -1480,7 +1485,10 @@ class RydbergFeatureMap:
         module docstring).  With ``interactions=False`` it changes nothing.
     jitter_samples:
         ``K``, the number of displaced registers, an integer ``>= 1``.
-        Required when ``position_jitter > 0`` and refused when it is 0.
+        Required when ``position_jitter > 0`` and refused when it is 0.  With
+        interactions at most ``(2^63 − 1) // (16 N)``, the most realisations
+        whose ``(K, N, 2)`` ``float64`` displacements, drawn in one tensor,
+        torch holds (#884); without, none is drawn and any count is accepted.
     jitter_seed:
         The seed the ``K`` displacement patterns are drawn from, once, at
         construction, an integer in ``[0, 2^64)``.  Required when
@@ -1540,11 +1548,13 @@ class RydbergFeatureMap:
         :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms or another number of
         atoms than ``encoding.n_features``; if ``c6`` is not a finite number
         or ``gamma`` not a finite number ``>= 0``; if ``n_steps`` is not an
-        integer ``>= 1``, or is missing with ``gamma > 0``; if
+        integer ``>= 1``, or is missing or at least ``2^1024 − 2^970`` with
+        ``gamma > 0``; if
         ``readout_error`` is neither ``None`` nor a pair of numbers in
         ``[0, 1]``; if ``position_jitter`` is not a finite number ``>= 0``,
-        ``jitter_samples`` not an integer ``>= 1`` or ``jitter_seed`` not an
-        integer in ``[0, 2^64)``, or either of the two is missing with
+        ``jitter_samples`` not an integer ``>= 1`` (with interactions, from
+        1 to ``(2^63 − 1) // (16 N)``) or ``jitter_seed`` not an integer in
+        ``[0, 2^64)``, or either of the two is missing with
         ``position_jitter > 0`` or given with ``position_jitter = 0``; if a
         displaced register has a coupling that is not finite (the message
         names the realisation); if ``readout_times`` is empty, not strictly
@@ -1649,7 +1659,8 @@ class RydbergFeatureMap:
         self._encoding = encoding
         self._c6 = _finite_number(c6, "c6")
         self._gamma = _non_negative_number(gamma, "gamma")
-        self._n_steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
+        # The step of the square pulse is T / n_steps, and no segment's is longer.
+        self._n_steps = _solver_steps(n_steps, self._gamma)
         if self._gamma > 0 and self._n_steps is None:
             raise ValueError(
                 "n_steps is required when gamma > 0: the solver's splitting has an error of "
@@ -1678,6 +1689,16 @@ class RydbergFeatureMap:
                         "e.g. jitter_samples=16, jitter_seed=0."
                     )
             self._jitter_samples = _positive_integer(jitter_samples, "jitter_samples")
+            if self._interactions:
+                # Drawn by _draw_registers as one (K, N, 2) float64 tensor, 16 N
+                # bytes per realisation; without interactions none is drawn.
+                _held_count(
+                    self._jitter_samples,
+                    jitter_samples,
+                    "jitter_samples",
+                    16 * n,
+                    f"realisations whose (jitter_samples, {n}, 2) float64 displacements",
+                )
             self._jitter_seed = _seed(jitter_seed, "jitter_seed")
         self._jitter_registers = self._draw_registers()
         t_ramp = encoding.t_ramp if isinstance(encoding, GlobalDrivePulseEncoding) else 0.0
@@ -2129,7 +2150,12 @@ class RydbergFeatureMap:
             standard error ``√(F(1 − F)/S) ≤ 1/(2√S)`` for a feature of
             value ``F``.  There is no default number of shots.  With a
             ``readout_error`` each bit is flipped as read by a device, and
-            ``F`` is the exact feature with the error.
+            ``F`` is the exact feature with the error.  At most
+            ``(2^63 − 1) // 8 = 2^60 − 1``, the most bitstrings whose ``(S,)``
+            ``int64`` draw (``torch.multinomial``) torch holds, and with a
+            ``readout_error`` other than ``(0, 0)`` at most
+            ``(2^63 − 1) // (8 N)``, the most shots whose ``(S, N)``
+            ``float64`` flips torch holds (#884).
         generator:
             The ``torch.Generator`` the bitstrings are drawn with, and with
             a ``readout_error`` the flips, after every bitstring of the call.
@@ -2163,7 +2189,8 @@ class RydbergFeatureMap:
             If ``X`` is ragged, does not have shape
             ``(n_samples, n_features_in)`` or holds a NaN or an infinity; if
             ``shots`` or ``chunk_size`` is not
-            an integer ``>= 1`` or ``None``; or if ``shots`` is given without
+            an integer ``>= 1`` or ``None``, or ``shots`` is above its bound
+            (see ``shots``); or if ``shots`` is given without
             a ``generator``.
 
         Notes
@@ -2202,8 +2229,20 @@ class RydbergFeatureMap:
           dtype.  With ``shots``, a population that rounding left slightly
           below 0 is taken as 0.
         """
+        error = self._active_readout_error()
         if shots is not None:
-            shots = _positive_integer(shots, "shots", or_none=True)
+            count = _positive_integer(shots, "shots", or_none=True)
+            n = self._register.n_atoms
+            if error is None:
+                # _counts: one (S,) int64 torch.multinomial draw per sample and time.
+                _held_count(count, shots, "shots", 8, "bitstrings whose (shots,) int64 draw")
+            else:
+                # _flip: one (S, N) float64 torch.rand per sample and time, the
+                # largest of its tensors (the (S,) int64 indices and (S, N) bools
+                # beside it take less).
+                rows = f"shots whose (shots, {n}) float64 readout-error flips"
+                _held_count(count, shots, "shots", 8 * n, rows)
+            shots = count
             if generator is None:
                 raise ValueError(
                     "generator is required when shots is given: pass a torch.Generator, "
@@ -2216,7 +2255,6 @@ class RydbergFeatureMap:
         delta = self._encoding.detunings(X)
         size = self._chunk_size(chunk_size)
         n_samples = delta.shape[0]
-        error = self._active_readout_error()
         features = torch.empty(
             n_samples, self.n_features_out, dtype=torch.float64, device=delta.device
         )

@@ -240,6 +240,42 @@ _SMALLEST_FALL = 2.0
 #: read last): ``2·start``, and with it the start, by the caller before its
 #: first run (#815), every count after ``2·start`` by :func:`_doubling` (#818).
 _ROUNDING_PER_STEP = 2.0**-52
+#: The smallest ``int`` that ``float()`` refuses (#884).  The largest
+#: ``float64`` is ``2^1024 − 2^971``; an ``int`` is converted to the nearest
+#: one, ties to even, so every ``int`` below the midpoint ``2^1024 − 2^970``
+#: becomes a finite ``float64`` (at most that largest one), and the midpoint
+#: itself rounds to the even ``2^1024`` and raises ``OverflowError: int too
+#: large to convert to float``.  The step of :func:`evolve`'s splitting,
+#: ``dt = t / n_steps``, is a ``float`` divided by an ``int``, which Python
+#: computes by converting the ``int`` first, so it raises from this count on
+#: whatever ``t`` (``0.0 / 2**1024`` too).  :func:`_solver_steps` refuses it.
+_FLOAT_OVERFLOW = 2**1024 - 2**970
+
+
+def _solver_steps(value: Any, gamma: float) -> int | None:
+    """
+    ``n_steps`` as an ``int >= 1``, or ``None``, or a ``ValueError`` naming it.
+
+    :func:`~hqnn_forge.rydberg.register._positive_integer`, and with
+    ``gamma > 0``, where the splitting takes steps of ``dt = t / n_steps``,
+    less than :data:`_FLOAT_OVERFLOW` (``2^1024 − 2^970``), the counts whose
+    step is a ``float64``: from it on ``t / n_steps`` raises Python's bare
+    ``OverflowError``, which names no argument.  The bound is set where the
+    count becomes a divisor, as #868 set the atom counts' where they become
+    indices: with ``gamma = 0`` the evolution is exact, ``n_steps`` is not
+    used, and any count is accepted.  A count below the bound can still be
+    too many to run, since the steps are a Python loop: that is not checked.
+    ``gamma`` has been checked to be a finite number ``>= 0``.
+    """
+    if value is None:
+        return None
+    steps = _positive_integer(value, "n_steps")
+    if gamma > 0 and steps >= _FLOAT_OVERFLOW:
+        raise ValueError(
+            "n_steps must be less than 2^1024 - 2^970 when gamma > 0, the counts that "
+            f"convert to a finite float64 for the step t / n_steps; got {_shown(value)}."
+        )
+    return steps
 
 
 def _non_negative_number(value: Any, name: str) -> float:
@@ -599,9 +635,11 @@ def evolve(
         ``gamma > 0`` and without a default: the step that is accurate enough
         depends on γ and on the spread ``W = E_max − E_min`` of the energies
         of ``H`` (set by the interaction, in the blockade), which this
-        function does not guess (see "Choosing ``n_steps``" below).  Not
+        function does not guess (see "Choosing ``n_steps``" below).  With
+        ``gamma > 0`` less than ``2^1024 − 2^970``, the counts that convert
+        to a finite ``float64`` for the step ``t / n_steps`` (#884).  Not
         used when ``gamma = 0``, where the result is exact up to
-        floating-point rounding.
+        floating-point rounding, and any count is accepted.
     rho0:
         The state ``ρ(0)``, in the basis of ``hamiltonian``: shape
         ``(2^N, 2^N)``, shared by every sample, or the shape of a batched
@@ -644,7 +682,7 @@ def evolve(
         shape other than the two above or is not finite; if ``t`` or
         ``gamma`` is not a finite number ``>= 0``, or is a tensor or an
         array of any shape; if ``n_steps`` is not an integer ``>= 1``, or
-        is missing with ``gamma > 0``.
+        is missing or at least ``2^1024 − 2^970`` with ``gamma > 0``.
 
     Notes
     -----
@@ -740,7 +778,7 @@ def evolve(
     start = None if rho0 is None else _initial_state(rho0, hamiltonian.shape)
     t = _non_negative_number(t, "t")
     gamma = _non_negative_number(gamma, "gamma")
-    steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
+    steps = _solver_steps(n_steps, gamma)
     h = _hermitian(hamiltonian)
     # Asked for before the eigendecomposition, the expensive part of a call.
     if gamma > 0 and steps is None:
