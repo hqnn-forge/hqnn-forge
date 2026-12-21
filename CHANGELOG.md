@@ -1395,7 +1395,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(2^63 - 1) // (8 N)` with a readout error, for the `(S, N)` `float64` flips; and `n_steps`
   of `evolve`, `RydbergFeatureMap` and `AnalogRydbergLayer` with `gamma > 0` below
   `2^1024 - 2^970`, the counts for which the step `t / n_steps` is a `float64`. Without
-  interactions `jitter_samples`, and at `gamma = 0` `n_steps`, still take any count (#884)
+  interactions `jitter_samples`, and at `gamma = 0` `n_steps`, still take any count (#884, #894)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
