@@ -687,7 +687,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neither uses the feature cache. They run only when named, so the default arms and every
   line of a run without them are unchanged. `examples/summarise_rydberg_benchmark.py` pairs
   `A-hybrid` with arm A's linear head and with `B-hybrid` by fold in the same Holm family
-  (#891)
+  (#891, #900)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
