@@ -938,9 +938,10 @@ why (#887).  The imports do not change ``sys.path``, so the two readings
 look in the same places.  A distribution none of whose modules is imported
 when the versions are read (sympy, mpmath and triton, which the first
 optimiser of a head imports, #542; below torch 2.4 only triton, since
-``hqnn_forge`` imports ``torch._dynamo`` there and with it sympy and mpmath)
-is computed with the version installed when the run imports it.  So before :meth:`FeatureCache.fetch` stores an
-entry, it reads the distributions again (on the same ``sys.path`` entries,
+``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo`` there and with it
+sympy and mpmath) is computed with the version installed when the run
+imports it.  So before :meth:`FeatureCache.fetch` stores an entry, it reads
+the distributions again (on the same ``sys.path`` entries,
 :data:`DISTRIBUTIONS_PATH`) when a module was imported since its last look,
 and where such a distribution, imported since the import of this script,
 differs from :data:`DISTRIBUTIONS`, it stores nothing and stops the run with
