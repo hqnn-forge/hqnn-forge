@@ -4139,7 +4139,9 @@ class TestCache:
         for the first reading of the distributions (#887): none of the four is
         imported then, the imports leave ``sys.path`` as it was, so both
         readings are equal and look in the same places, and sympy, mpmath and
-        triton are not among the modules imported when the second is taken.
+        triton are not among the modules imported when the second is taken,
+        except below torch 2.4, where ``hqnn_forge.rydberg.lindblad`` imports
+        ``torch._dynamo`` with the package and that imports sympy and mpmath.
         """
         code = textwrap.dedent(
             f"""
@@ -4180,6 +4182,7 @@ class TestCache:
                 "same": module.DISTRIBUTIONS_BEFORE_IMPORTS == module.DISTRIBUTIONS,
                 "path": [path, list(module.DISTRIBUTIONS_PATH), sys.path],
                 "lazy": sorted({{"sympy", "mpmath", "triton"}} & module.MODULES_AT_IMPORT),
+                "dynamo": "torch._dynamo" in sys.modules,
             }}))
             """
         )
@@ -4202,7 +4205,12 @@ class TestCache:
         assert report["same"] is True
         before, at_reading, now = report["path"]
         assert before == at_reading == now
-        assert report["lazy"] == []
+        # below torch 2.4 hqnn_forge.rydberg.lindblad imports torch._dynamo (for a
+        # circular import there), which imports sympy, which imports mpmath: the two
+        # come in with the script and are keyed by the versions read then (#874)
+        old_torch = tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 4)
+        assert report["dynamo"] is old_torch
+        assert report["lazy"] == (["mpmath", "sympy"] if old_torch else [])
 
     def test_without_a_directory_every_request_computes(self) -> None:
         compute, calls = self._counting()
