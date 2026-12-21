@@ -165,10 +165,10 @@ def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
 #: too few: ``torch.arange(2**53 - 2, 2**53 + 1, dtype=torch.float64)`` has 2
 #: elements, not 3.  From ``n = 2^53 + 2`` two atoms share an index:
 #: ``torch.arange(2**53 - 1, 2**53 + 2, dtype=torch.float64)`` is
-#: ``[2^53 − 1, 2^53, 2^53]``.  :meth:`~AtomRegister.grid` takes its column and
-#: row indices ``c < cols`` and ``r < rows`` as ``float64``, which alone would
-#: allow ``2^53 + 1``; it keeps the bound for ``rows`` and ``cols`` each, so
-#: that ``grid(1, n, a)`` stays ``chain(n, a)``.
+#: ``[2^53 − 1, 2^53, 2^53]``.  :meth:`~AtomRegister.grid` numbers its columns
+#: and its rows the same way, ``torch.arange(cols, dtype=torch.float64)`` and
+#: ``torch.arange(rows, dtype=torch.float64)``, so the bound holds for ``rows``
+#: and ``cols`` each, and ``grid(1, n, a)`` stays ``chain(n, a)``.
 _MOST_INDICES = 2**53
 
 #: The most atoms whose positions torch holds: an ``(n, 2)`` ``float64`` tensor
@@ -176,6 +176,9 @@ _MOST_INDICES = 2**53
 #: ``int64`` (``RuntimeError: Storage size calculation overflowed``), so
 #: ``n <= (2^63 − 1) // 16 = 2^59 − 1``.  Only ``grid`` reaches it, with
 #: ``rows · cols`` atoms; ``chain`` and ``ring`` stop at :data:`_MOST_INDICES`.
+#: ``grid`` never passes ``rows · cols`` to ``torch.arange``, whose length is
+#: computed in ``float64`` for ``int64`` too: ``torch.arange(2**59 - 1)`` has
+#: ``2^59`` elements, ``torch.arange(2**53 + 1)`` has ``2^53``.
 _MOST_POSITIONS = (2**63 - 1) // 16
 
 
@@ -582,10 +585,13 @@ class AtomRegister:
                 f"cols={_shown(cols)} ({n_rows * n_cols} atoms)."
             )
         a = _finite_number(spacing, "spacing", positive=True)
-        k = torch.arange(n_rows * n_cols)
-        x = (k % n_cols).to(torch.float64) * a
-        y = (k // n_cols).to(torch.float64) * a
-        return cls(torch.stack([x, y], dim=1))
+        # Each axis numbered on its own, never the atoms: torch.arange computes its
+        # length in float64 for int64 too, so torch.arange(rows * cols) has 2^59
+        # elements at rows * cols = 2^59 - 1 and 2^53 at 2^53 + 1 (#868).
+        c = torch.arange(n_cols, dtype=torch.float64) * a
+        r = torch.arange(n_rows, dtype=torch.float64) * a
+        y, x = torch.meshgrid(r, c, indexing="ij")
+        return cls(torch.stack([x.reshape(-1), y.reshape(-1)], dim=1))
 
     @property
     def positions(self) -> torch.Tensor:

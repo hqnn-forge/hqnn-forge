@@ -457,17 +457,14 @@ BEYOND_2_53 = [
 
 
 class _Built(Exception):
-    """Raised in place of ``torch.arange`` by :func:`arange_count`, holding the count."""
+    """Raised by :class:`_Spy` in place of a register, holding the positions' shape and device."""
 
 
-@pytest.fixture
-def arange_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``torch.arange`` raises :class:`_Built` with its first argument: nothing is allocated."""
+class _Spy(AtomRegister):
+    """An :class:`AtomRegister` whose constructor raises :class:`_Built` with what it is given."""
 
-    def record(end: int, *args: Any, **kwargs: Any) -> torch.Tensor:
-        raise _Built(end)
-
-    monkeypatch.setattr(torch, "arange", record)
+    def __init__(self, positions: Any) -> None:
+        raise _Built(tuple(positions.shape), positions.device.type)
 
 
 class TestCountsBeyondWhatTheRegisterBuilds:
@@ -477,8 +474,9 @@ class TestCountsBeyondWhatTheRegisterBuilds:
     A count above ``2^53`` (``n_atoms``, ``rows``, ``cols``) is not exact in
     ``float64`` or has indices that are not, and ``rows · cols`` above ``2^59 − 1`` atoms
     has more positions than torch holds.  Both bounds are checked against
-    torch and float64 first, then at the boundary, where the count reaches
-    ``torch.arange`` (replaced, so that nothing is allocated).
+    torch and float64 first, then at the boundary, where the constructor
+    builds the positions in full (on the meta device, so that nothing is
+    allocated).
     """
 
     def test_float64_holds_every_integer_up_to_2_53_and_not_one_more(self) -> None:
@@ -504,31 +502,31 @@ class TestCountsBeyondWhatTheRegisterBuilds:
             torch.empty((2**59, 2), dtype=torch.float64, device="meta")
         assert register_module._MOST_POSITIONS == 2**59 - 1
 
-    @pytest.mark.usefixtures("arange_count")
     @pytest.mark.parametrize(
         ("build", "count"),
         [
             pytest.param(
-                lambda: AtomRegister.chain(np.int64(2**53), 5.0),  # type: ignore[arg-type]
+                lambda: _Spy.chain(np.int64(2**53), 5.0),  # type: ignore[arg-type]
                 2**53,
                 id="chain",
             ),
-            pytest.param(lambda: AtomRegister.ring(2**53, 5.0), 2**53, id="ring"),
-            pytest.param(lambda: AtomRegister.grid(2**53, 1, 5.0), 2**53, id="grid-rows"),
-            pytest.param(lambda: AtomRegister.grid(1, 2**53, 5.0), 2**53, id="grid-cols"),
-            # 2^59 − 1 = 179951 · 3203431780337, each factor below 2^53.
-            pytest.param(
-                lambda: AtomRegister.grid(179951, 3203431780337, 5.0), 2**59 - 1, id="grid-both"
-            ),
+            pytest.param(lambda: _Spy.ring(2**53, 5.0), 2**53, id="ring"),
+            pytest.param(lambda: _Spy.grid(2**53, 1, 5.0), 2**53, id="grid-rows"),
+            pytest.param(lambda: _Spy.grid(1, 2**53, 5.0), 2**53, id="grid-cols"),
+            # 2^59 − 1 = 179951 · 3203431780337, each factor below 2^53:
+            # torch.arange(2**59 - 1) would have 2^59 elements, one atom too many.
+            pytest.param(lambda: _Spy.grid(179951, 3203431780337, 5.0), 2**59 - 1, id="grid-both"),
+            # 2^53 + 1 = 3 · 3002399751580331: torch.arange(2**53 + 1) would have 2^53.
+            pytest.param(lambda: _Spy.grid(3, 3002399751580331, 5.0), 2**53 + 1, id="grid-2^53+1"),
         ],
     )
-    def test_the_bounds_themselves_reach_torch(
+    def test_the_bounds_themselves_are_built_in_full(
         self, build: Callable[[], AtomRegister], count: int
     ) -> None:
-        with pytest.raises(_Built) as built:
+        """Every one of the ``count`` atoms gets its position: ``(count, 2)``, no more, no less."""
+        with torch.device("meta"), pytest.raises(_Built) as built:
             build()
-        assert built.value.args == (count,)
-        assert type(built.value.args[0]) is int
+        assert built.value.args == ((count, 2), "meta")
 
     @pytest.mark.parametrize("count", BEYOND_2_53)
     def test_chain_names_n_atoms(self, count: Any) -> None:
