@@ -1004,8 +1004,8 @@ that is imported only during the run, after an upgrade of that
 distribution, since a distribution counts as imported by its top-level
 modules: ``torch._dynamo`` (which the first optimiser imports) is keyed by
 the torch read at the import (#874), and a later module of sympy by the
-version :meth:`FeatureCache.fetch` found once sympy was imported; and a
-distribution on a ``sys.path`` entry added after the import.  Every
+version :meth:`FeatureCache.fetch` found once sympy was imported (#892);
+and a distribution on a ``sys.path`` entry added after the import.  Every
 entry therefore also stores the full ``environment()`` it was computed in, and
 each line of an arm with a fixed map records it as ``feature_environment``,
 beside the ``environment`` of the run that wrote the line.  The two differ
