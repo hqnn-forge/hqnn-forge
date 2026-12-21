@@ -1452,9 +1452,10 @@ class RydbergFeatureMap:
         among them, takes ``n_steps``.  With ``gamma > 0`` less than
         ``2^1024 − 2^970``, the counts that convert to a finite ``float64``
         for that step, as :func:`~hqnn_forge.rydberg.evolve` takes them
-        (#884); with ``gamma = 0`` any count is accepted.  The counts are never derived from the
-        data, so the features of a sample do not depend, beyond rounding, on
-        which other samples it is processed with (see :meth:`transform`).
+        (#884); with ``gamma = 0`` any count is accepted.  The counts are
+        never derived from the data, so the features of a sample do not
+        depend, beyond rounding, on which other samples it is processed with
+        (see :meth:`transform`).
     interactions:
         ``False`` drops the term ``Σ_{i<j} V_ij n_i n_j`` and nothing else:
         the non-interacting control, in which feature ``i`` depends on input
@@ -2237,9 +2238,10 @@ class RydbergFeatureMap:
                 # _counts: one (S,) int64 torch.multinomial draw per sample and time.
                 _held_count(count, shots, "shots", 8, "bitstrings whose (shots,) int64 draw")
             else:
-                # _flip: one (S, N) float64 torch.rand per sample and time, the
-                # largest of its tensors (the (S,) int64 indices and (S, N) bools
-                # beside it take less).
+                # _flip: one (S, N) float64 torch.rand per sample and time, 8 N
+                # bytes per shot, the most of any of its tensors: the (S, N)
+                # int64 index terms take as many, the (S,) int64 indices and
+                # (S, N) bools at most as many.
                 rows = f"shots whose (shots, {n}) float64 readout-error flips"
                 _held_count(count, shots, "shots", 8 * n, rows)
             shots = count
