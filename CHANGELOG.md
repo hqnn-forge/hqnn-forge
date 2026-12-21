@@ -1348,6 +1348,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after its imports and beside the code digest, and the cache keys by those. An upgrade
   installed while the imports run, and one of a distribution imported only during the run
   (sympy, mpmath, triton), are still not seen; #887 tracks them (#874, #888)
+- `examples/benchmark_rydberg_features.py` read the versions in its feature cache's key only
+  after its imports, so an upgrade installed while torch and PennyLane imported, or one of a
+  distribution the run imports only later (sympy, mpmath and triton, which the first
+  optimiser of a head imports), filed features computed with either version under one
+  version's name. The distributions are now also read before the imports, and the cache
+  refuses a directory where the two readings differ (`--prune-cache` refuses to prune);
+  before an entry is stored they are read again where a module was imported since, and a
+  distribution imported only since the script's import that has changed stops the run
+  without storing. Both messages name the distributions and `--no-cache` (#887, #893)
 - `run_benchmark` standardises every fold and every tuning trial with
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
