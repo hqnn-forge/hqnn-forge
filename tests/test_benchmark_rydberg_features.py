@@ -2639,13 +2639,13 @@ def _distributions_by_hand(path: Sequence[str] | None = None) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
-def _install(site: Path, name: str, version: str, module: str | None = None) -> None:
+def _install(site: Path, name: str, version: str, *modules: str) -> None:
     """
     Install distribution ``name`` at ``version`` in ``site`` as an installer
     leaves it, metadata only: a ``<name>-<version>.dist-info`` holding the
     ``METADATA`` that names both, after removing the one of another version.
-    With ``module``, the distribution also holds the module ``<module>.py``,
-    which sets ``VERSION = "<version>"``, and declares it in ``top_level.txt``.
+    With ``modules``, the distribution also holds each ``<module>.py``, which
+    sets ``VERSION = "<version>"``, and declares them in ``top_level.txt``.
     """
     for old in site.glob(f"{name}-*.dist-info"):
         for file in old.iterdir():
@@ -2656,8 +2656,9 @@ def _install(site: Path, name: str, version: str, module: str | None = None) -> 
     (info / "METADATA").write_text(
         f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
     )
-    if module is not None:
-        (info / "top_level.txt").write_text(f"{module}\n", encoding="utf-8")
+    if modules:
+        (info / "top_level.txt").write_text("".join(f"{m}\n" for m in modules), encoding="utf-8")
+    for module in modules:
         (site / f"{module}.py").write_text(f"VERSION = {version!r}\n", encoding="utf-8")
 
 
@@ -3784,10 +3785,13 @@ class TestCache:
         """
         #887: a distribution whose modules are imported only during the run
         is computed with the version installed when they are imported.  After
-        the script's import, torch (imported with the script, #874) and
-        ``idle`` (never imported, as ruff) are upgraded, and a module that
-        belongs to no distribution is imported: the entry is stored under the
-        import's key.  Then ``lazy`` is upgraded (or installed) and its module
+        the script's import, torch (imported with the script, #874), ``split``
+        (one of whose two top-level modules was imported with the script) and
+        ``idle`` (never imported, as ruff) are upgraded, and the other module of
+        ``split`` and a module that belongs to no distribution are imported:
+        a distribution counts as imported by any of its top-level modules, so
+        the entry is stored under the import's key.  Then ``lazy`` is upgraded
+        (or installed) and its module
         imported by the feature map, which so computes with the new version:
         the features are refused with a message naming ``lazy`` alone, and
         nothing is stored.  The next process, which imports ``lazy`` at its
@@ -3797,23 +3801,31 @@ class TestCache:
         site.mkdir()
         lazy, idle = f"hqnn-forge-test-lazy-{change}", "hqnn-forge-test-idle"
         module = f"hqnn_forge_test_lazy_{change}"
+        split, early, late = (
+            "hqnn-forge-test-split",
+            "hqnn_forge_test_split_early",
+            "hqnn_forge_test_split_late",
+        )
         installed = importlib.metadata.version("torch")
         _install(site, "torch", installed)
         _install(site, idle, "1.0")
+        _install(site, split, "1.0", early, late)
         if change == "upgraded":
             _install(site, lazy, "1.0", module)
         (site / "hqnn_forge_test_plain.py").write_text("PLAIN = 1\n", encoding="utf-8")
         monkeypatch.syspath_prepend(str(site))
         monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
-        for name in (module, "hqnn_forge_test_plain"):
+        for name in (module, "hqnn_forge_test_plain", early, late):
             assert name not in sys.modules
             monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
             del sys.modules[name]
+        importlib.import_module(early)  # imported with the script
         at_import, env_at_import = _distributions_by_hand(), environment()
         fresh = _script()
         assert (fresh.DISTRIBUTIONS, fresh.ENVIRONMENT) == (at_import, env_at_import)
         assert at_import.get(lazy) == ("1.0" if change == "upgraded" else None)
         assert module not in fresh.MODULES_AT_IMPORT
+        assert early in fresh.MODULES_AT_IMPORT and late not in fresh.MODULES_AT_IMPORT
         reads: list[tuple[str, ...]] = []
         reading = fresh.installed_distributions
 
@@ -3827,12 +3839,14 @@ class TestCache:
         cache = fresh.FeatureCache(directory)
         _install(site, "torch", "99.0")
         _install(site, idle, "2.0")
+        _install(site, split, "2.0", early, late)
         importlib.invalidate_caches()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         compute, calls = self._counting()
 
         def plain(x: np.ndarray) -> np.ndarray:
             importlib.import_module("hqnn_forge_test_plain")
+            assert importlib.import_module(late).VERSION == "2.0"
             return compute(x)
 
         first = cache.fetch(self.inputs, self.labels, config, plain)
