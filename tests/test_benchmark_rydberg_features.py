@@ -3246,13 +3246,15 @@ class TestCache:
         """
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
-        here_dists = bench.installed_distributions()
+        here_dists = bench.DISTRIBUTIONS
         other_dists = {
             name: version
             for name, version in {**here_dists, **change}.items()
             if version is not None
         }
         assert other_dists != here_dists
+        # the baseline is what the cache keys by, read at the import (#874)
+        assert bench.FeatureCache(tmp_path).distributions == here_dists
 
         def other() -> Any:
             return bench.FeatureCache(tmp_path, distributions=other_dists)
