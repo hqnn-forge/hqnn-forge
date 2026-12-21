@@ -9010,9 +9010,10 @@ class TestPresetStepCounts:
         the plateau lasts ``T − t_ramp = 0.2`` µs, in the band ``p = 0``, at Ω and
         ``Δ_i = √3 Ω σ(x_i)`` plus the realisation's offset and ``Ω_i = Ω (1 + s u_i)``,
         ``u``, the displacements and the offsets drawn by hand in the order the map documents.
-        ``W`` is its spread over the two realisations and the inputs.  An edge segment's ``2^7 τ_k`` is 0.2 µs too, so it sets ``n₀`` only with a
-        larger spread, and the equality below shows that none does: the count is ``2n₀`` from
-        the plateau, set by the interaction, which the jitter seed moves.
+        ``W`` is its spread over the two realisations and the inputs.  An edge segment's
+        ``2^7 τ_k`` is 0.2 µs too, so it sets ``n₀`` only with a larger spread, and the
+        equality below shows that none does: the count is ``2n₀`` from the plateau, set by
+        the interaction, which the jitter seed moves.
         """
         settings = bench.Settings(
             device="aquila",

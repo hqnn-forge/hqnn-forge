@@ -762,7 +762,8 @@ def _check_one_realism(
     label = "" if bonds is None else f" (label_bonds {_bonds_text(bonds)})"
     raise ValueError(
         f"dataset {dataset!r}{label} has lines of {len(first)} device models (readout_error, "
-        f"position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread) in row {_label(mixed[0], geometry=True)}: "
+        f"position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread) in row "
+        f"{_label(mixed[0], geometry=True)}: "
         f"{found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  Its "
         "spread, intervals and paired tests would pool lines whose features come from "
         "different models; summarise each run's lines on their own."

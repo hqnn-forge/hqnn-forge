@@ -408,8 +408,9 @@ the features and cache keys it had (the displacements are still the first
 draw from the seed); every line's ``settings`` records both, at ``0.0``
 without them.  A run under ``--device aquila`` from before #889 does not:
 the preset sets both options now, so its maps have other configs, cache
-keys and displacements (the Rabi-frequency pattern is drawn first).  A line's ``evolution_time_us`` is the whole pulse,
-``T + t_ramp`` with a ramp.
+keys and displacements (the Rabi-frequency pattern is drawn first).  A
+line's ``evolution_time_us`` is the whole pulse, ``T + t_ramp`` with a
+ramp.
 
 **Arm B keeps its definition**: the map of arm A with the same encoding,
 detection error and jitter (the jitter seed included), and
@@ -2771,7 +2772,7 @@ def run_seeds(random_state: int) -> dict[str, int]:
 
 def jitter_seed(random_state: int) -> int:
     """
-    The seed of the map's draws (displacements, detuning offsets, Rabi-frequency pattern): a fourth seed of the run.
+    The seed of the map's draws (displacements, offsets, Ω pattern): a fourth seed of the run.
 
     The fourth child of the seed sequence ``[random_state, 2^16]`` whose first
     three children are :func:`run_seeds`: ``spawn`` numbers its children
@@ -4896,8 +4897,9 @@ def feature_realism(record: Mapping[str, Any]) -> Realism:
     before the map had the option (``readout_error`` #730, the jitter #731,
     the global drive #732, the detuning jitter and Rabi-frequency spread
     #889) was computed without it, arm D records ``readout_error`` only with
-    one, and the map records the two options of #889 only when they are on.  So a line without the keys and a line
-    with their defaults have the same value.  The jitter's seed is left out:
+    one, and the map records the two options of #889 only when they are on.
+    So a line without the keys and a line with their defaults have the same
+    value.  The jitter's seed is left out:
     another ``--seed`` draws other displacements of the same model, as it
     draws other folds of the same data.
     """
@@ -4985,10 +4987,10 @@ def _check_one_realism(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]
     row += "" if gamma is None else f" γ/Ω={gamma:g}"
     raise ValueError(
         f"dataset {dataset!r}{label} has lines of {len(first)} device models (readout_error, "
-        f"position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread) in row {row}: {found_text} (rows with "
-        f"more than one: {len(mixed)} of {len(per_row)}).  Its mean and spread would pool "
-        "lines whose features come from different models; summarise each run's lines on "
-        "their own."
+        f"position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread) in row "
+        f"{row}: {found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  "
+        "Its mean and spread would pool lines whose features come from different models; "
+        "summarise each run's lines on their own."
     )
 
 

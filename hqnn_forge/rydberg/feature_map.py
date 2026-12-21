@@ -2465,8 +2465,9 @@ class RydbergFeatureMap:
           bitstrings are drawn, since the flips are drawn after them.  With
           ``position_jitter`` (and interactions) or ``detuning_jitter`` the
           solver runs once per realisation, ``K`` times, and the chunk's
-          mixture is one more tensor of that size.  With ``readout_times`` the chunk's states at the ``n_t``
-          times are held, ``n_t`` tensors of that size.
+          mixture is one more tensor of that size.  With ``readout_times``
+          the chunk's states at the ``n_t`` times are held, ``n_t`` tensors
+          of that size.
         * **Chunked and unchunked results are equal to rounding, not bit for
           bit.**  Every sample is evolved with the same ``T``, γ and
           ``n_steps`` whatever the chunk, and bitstrings are drawn sample by
