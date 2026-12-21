@@ -1602,13 +1602,17 @@ class Settings:
     """
     Every setting of a run; recorded in each line as ``settings``.
 
-    The counts (``n_atoms``, ``shots``, ``hidden``, ``circuit_layers``,
-    ``n_splits``, ``max_folds``, ``validation_folds``, ``max_epochs``,
-    ``batch_size``, ``patience``, ``n_trials``, ``inner_folds`` and
-    ``max_separation_rows``) are each a :class:`numbers.Integral` other than
-    ``bool`` (a NumPy integer is stored as given), or ``None`` where stated,
-    within the bound given below.  A count whose bound binds only with an arm
-    or with tuning must still be an integer without it (#638).
+    The counts (``n_atoms``, ``n_steps``, ``shots``, ``hidden``,
+    ``circuit_layers``, ``n_splits``, ``max_folds``, ``validation_folds``,
+    ``max_epochs``, ``batch_size``, ``patience``, ``n_trials``,
+    ``inner_folds``, ``n_samples`` and ``max_separation_rows``) and the seeds
+    (``random_state``, ``separation_seed``) are each a
+    :class:`numbers.Integral` other than ``bool`` (a NumPy integer is stored
+    as given), or ``None`` where stated, within the bound given below.  A
+    count whose bound binds only with an arm or with tuning must still be an
+    integer without it (#638); a field used only with some settings, such as
+    ``n_steps`` (``γ > 0``) or ``n_samples`` (the positive control), is
+    checked without them too (#871).
 
     Attributes
     ----------
@@ -1628,7 +1632,10 @@ class Settings:
         every arm, checked by :func:`positive_control` when it is loaded:
         each PCA fit takes the covariance of its ``2^N − 1`` columns.
     omega:
-        Rabi frequency Ω in rad/µs.  Default: the reference ``4π``.
+        Rabi frequency Ω in rad/µs, a finite number ``> 0`` (no ``bool``),
+        as the pulse encodings take it and as :func:`ramp_at_slew_bound`
+        needs it for the edge of :func:`device_preset`.  Default: the
+        reference ``4π``.
     omega_t:
         Pulse area ``ΩT`` in rad, the same at every grid point, a finite
         number ``> 0`` (no ``bool``), stored as a float; ``--omega-t``.
@@ -1638,7 +1645,11 @@ class Settings:
         (*A longer pulse* and the items after it under "Readout times" in the
         module docstring, #810).
     c6:
-        ``C6`` in rad/µs · µm⁶.
+        ``C6`` in rad/µs · µm⁶, a finite number ``> 0`` (no ``bool``).
+        Default :data:`~hqnn_forge.rydberg.DEFAULT_C6`.  The feature map
+        takes any finite ``C6``, but every register's spacing is a multiple
+        of the blockade radius ``(C6/Ω)^(1/6)`` (:func:`spacing`), which
+        needs ``C6 > 0``.
     v_over_omega, gamma_over_omega:
         The values whose product is the grid, each finite; ``V/Ω > 0``,
         ``γ/Ω >= 0``.
@@ -1651,11 +1662,11 @@ class Settings:
         Columns of the grid geometry, ``None`` for the default shape of
         :func:`grid_shape`; only with ``"grid"`` in ``geometries``.
     n_steps:
-        Solver steps of every map with ``γ > 0``: the square pulse's count
-        over the whole pulse ``T``, which a global drive's plateau keeps and
-        its short edge segments scale down (*Step counts* in the module
-        docstring).  Not scaled with ``omega_t``: ``200 · omega_t/π`` keeps
-        the step of the default (#810).
+        Solver steps of every map with ``γ > 0``, ``>= 1``: the square
+        pulse's count over the whole pulse ``T``, which a global drive's
+        plateau keeps and its short edge segments scale down (*Step counts*
+        in the module docstring).  Not scaled with ``omega_t``:
+        ``200 · omega_t/π`` keeps the step of the default (#810).
     shots:
         ``None`` for exact features, or the bitstrings per sample (``>= 1``),
         each feature matrix drawn from a stream of its own ("Measurement" in the
@@ -1749,20 +1760,22 @@ class Settings:
         ``>= 2`` with ``n_trials >= 1``, and its search space; its values are
         held to the bounds above.
     n_samples:
-        Samples of the positive control.
+        Samples of the positive control, ``>= 1``.
     drop_duplicates:
         Load Iranian Churn without the 300 rows that repeat an earlier one
         (``Data`` in the module docstring).  No effect on the other
         datasets.  Default ``False``, the file as published.
     random_state:
-        Root seed of every split, draw, initialisation and batch order.
+        Root seed of every split, draw, initialisation and batch order,
+        ``>= 0``, as :class:`numpy.random.SeedSequence` takes it.
     max_separation_rows:
         Maximum rows used to compute separation measures (pairwise distances
         and linear kernel), an integer ``>= 3``, or ``None`` to use all rows.
         Default 2000.  ``--max-separation-rows 0`` is ``None``.
     separation_seed:
         Seed for the class-stratified subsample draw when eligible rows
-        exceed ``max_separation_rows``. Default 0.
+        exceed ``max_separation_rows``, ``>= 0``, as
+        :func:`numpy.random.default_rng` takes it. Default 0.
     """
 
     n_atoms: int = 4
@@ -1809,13 +1822,26 @@ class Settings:
     separation_seed: int = 0
 
     def __post_init__(self) -> None:
-        # First: T = omega_t / omega enters the checks of the ramp and the readout times.
+        # First: T = omega_t / omega enters the checks of the ramp and the readout times, and
+        # omega the device preset's edge (#871).
         if not _positive_real(self.omega_t):
             raise ValueError(
                 f"omega_t, the pulse area ΩT, must be a finite number > 0 (rad); "
                 f"got {self.omega_t!r}."
             )
         object.__setattr__(self, "omega_t", float(self.omega_t))
+        if not _positive_real(self.omega):
+            raise ValueError(
+                f"omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); "
+                f"got {self.omega!r}."
+            )
+        # > 0, not only finite as the feature map takes it: every register's spacing is the
+        # blockade radius (C6/Ω)^(1/6) scaled by (V/Ω)^(-1/6) (spacing), which needs C6 > 0.
+        if not _positive_real(self.c6):
+            raise ValueError(
+                f"c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); "
+                f"got {self.c6!r}."
+            )
         # The limit of the Rydberg maps, arm D's register and arm D's depth bind only where
         # those arms run.
         bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
@@ -1831,6 +1857,9 @@ class Settings:
             )
         if self.shots is not None and not _positive_integer(self.shots):
             raise ValueError(f"shots must be >= 1 or None; got {self.shots!r}.")
+        # Also without a grid point of γ > 0, where the feature map would check it (#871).
+        if not _positive_integer(self.n_steps):
+            raise ValueError(f"n_steps must be >= 1; got {self.n_steps!r}.")
         if not isinstance(self.correlations, bool):
             # A TypeError, as the map raises it; named before any dataset is loaded.
             raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
@@ -1925,6 +1954,16 @@ class Settings:
                 f"max_separation_rows must be an integer >= {MIN_SEPARATION_ROWS} or None; "
                 f"got {rows!r}."
             )
+        # Each is otherwise checked only where it is used (#871): n_samples when the positive
+        # control is drawn, a seed where a SeedSequence or a generator is made from it.
+        if not _positive_integer(self.n_samples):
+            raise ValueError(f"n_samples must be >= 1; got {self.n_samples!r}.")
+        for name, seed in (
+            ("random_state", self.random_state),
+            ("separation_seed", self.separation_seed),
+        ):
+            if not (_integer(seed) and seed >= 0):
+                raise ValueError(f"{name} must be an integer >= 0; got {seed!r}.")
         self._check_realism()
 
     def _check_realism(self) -> None:
