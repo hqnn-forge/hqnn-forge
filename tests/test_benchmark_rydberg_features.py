@@ -72,6 +72,7 @@ import torch.nn as nn
 import hqnn_forge
 from hqnn_forge import benchmark, experiment
 from hqnn_forge.benchmark import fingerprint, sample_configs
+from hqnn_forge.circuits import rydberg_chain
 from hqnn_forge.data import load_iranian_churn
 from hqnn_forge.diagnostics import separation_measures
 from hqnn_forge.evaluation import matthews_corrcoef, pr_auc
@@ -419,15 +420,24 @@ class TestGrid:
             # arm D runs default.qubit with backprop, bounded at AUTO_BACKPROP_MAX_QUBITS (12)
             (
                 dict(n_atoms=13, arms=("D",)),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 13.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 13."
+                ),
             ),
             (
                 dict(n_atoms=13, arms=("C", "D")),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 13.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 13."
+                ),
             ),
             (
                 dict(n_atoms=11, arms=("A", "D")),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 11.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 11."
+                ),
             ),
             (dict(max_epochs=math.nan), "max_epochs must be >= 1; got nan."),
             (dict(batch_size=math.nan), "batch_size must be >= 1; got nan."),
@@ -543,15 +553,24 @@ class TestGrid:
             # #638: every count field, NaN, a float and True
             (
                 dict(n_atoms=math.nan),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got nan.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got nan."
+                ),
             ),
             (
                 dict(n_atoms=2.5),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 2.5.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 2.5."
+                ),
             ),
             (
                 dict(n_atoms=True),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got True.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got True."
+                ),
             ),
             (dict(shots=math.nan), "shots must be >= 1 or None; got nan."),
             (dict(shots=2.5), "shots must be >= 1 or None; got 2.5."),
@@ -563,20 +582,23 @@ class TestGrid:
             (dict(hidden=0), "hidden must be >= 1; got 0."),
             (
                 dict(circuit_layers=math.nan),
-                "circuit_layers must be an integer, >= 1 with arm D; got nan.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got nan.",
             ),
             (
                 dict(circuit_layers=2.5),
-                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 2.5.",
             ),
             (
                 dict(circuit_layers=True),
-                "circuit_layers must be an integer, >= 1 with arm D; got True.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got True.",
             ),
-            (dict(circuit_layers=0), "circuit_layers must be an integer, >= 1 with arm D; got 0."),
+            (
+                dict(circuit_layers=0),
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 0.",
+            ),
             (
                 dict(circuit_layers=2.5, arms=("A", "C")),
-                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 2.5.",
             ),
             (dict(n_splits=math.nan), "n_splits must be >= 2; got nan."),
             (dict(n_splits=2.5), "n_splits must be >= 2; got 2.5."),
@@ -2091,7 +2113,10 @@ class TestCommandLine:
         loaded = self._spy_on_loading(monkeypatch)
         out = tmp_path / "results.jsonl"
         out.write_text("an earlier run\n", encoding="utf-8")
-        message = "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 13."
+        message = (
+            "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+            "with arm D; got 13."
+        )
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             bench.main(["--arms", "C", "D", "--n-atoms", "13", "--out", str(out), "--no-cache"])
         assert loaded == []
@@ -5556,10 +5581,11 @@ class TestTuning:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
-        What each of the nine models of a fold is handed, arm D and the
-        hybrid row included: the same split object, initialisation seed,
-        batch seed and loss for the final fit, and the same tuning folds,
-        candidates, seed and training settings for every trial.
+        What each of the eleven models of a fold is handed, arm D, the
+        hybrid row and the trained analog arms (#891) included: the same
+        split object, initialisation seed, batch seed and loss for the final
+        fit, and the same tuning folds, candidates, seed and training
+        settings for every trial.
 
         The search space holds more configurations than the budget of two
         trials, so a model that was given one trial more would get a longer
@@ -5567,7 +5593,10 @@ class TestTuning:
         is the whole grid.
         """
         space = {"lr": (0.01, 0.02, 0.05, 0.1)}
-        settings = _replace(QUICK, search_space=space)
+        # At γ = 0 the trained arms evolve exactly, a tenth of their cost under dephasing;
+        # nothing checked here depends on γ.
+        settings = _replace(QUICK, search_space=space, arms=EVERY_ARM, gamma_over_omega=(0.0,))
+        rows = [*ROWS, ("A-hybrid", "hybrid"), ("B-hybrid", "hybrid")]
         X, y, data_seed = bench.load_dataset("positive-control", settings)
         fold = _fold_by_hand(X, y, settings, 0)
 
@@ -5581,8 +5610,10 @@ class TestTuning:
             bench.tune,
         )
 
-        def spy_build(head: str, n_features: int, settings_: Any, seed: int) -> Any:
-            model = original_build(head, n_features, settings_, seed)
+        def spy_build(
+            head: str, n_features: int, settings_: Any, seed: int, *, layer: Any = None
+        ) -> Any:
+            model = original_build(head, n_features, settings_, seed, layer=layer)
             seed_of[id(model)] = seed
             return model
 
@@ -5602,14 +5633,23 @@ class TestTuning:
             return original_fit(model, features, split, config, **kw)
 
         def spy_tune(
-            head: str, splits: Any, features: Any, candidates: Any, settings_: Any, seed: int
+            head: str,
+            splits: Any,
+            features: Any,
+            candidates: Any,
+            settings_: Any,
+            seed: int,
+            *,
+            layer: Any = None,
         ) -> Any:
             tunes.append(
                 SimpleNamespace(splits=list(splits), candidates=list(candidates), seed=seed)
             )
             tuning[0] = True
             try:
-                return original_tune(head, splits, features, candidates, settings_, seed)
+                return original_tune(
+                    head, splits, features, candidates, settings_, seed, layer=layer
+                )
             finally:
                 tuning[0] = False
 
@@ -5621,11 +5661,11 @@ class TestTuning:
                 "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
             )
         )
-        assert [(r["arm"], r["head"]) for r in records] == ROWS
+        assert [(r["arm"], r["head"]) for r in records] == rows
 
         # The final fit of every line.
         final = [f for f in fits if not f.tuning]
-        assert len(final) == len(ROWS)
+        assert len(final) == len(rows)
         stacked = np.concatenate(
             [fold.train_inputs, fold.inputs[fold.val_idx], fold.inputs[fold.test_idx]]
         )
@@ -5640,7 +5680,7 @@ class TestTuning:
             assert fit.config == record["hyperparameters"], row
 
         # The tuning of every line: the same folds, candidates and seed ...
-        assert len(tunes) == len(ROWS)
+        assert len(tunes) == len(rows)
         candidates = sample_configs(space, settings.n_trials, fold.seeds["tune_seed"])
         assert len(candidates) == settings.n_trials == 2 < len(space["lr"])
         for tune in tunes:
@@ -5651,7 +5691,7 @@ class TestTuning:
         # ... and every trial of every line with the same settings.
         trials = [f for f in fits if f.tuning]
         per_line = len(candidates) * settings.inner_folds
-        assert len(trials) == len(ROWS) * per_line
+        assert len(trials) == len(rows) * per_line
         expected = [
             ({**settings.defaults, **candidate}, split)
             for candidate in candidates
@@ -10935,3 +10975,494 @@ class TestSummaryCorrelations:
             for r in bench.representations(settings)
         }
         assert found == {"A": True, "B": True, "C": False, "D": False, "D-hybrid": False}
+
+
+# ---------------------------------------------------------------------------
+# Trained pulses: A-hybrid and B-hybrid (#891)
+# ---------------------------------------------------------------------------
+
+TRAINED = ("A-hybrid", "B-hybrid")
+#: Every arm, the trained analog ones last: ``--arms A B C D A-hybrid B-hybrid``.
+EVERY_ARM = ("A", "B", "C", "D", *TRAINED)
+#: Grid points of the pairing checks, ``(geometry, V/Ω, γ/Ω)``: exact evolution (γ = 0), and
+#: dephasing below, at and above Ω, on each geometry.
+PAIRED_POINTS = [
+    ("chain", 1.0, 0.0),
+    ("chain", 1.0, 0.1),
+    ("ring", 10.0, 1.0),
+    ("grid", 0.1, 10.0),
+]
+
+
+def _paired_settings(geometry: str, v: float, gamma: float, **changes: Any) -> Any:
+    return _replace(
+        QUICK,
+        geometries=(geometry,),
+        v_over_omega=(v,),
+        gamma_over_omega=(gamma,),
+        arms=EVERY_ARM,
+        **changes,
+    )
+
+
+def _inputs(n: int = 32, n_atoms: int = 4, seed: int = 5) -> np.ndarray:
+    """``n`` inputs in ``(−π, π)``, as step 2 of the runner bounds them."""
+    return np.random.default_rng(seed).uniform(-math.pi, math.pi, (n, n_atoms))
+
+
+def _layer_by_hand(v: float, gamma_ratio: float, interactions: bool) -> dict[str, Any]:
+    """
+    The layer of a chain of 4 at ``QUICK``'s Ω, ``ΩT`` and 40 steps, typed in from the
+    module docstring's *Trained pulses* (``K = 2``): spacing ``(C6/Ω)^(1/6) (V/Ω)^(−1/6)``
+    µm, ``Ω_max = 2Ω``, ``Δ_max = √3 Ω_max``, ``δ_max = √3 Ω``, ``τ = (π/Ω)/2`` µs, 20
+    steps per segment with dephasing.
+    """
+    a = (DEFAULT_C6 / OMEGA) ** (1 / 6) * v ** (-1 / 6)
+    return {
+        "n_qubits": 4,
+        "n_segments": 2,
+        "register": [[i * a, 0.0] for i in range(4)],
+        "c6": DEFAULT_C6,
+        "interactions": interactions,
+        "omega_max": 2 * OMEGA,
+        "detuning_max": 2 * math.sqrt(3) * OMEGA,
+        "local_detuning_max": math.sqrt(3) * OMEGA,
+        "segment_duration": math.pi / OMEGA / 2,
+        "gamma": gamma_ratio * OMEGA,
+        "n_steps": 20 if gamma_ratio > 0 else None,
+        "readout": "all",
+    }
+
+
+def _assert_layer_config(found: dict[str, Any], expected: dict[str, Any]) -> None:
+    """A recorded layer config against :func:`_layer_by_hand`, floats to 1e-12 relative."""
+    assert set(found) == set(expected)
+    for key, value in expected.items():
+        if key == "register":
+            np.testing.assert_allclose(found[key], value, rtol=1e-12, atol=1e-12)
+        elif isinstance(value, float):
+            assert found[key] == pytest.approx(value, rel=1e-12), key
+        else:
+            assert found[key] == value, key
+
+
+class TestTrainedPulse:
+    """The layer of a trained analog arm at a grid point, against arm A's map and by hand."""
+
+    @pytest.mark.parametrize(("geometry", "v", "gamma"), PAIRED_POINTS)
+    def test_the_layer_gets_arm_a_register_omega_c6_and_gamma(
+        self, geometry: str, v: float, gamma: float
+    ) -> None:
+        settings = _paired_settings(geometry, v, gamma)
+        layer = bench.trained_pulse(settings, v, gamma, interactions=True, geometry=geometry)
+        fmap = bench.feature_map(settings, v, gamma, interactions=True, geometry=geometry)
+        encoding = fmap.encoding
+        assert isinstance(encoding, PulseEncoding)
+        # Arm A's own values at the grid point.
+        np.testing.assert_array_equal(layer["register"].positions, fmap.register.positions)
+        assert layer["c6"] == fmap.c6
+        assert layer["gamma"] == fmap.gamma
+        assert layer["local_detuning_max"] == encoding.delta_max
+        assert layer["omega_max"] == 2 * encoding.omega
+        assert layer["n_segments"] * layer["segment_duration"] == encoding.t
+        # By hand, in rad/µs, µm and µs: the nearest neighbours at a = R_b (V/Ω)^(−1/6).
+        a = (DEFAULT_C6 / OMEGA) ** (1 / 6) * v ** (-1 / 6)
+        positions = layer["register"].positions
+        distances = [
+            float(np.linalg.norm(positions[i] - positions[j]))
+            for i in range(4)
+            for j in range(i + 1, 4)
+        ]
+        assert min(distances) == pytest.approx(a, rel=1e-12)
+        if geometry == "chain":
+            np.testing.assert_allclose(positions, [[i * a, 0.0] for i in range(4)], rtol=1e-12)
+        assert layer["c6"] == DEFAULT_C6
+        assert layer["gamma"] == pytest.approx(gamma * OMEGA, rel=1e-15)
+        assert layer["local_detuning_max"] == pytest.approx(math.sqrt(3) * OMEGA, rel=1e-15)
+        assert layer["omega_max"] == pytest.approx(8 * math.pi, rel=1e-15)
+        assert layer["detuning_max"] == pytest.approx(8 * math.sqrt(3) * math.pi, rel=1e-15)
+        assert layer["segment_duration"] == pytest.approx(0.125, rel=1e-15)  # (π/4π)/2 µs
+        assert layer["n_segments"] == QUICK.circuit_layers == 2
+        assert layer["n_steps"] == (20 if gamma > 0 else None)  # 40 over the pulse, 2 segments
+
+    @pytest.mark.parametrize(("steps", "layers", "per_segment"), [(40, 2, 20), (200, 3, 67)])
+    def test_no_splitting_step_is_longer_than_arm_a_one(
+        self, steps: int, layers: int, per_segment: int
+    ) -> None:
+        settings = _replace(QUICK, n_steps=steps, circuit_layers=layers, arms=TRAINED)
+        layer = bench.trained_pulse(settings, 1.0, 0.1, interactions=True)
+        assert layer["n_steps"] == per_segment  # ceil(n_steps / K)
+        assert layer["segment_duration"] / layer["n_steps"] <= settings.evolution_time / steps
+
+    @pytest.mark.parametrize(("geometry", "v", "gamma"), PAIRED_POINTS)
+    @pytest.mark.parametrize("arm", TRAINED)
+    def test_the_untrained_layer_reads_arm_a_or_b_features(
+        self, arm: str, geometry: str, v: float, gamma: float
+    ) -> None:
+        """⟨Z_i⟩ = 1 − 2⟨n_i⟩ of the fixed map: A's for A-hybrid, B's for B-hybrid."""
+        settings = _paired_settings(geometry, v, gamma)
+        interacting = arm == "A-hybrid"
+        layer = bench.trained_pulse(
+            settings, v, gamma, interactions=interacting, geometry=geometry
+        )
+        model = bench.AnalogHybridClassifier(layer, init_seed=3)
+        x = _inputs()
+        with torch.no_grad():
+            readout = model.quantum_layer(torch.from_numpy(x)).to(torch.float64).numpy()
+        fmap = bench.feature_map(settings, v, gamma, interactions=interacting, geometry=geometry)
+        features = fmap.transform(x).numpy()
+        np.testing.assert_allclose(readout, 1.0 - 2.0 * features, rtol=0, atol=1e-12)
+        # The pulse it starts from: arm A's Ω, no global detuning, no phase, in every segment.
+        assert model.quantum_layer.pulse().tolist() == [[OMEGA, 0.0, 0.0]] * 2
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.1 * OMEGA])
+    def test_without_interactions_the_layer_does_not_see_the_positions(self, gamma: float) -> None:
+        """
+        B-hybrid's reuse across ``V/Ω`` and the geometries: outputs and gradients bit for
+        bit at every spacing and geometry, for trained weights; A-hybrid's differ.
+        """
+        settings = _replace(QUICK, arms=EVERY_ARM, geometries=("chain", "ring", "grid"))
+        raw = torch.tensor([[0.7, -0.4, 1.3], [-1.1, 0.9, -0.2]])
+        x = torch.from_numpy(_inputs(8))
+        found: dict[bool, list[tuple[torch.Tensor, torch.Tensor]]] = {True: [], False: []}
+        for interactions in (True, False):
+            for geometry, v in [("chain", 0.1), ("chain", 30.0), ("ring", 1.0), ("grid", 3.0)]:
+                layer = bench.trained_pulse(
+                    settings, v, gamma / OMEGA, interactions=interactions, geometry=geometry
+                )
+                model = bench.AnalogHybridClassifier(layer, init_seed=0)
+                weights = model.quantum_layer.qlayer.weights
+                with torch.no_grad():
+                    weights.copy_(raw)
+                output = model.quantum_layer(x)
+                output.sum().backward()
+                assert weights.grad is not None
+                found[interactions].append((output.detach(), weights.grad.clone()))
+        first = found[False][0]
+        for output, grad in found[False][1:]:
+            assert torch.equal(output, first[0]) and torch.equal(grad, first[1])
+        assert not torch.equal(found[True][0][0], found[True][1][0])
+
+    def test_the_model_is_the_hybrid_classifier_with_this_layer(self) -> None:
+        """
+        On the classifier's own chain and bounds, :class:`AnalogHybridClassifier` is
+        ``HybridBinaryClassifier(encoding_type="analog")`` weight for weight, output for
+        output and after a training step, and leaves the global RNG where it was.
+        """
+        gamma = 0.1 * OMEGA
+        options = {
+            "n_qubits": 4,
+            "n_segments": 2,
+            "register": rydberg_chain(4),
+            "c6": DEFAULT_C6,
+            "interactions": True,
+            "omega_max": OMEGA,
+            "detuning_max": math.sqrt(3) * OMEGA,
+            "local_detuning_max": math.sqrt(3) * OMEGA,
+            "segment_duration": math.pi / OMEGA,
+            "gamma": gamma,
+            "n_steps": 10,
+        }
+        state = torch.get_rng_state()
+        ours = bench.AnalogHybridClassifier(options, init_seed=123)
+        assert torch.equal(torch.get_rng_state(), state)
+        theirs = HybridBinaryClassifier(
+            4,
+            4,
+            2,
+            use_classical_encoder=False,
+            encoding_type="analog",
+            device_name="default.qubit",
+            diff_method="backprop",
+            gamma=gamma,
+            n_steps=10,
+            init_seed=123,
+        )
+        assert ours.count_parameters() == theirs.count_parameters() == 3 * 2 + 4 + 1
+        x = torch.from_numpy(_inputs(6)).float()
+        y = torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0, 0.0])
+        for model in (ours, theirs):
+            optimiser = torch.optim.Adam(model.parameters(), lr=0.05)
+            loss = nn.BCEWithLogitsLoss()(model(x).squeeze(-1), y)
+            optimiser.zero_grad()
+            loss.backward()
+            optimiser.step()
+        assert torch.equal(ours.head.weight, theirs.head.weight)
+        assert torch.equal(ours.head.bias, theirs.head.bias)
+        assert torch.equal(ours.quantum_layer.qlayer.weights, theirs.quantum_layer.qlayer.weights)
+        assert torch.equal(ours(x), theirs(x))
+
+    @pytest.mark.parametrize(("n_atoms", "layers"), [(4, 2), (3, 3), (2, 1)])
+    def test_the_parameter_count_is_pulse_3k_and_head_n_plus_1(
+        self, n_atoms: int, layers: int
+    ) -> None:
+        settings = _replace(QUICK, n_atoms=n_atoms, circuit_layers=layers, arms=TRAINED)
+        layer = bench.trained_pulse(settings, 1.0, 0.0, interactions=True)
+        model = bench.build_model("hybrid", n_atoms, settings, 0, layer=layer)
+        assert isinstance(model, bench.AnalogHybridClassifier)
+        counted = {"pulse": 0, "head": 0}
+        for name, parameter in model.named_parameters():
+            part = "pulse" if name.startswith("quantum_layer.") else "head"
+            counted[part] += parameter.numel()
+        assert counted == {"pulse": 3 * layers, "head": n_atoms + 1}
+        assert model.parameter_split() == counted
+        assert model.count_parameters() == 3 * layers + n_atoms + 1
+
+    def test_a_layer_is_the_model_of_the_hybrid_head_on_its_inputs_only(self) -> None:
+        settings = _replace(QUICK, arms=TRAINED)
+        layer = bench.trained_pulse(settings, 1.0, 0.0, interactions=True)
+        for head, width in (("linear", 4), ("hybrid", 3)):
+            with pytest.raises(ValueError, match="a trained pulse is the model of head 'hybrid'"):
+                bench.build_model(head, width, settings, 0, layer=layer)
+
+
+class TestTrainedArmsSettings:
+    def test_the_trained_arms_run_only_when_named(self) -> None:
+        assert bench.ARMS == ("A", "B", "C", "D", "A-hybrid", "B-hybrid")
+        assert bench.Settings().arms == bench.DEFAULT_ARMS == ("A", "B", "C", "D")
+        assert QUICK.arms == bench.DEFAULT_ARMS
+        assert [r.arm for r in bench.representations(QUICK)] == ["A", "B", "C", "D", "D-hybrid"]
+
+    def test_they_come_last_one_per_grid_point_of_each_geometry(self) -> None:
+        settings = _replace(
+            QUICK,
+            arms=EVERY_ARM,
+            geometries=("chain", "ring"),
+            v_over_omega=(1.0, 3.0),
+            gamma_over_omega=(0.0, 0.1),
+        )
+        reps = bench.representations(settings)
+        before = [r.arm for r in bench.representations(_replace(settings, arms=bench.ARMS[:4]))]
+        assert [r.arm for r in reps[: len(before)]] == before
+        trained = reps[len(before) :]
+        assert [(r.geometry, r.v_over_omega, r.gamma_over_omega, r.arm) for r in trained] == [
+            (geometry, v, gamma, arm)
+            for geometry in ("chain", "ring")
+            for v in (1.0, 3.0)
+            for gamma in (0.0, 0.1)
+            for arm in TRAINED
+        ]
+        for rep in trained:
+            assert (rep.kind, rep.heads, rep.standardise, rep.compute) == (
+                "inputs",
+                ("hybrid",),
+                False,
+                None,
+            )
+            assert rep.layer is not None
+            assert rep.config == {
+                "feature_map": "AnalogRydbergLayer",
+                "config": bench.pulse_config(rep.layer),
+            }
+            assert rep.layer["interactions"] is (rep.arm == "A-hybrid")
+
+    @pytest.mark.parametrize(
+        ("changes", "message"),
+        [
+            (
+                dict(n_atoms=11, arms=("A-hybrid",)),
+                "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid)",
+            ),
+            (
+                dict(circuit_layers=0, arms=("B-hybrid",)),
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 0.",
+            ),
+            (
+                dict(n_atoms=2, geometries=("ring",), arms=("A-hybrid",)),
+                "the ring geometry needs n_atoms >= 3",
+            ),
+        ],
+    )
+    def test_their_register_and_segments_are_checked_before_any_data(
+        self, changes: dict[str, Any], message: str
+    ) -> None:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            bench.Settings(**changes)
+        # Without them the same values pass, as before #891.
+        bench.Settings(**{**changes, "arms": ("C",)})
+
+    def test_quick_takes_arms_and_runs_the_default_arms_without(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[Any] = []
+
+        def mock_run(datasets: Any, settings: Any, out: Any, *, cache_dir: Any = None) -> list:
+            captured.append(settings)
+            return []
+
+        monkeypatch.setattr(bench, "run", mock_run)
+        out = str(tmp_path / "out.jsonl")
+        bench.main(["--quick", "--out", out, "--no-cache"])
+        bench.main(["--quick", "--arms", *EVERY_ARM, "--out", out, "--no-cache"])
+        bench.main(["--arms", "A", "B-hybrid", "--out", out, "--no-cache"])
+        bench.main(["--out", out, "--no-cache"])
+        assert captured[0] == QUICK
+        assert captured[1] == _replace(QUICK, arms=EVERY_ARM)
+        assert captured[2].arms == ("A", "B-hybrid")
+        assert captured[3].arms == bench.DEFAULT_ARMS
+        quick_help = next(a for a in bench._parser()._actions if "--quick" in a.option_strings)
+        assert "--arms" in str(quick_help.help)
+
+
+@pytest.fixture(scope="module")
+def trained_quick(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """``--quick --arms A B C D A-hybrid B-hybrid`` through the command line."""
+    directory = tmp_path_factory.mktemp("trained_quick")
+    out = directory / "quick.jsonl"
+    records = bench.main(
+        [
+            "--quick",
+            "--arms",
+            *EVERY_ARM,
+            "--out",
+            str(out),
+            "--cache-dir",
+            str(directory / "cache"),
+        ]
+    )
+    X, y, _ = bench.load_dataset("positive-control", QUICK)
+    return SimpleNamespace(
+        records=records, lines=bench.read_records(out), cache=directory / "cache", X=X, y=y
+    )
+
+
+#: The scores of a line that a seeded run must reproduce exactly.
+_SCORES = ("mcc", "pr_auc", "threshold", "epochs", "hyperparameters")
+
+
+def _scores(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (*(record[key] for key in _SCORES), record["tuning"]["scores"])
+
+
+@pytest.mark.slow
+class TestTrainedQuick:
+    def test_the_other_arms_write_the_lines_of_a_run_without_them(
+        self, trained_quick: Any, quick: Any
+    ) -> None:
+        """Every A–D line as in the default ``--quick`` run but for ``settings["arms"]``."""
+        lines = trained_quick.lines
+        assert [(r["arm"], r["head"]) for r in lines] == [
+            *ROWS,
+            ("A-hybrid", "hybrid"),
+            ("B-hybrid", "hybrid"),
+        ]
+        _assert_pinned(lines[: len(ROWS)], PINNED_QUICK)
+        timed = {"feature_seconds", "train_seconds", "tuning_seconds", "settings", "tuning"}
+        for with_them, without in zip(lines, quick.lines, strict=False):
+            assert {k: v for k, v in with_them.items() if k not in timed} == {
+                k: v for k, v in without.items() if k not in timed
+            }
+            assert with_them["settings"] == {**without["settings"], "arms": list(EVERY_ARM)}
+            tuning = {k: v for k, v in with_them["tuning"].items() if k != "feature_seconds"}
+            assert tuning == {k: v for k, v in without["tuning"].items() if k != "feature_seconds"}
+        # No cache entry of a trained arm: A, B and D, each the fold and its tuning folds.
+        assert len(list(trained_quick.cache.glob("*.npz"))) == 3 * (1 + QUICK.inner_folds)
+
+    @pytest.mark.parametrize("arm", TRAINED)
+    def test_a_quick_run_writes_each_trained_arm_with_its_config(
+        self, trained_quick: Any, arm: str
+    ) -> None:
+        lines = trained_quick.lines
+        record = _line(trained_quick, arm, "hybrid")
+        assert set(record) == FIELDS | {"n_parameters_split"}
+        assert record["feature_map"]["feature_map"] == "AnalogRydbergLayer"
+        assert set(record["feature_map"]) == {"feature_map", "config"}
+        expected = _layer_by_hand(1.0, 0.1, interactions=arm == "A-hybrid")
+        _assert_layer_config(record["feature_map"]["config"], expected)
+        assert record["model"] == {
+            "class": "AnalogHybridClassifier",
+            "config": {
+                "layer": record["feature_map"]["config"],
+                "init_seed": record["seeds"]["init_seed"],
+            },
+        }
+        assert record["n_parameters"] == 3 * 2 + 4 + 1
+        assert record["n_parameters_split"] == {"pulse": 6, "head": 5}
+        assert (record["n_frozen_parameters"], record["feature_dim"]) == (0, 4)
+        assert record["feature_map_trained"] is True
+        assert record["representation"] == "inputs"
+        # The grid point of arm A, the layer's pulse: Kτ = 0.25 µs, 2 · 20 = 40 steps.
+        a_line = _line(trained_quick, "A", "linear")
+        for key in ("geometry", "grid_shape", "v_over_omega", "gamma_over_omega", "spacing_um"):
+            assert record[key] == a_line[key], key
+        assert record["evolution_time_us"] == pytest.approx(0.25, rel=1e-15)
+        assert (record["omega"], record["omega_t"], record["n_steps"]) == (OMEGA, math.pi, 40)
+        # The fold, seeds and tuning budget of every other line.
+        for key in ("train_idx", "val_idx", "test_idx", "n_synthetic", "seeds", "pca"):
+            assert record[key] == a_line[key], key
+        d_hybrid = _line(trained_quick, "D-hybrid", "hybrid")
+        for key in ("n_trials", "inner_folds", "candidates", "pca", "raw_constant_columns"):
+            assert record["tuning"][key] == d_hybrid["tuning"][key], key
+        # Exact, nothing simulated or cached, unstandardised inputs as D-hybrid's.
+        assert (record["measurement"], record["shots"], record["shot_stream_seed"]) == (
+            "exact",
+            None,
+            None,
+        )
+        assert record["feature_seconds"] == 0.0
+        assert record["feature_cache_hit"] is False
+        assert record["feature_environment"] is None
+        assert record["tuning"]["feature_seconds"] == [0.0] * QUICK.inner_folds
+        assert record["tuning"]["feature_cache_hits"] == [False] * QUICK.inner_folds
+        assert record["feature_constant_columns"] == []
+        assert record["separation"] == _line(trained_quick, "C", "linear")["separation"]
+        assert record["reused_from_v_over_omega"] is None
+        assert record["train_seconds"] > 0 and record["tuning_seconds"] > 0
+        assert -1.0 <= record["mcc"] <= 1.0 and 0.0 <= record["pr_auc"] <= 1.0
+        assert lines[-2:] == [
+            _line(trained_quick, "A-hybrid", "hybrid"),
+            _line(trained_quick, "B-hybrid", "hybrid"),
+        ]
+
+    def test_a_seeded_rerun_reproduces_the_trained_lines(self, trained_quick: Any) -> None:
+        settings = _replace(QUICK, arms=EVERY_ARM)
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        rerun = list(
+            bench.run_dataset(
+                "positive-control",
+                X,
+                y,
+                _replace(settings, arms=TRAINED),
+                bench.FeatureCache(None),
+                data_seed=data_seed,
+                label_bonds=bench.control_bonds(settings),
+            )
+        )
+        assert [r["arm"] for r in rerun] == list(TRAINED)
+        for record in rerun:
+            first = _line(trained_quick, record["arm"], "hybrid")
+            assert _scores(json.loads(bench.to_json_line(record))) == _scores(first)
+
+    def test_the_noninteracting_arm_is_the_same_at_every_v_over_omega(
+        self, trained_quick: Any
+    ) -> None:
+        """
+        B-hybrid trained afresh at ``V/Ω = 3`` scores exactly as at ``V/Ω = 1`` in the
+        ``--quick`` run, and a run of both reuses its ``V/Ω = 3`` line at ``V/Ω = 1``.
+        """
+        settings = _replace(QUICK, arms=("B-hybrid",), v_over_omega=(3.0, 1.0))
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        computed, reused = bench.run_dataset(
+            "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+        )
+        first = _line(trained_quick, "B-hybrid", "hybrid")
+        assert computed["v_over_omega"] == 3.0 and computed["reused_from_v_over_omega"] is None
+        assert computed["spacing_um"] != first["spacing_um"]
+        assert _scores(json.loads(bench.to_json_line(computed))) == _scores(first)
+        assert reused["v_over_omega"] == 1.0
+        assert (reused["reused_from_v_over_omega"], reused["reused_from_geometry"]) == (
+            3.0,
+            "chain",
+        )
+        assert (reused["train_seconds"], reused["tuning_seconds"]) == (0.0, 0.0)
+        assert _scores(reused) == _scores(computed)
+        assert (
+            reused["feature_map"]["config"]["register"]
+            == first["feature_map"]["config"]["register"]
+        )
+
+    def test_the_summary_has_a_row_per_trained_arm(self, trained_quick: Any) -> None:
+        table = bench.summarise(trained_quick.records).splitlines()
+        assert len(table) == 1 + len(ROWS) + 2
+        assert table[-2].split()[4:6] == ["A-hybrid", "hybrid"]
+        assert table[-1].split()[4:6] == ["B-hybrid", "hybrid"]

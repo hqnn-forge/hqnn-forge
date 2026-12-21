@@ -8,7 +8,8 @@ The benchmark runner behind #501.
 excitation probabilities of a small simulated atom array.  This script
 trains small classical heads on those features, on the same features with
 the interactions switched off, on the inputs themselves, and on a
-gate-based feature map, on identical folds, and writes one JSON line per
+gate-based feature map, and, when asked, the map's pulse itself with and
+without interactions, on identical folds, and writes one JSON line per
 arm, head, grid point and fold.  It produces records; it draws no
 conclusion.
 
@@ -40,11 +41,27 @@ number of atoms.
     with a linear head on its ``⟨Z_i⟩``).  **Less comparable than every
     other row**: its feature map is trained, the others are fixed.  Its lines
     carry ``"feature_map_trained": true``.
+``A-hybrid``
+    Arm A's map with its pulse trained (#891): an
+    :class:`AnalogHybridClassifier`, the
+    :class:`~hqnn_forge.encoding.AnalogRydbergLayer` of arm A's register, Ω,
+    ``C6`` and γ at each grid point, its piecewise-constant pulse trained
+    end to end with a linear head on its ``⟨Z_i⟩``, starting from arm A's π
+    pulse ("Trained pulses" below).  Like ``D-hybrid``, its feature map is
+    trained and its head is the classifier's own, and its lines carry
+    ``"feature_map_trained": true``.
+``B-hybrid``
+    The same with ``interactions=False``: arm B's map, trained.
+
+``A-hybrid`` and ``B-hybrid`` run only when ``--arms`` names them (their
+cost, "Trained pulses"); a run without them writes the lines of a run before
+#891.
 
 Heads: ``linear`` (:class:`~hqnn_forge.models.LinearClassifier`, ``d + 1``
 parameters for ``d`` features) and ``mlp``
 (``ClassicalBaseline(d, [hidden])``, ``hidden · (d + 2) + 1`` parameters),
-each on A, B, C and D.
+each on A, B, C and D; ``hybrid``, the trained model's own, on ``D-hybrid``,
+``A-hybrid`` and ``B-hybrid``.
 
 What ``A − B`` measures, and what it does not
 ---------------------------------------------
@@ -70,9 +87,10 @@ times (``n_t = 1`` without the option) and ``w`` features per readout,
 ``hidden · (N + 2) + 1`` for C and D ("Readout times", "Pair
 correlations"): at ``N = 4``, ``hidden = 8`` and one readout, 11 and 97
 with the pairs against 5 and 49.  ``D-hybrid`` has
-more (its circuit weights), and the fixed maps differ in what they compute
-before the first trainable parameter.  Every line records its
-``n_parameters`` and ``feature_dim``.
+more (its circuit weights), ``A-hybrid`` and ``B-hybrid`` ``3K`` more than
+a linear head (their pulse, ``n_parameters_split``), and the fixed maps
+differ in what they compute before the first trainable parameter.  Every
+line records its ``n_parameters`` and ``feature_dim``.
 
 One fold, step by step
 ----------------------
@@ -105,7 +123,9 @@ For a dataset ``(X, y)`` and one outer fold of :func:`stratified_kfold`
    false`` in ``settings``) hands them the features as the map returns
    them instead.  ``D-hybrid`` is never standardised: its inputs are the
    rotation angles of the circuit it trains, which their range
-   ``(−π, π)`` is part of.
+   ``(−π, π)`` is part of.  Nor are ``A-hybrid`` and ``B-hybrid``, by the
+   same rule: their inputs set the local detunings ``√3 Ω σ(x_i)`` of the
+   pulse they train, as in arm A ("Trained pulses").
 
    *Why (#518).*  Under strong dephasing every excitation probability
    tends to ½ (``docs/rydberg-model.md``, "Strong dephasing"), so the
@@ -181,6 +201,11 @@ default γ list starts with ``γ = 0``, the noiseless map.
   never recomputed per geometry, as long as the label is the same: the
   positive control's follows the geometry, so B is trained per label there
   (below).
+* **``A-hybrid`` and ``B-hybrid`` follow arm A's grid** ("Trained pulses"):
+  each grid point and geometry of A has its ``A-hybrid`` line, and
+  ``B-hybrid``, whose layer has no interaction term and so does not see
+  the positions, is trained once per dephasing rate and fold and reused
+  across ``V/Ω`` and the geometries as B is.
 
 Geometry
 --------
@@ -243,8 +268,9 @@ Measurement
 By default every feature is an exact expectation value
 (``"measurement": "exact"``).  With ``--shots S`` the features of A, B and D
 are estimated from ``S`` sampled bitstrings per sample
-(``"measurement": "shots"``).  ``D-hybrid`` is always trained and scored on
-exact expectation values, and arm C has nothing to measure.
+(``"measurement": "shots"``).  ``D-hybrid``, ``A-hybrid`` and ``B-hybrid``
+are always trained and scored on exact expectation values, and arm C has
+nothing to measure.
 
 **Every feature matrix draws from a shot stream of its own** (#523).  A
 matrix is what one fetch from the feature cache returns: the features of one
@@ -866,10 +892,140 @@ affine map of these features at each time (*Quantum reservoir learning* in
   B's, or what ``A − B`` checks that is added elsewhere belongs on this
   list.
 
+Trained pulses
+--------------
+``A-hybrid`` and ``B-hybrid`` (#891, ``--arms … A-hybrid B-hybrid``) ask what
+training the pulse adds over arm A's fixed π pulse at the same geometry, and
+what the interactions add once the pulse is trained.  Each is an
+:class:`AnalogHybridClassifier`: an
+:class:`~hqnn_forge.encoding.AnalogRydbergLayer` (#420, with the dephasing of
+#699), whose ``K`` piecewise-constant segments each train a Rabi frequency
+``Ω_k``, a global detuning ``Δ_k`` and a phase ``φ_k``, and a linear head on
+its ``⟨Z_i⟩``, trained together.  The data enter as in arm A: input ``x_i``
+sets the local detuning ``√3 Ω σ(x_i)`` of atom ``i`` in every segment.
+
+*The layer at a grid point* (:func:`trained_pulse`, which derives each
+value).  At ``(V/Ω, γ/Ω)`` of a geometry the layer gets arm A's register
+(:func:`atom_register`, nearest neighbours at ``a = R_b (V/Ω)^(−1/6)`` µm),
+``C6`` and dephasing rate ``γ = (γ/Ω) Ω``, and these settings:
+
+``n_segments``: ``K = circuit_layers`` (default 2)
+    The ``n_layers`` of ``D-hybrid``'s classifier, which
+    ``HybridBinaryClassifier(encoding_type="analog")`` reads as its segment
+    count: the two trained classifiers get the same depth argument.  At
+    ``K = 2`` the pulse has ``3K = 6`` parameters, of which 5 can change an
+    output (a common shift of every ``φ_k`` changes none, *Only phase
+    differences matter* in :mod:`hqnn_forge.encoding.analog_rydberg`), and
+    one phase difference is trainable, which ``K = 1`` would not have.  The
+    cost grows with ``K`` (each segment is a propagator, or a splitting
+    run, per sample): one epoch of 150 rows of the ``--quick`` grid point
+    took 0.61, 0.76, 1.05 and 1.62 s at ``K`` = 1, 2, 4 and 8 under
+    dephasing (0.02 to 0.08 s without).
+``segment_duration``: ``τ = T/K``
+    So the pulse lasts ``Kτ = T = ΩT/Ω``, arm A's pulse.
+``omega_max``: ``Ω_max = 2Ω`` (:data:`PULSE_OMEGA_MAX_RATIO`)
+    The layer starts every segment at ``Ω_max σ(0) = Ω_max/2``, so at ``2Ω``
+    it starts at arm A's Ω, with as much room above it as below.  At ``Ω``
+    the bound would be open (``Ω_k < Ω_max``), arm A's pulse unreachable and
+    the start ``Ω/2``.
+``detuning_max``: ``√3 Ω_max = 2√3 Ω``
+    The layer's own rule for its ``omega_max``.  It holds ``−δ_max``, so a
+    global detuning can bring any atom's local detuning
+    ``δ ∈ (0, √3 Ω)`` to resonance, ``Δ_k + δ = 0``.
+``local_detuning_max``: ``δ_max = √3 Ω``
+    Arm A's ``Δ_max``, so an input sets the same detuning as in arm A.  The
+    layer's own default, ``√3 Ω_max``, would not.
+``n_steps``: ``ceil(n_steps/K)`` per segment with ``γ > 0``
+    No splitting step is longer than arm A's ``T/n_steps``, and with ``K``
+    dividing ``n_steps`` (the default 200 and ``--quick``'s 40 at ``K = 2``)
+    every step is arm A's: the error figures of ``--n-steps`` above hold at
+    the untrained pulse.  Training moves ``Ω_k`` up to ``2Ω`` and ``|Δ_k|`` up
+    to ``2√3 Ω``, which widens the spectrum the step has to resolve;
+    :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` gives a count
+    for a tolerance at trained weights.  ``None`` at ``γ = 0``, where each
+    segment is exact.
+Inputs: not standardised
+    ``D-hybrid``'s rule (step 4): the inputs are the arguments of the
+    encoding the model trains, here ``σ(x_i)`` in the local detuning, and
+    they are arm A's inputs.
+
+**The untrained layer is arm A's map.**  Its raw pulse starts at 0:
+``Ω_k = Ω``, ``Δ_k = 0`` and ``φ_k = 0``, so every segment's Hamiltonian is
+arm A's, the ``K`` segments compose to arm A's evolution (with ``γ > 0``
+step for step, ``K`` dividing ``n_steps``), and its readout is
+``⟨Z_i⟩ = 1 − 2⟨n_i⟩`` of arm A's features (B's for ``B-hybrid``): on 32
+random inputs at four grid points, ``γ/Ω`` from 0 to 10 and each geometry,
+it agreed within 1e-12.  Training starts there.
+
+*What the comparisons measure.*  Both arms use the fold's rows, validation
+split, SMOTE rows and seeds (``init_seed`` of the head, ``batch_seed``,
+``tune_seed``) and the same tuning budget, as ``D-hybrid`` does, and like
+``D-hybrid`` they train their feature map, and their head is the
+classifier's own:
+
+* ``A-hybrid − B-hybrid`` **is like for like**: the same model, parameter
+  count (``3K + N + 1``), seeds and start but for the interaction term (B's
+  map against A's), at every grid point.  It measures what the
+  interactions add once the pulse is trained.  As for ``A − B``, ``B-hybrid``
+  is a classical model: each of its ``⟨Z_i⟩`` is a function of ``x_i`` and
+  the shared pulse alone (*What* ``A − B`` *measures*).
+* ``A-hybrid − A`` with A's ``linear`` head pairs the same register, Ω,
+  ``C6``, γ, inputs and starting map, each read by a linear head on ``N``
+  values.  It is **not** like for like: ``A-hybrid`` trains ``3K`` more
+  parameters, its head reads ``⟨Z_i⟩`` unstandardised where A's reads its
+  standardised ``⟨n_i⟩``, and pulse and head are trained together.  It
+  measures what training the pulse adds over the fixed π pulse, with
+  those differences.  Against A's ``mlp`` head, B, C, D and ``D-hybrid``
+  the trained arms are compared as ``D-hybrid`` is, not like for like.
+* The trained arms are the idealised model of ``docs/rydberg-model.md``,
+  exact and read once at the end of their pulse, at the nominal register:
+  ``--shots``, the options of "Device realism", ``--readout-times`` and
+  ``--correlations`` do not reach them, as they do not reach ``D-hybrid``.
+  With any of those, ``A-hybrid − A`` also holds the difference in
+  measurement and model.  Nor are they checked against a device:
+  ``Ω_max = 2Ω`` is 25.1 rad/µs at the reference Ω, above Aquila's 15.8.
+
+*Why not* ``HybridBinaryClassifier`` *itself.*  With
+``encoding_type="analog"`` it builds its layer on
+:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, refuses
+an ``atom_register``, and takes no ``C6``, ``interactions`` or bounds, so it
+cannot follow the grid.  :class:`AnalogHybridClassifier` is that classifier
+(no encoder, no dropout, the same initialisation from ``init_seed``) with
+the layer of :func:`trained_pulse`.
+
+*Reuse, cache and records.*  ``B-hybrid`` is trained once per ``γ/Ω`` and
+fold and reused at every other ``V/Ω`` and geometry, as arm B is (*The
+grid*): its layer's Hamiltonian has no interaction term, so the positions
+do not enter, and a layer at another spacing gives the same outputs and
+gradients bit for bit.  A reused line records ``reused_from_v_over_omega``
+and ``reused_from_geometry`` and zero seconds, and its ``model`` is the
+source's, register included.  **The feature cache does not apply**: a
+trained arm has no fixed map, so, as for ``D-hybrid``, nothing is stored or
+read (``feature_cache_hit`` false, ``feature_environment`` null,
+``feature_seconds`` 0), and its ``separation`` is of the inputs.  A line
+records the layer's settings as ``feature_map`` (:func:`pulse_config`,
+``"feature_map": "AnalogRydbergLayer"``), ``evolution_time_us`` as ``Kτ``,
+``n_steps`` as the steps over the whole pulse, ``K · ceil(n_steps/K)``, and
+``n_parameters_split``, ``{"pulse": 3K, "head": N + 1}``, counted on the
+model's two parts.
+
+*Cost.*  The layer trains through
+:func:`~hqnn_forge.rydberg.evolve` on every minibatch, and under dephasing
+through the Lindblad solver one sample at a time (``default.mixed`` does not
+batch its state preparation).  ``--quick`` (one fold at ``γ = 0.1 Ω``, 40
+steps, 6 epochs, 2 trials on 2 tuning folds) took 33 to 37 s of wall time
+with them against 4.2 s without (#891, 16 cores), almost all of it each
+trained arm's final fit, 3.5 to 4.0 s, and its tuning, 12 to 13 s, against
+0.13 and 0.41 s for ``D-hybrid``.  A default run has 21 grid points with
+dephasing, 5 times the steps, about 4 times the rows and up to 100 epochs,
+per fold, hence the arms run only when named.
+
 Feature cache
 -------------
 A fixed map has nothing to fit, so its features are a function of the input
-matrix, the map's settings and the code that computes them.  They are
+matrix, the map's settings and the code that computes them.  (The trained
+arms, ``D-hybrid``, ``A-hybrid`` and ``B-hybrid``, have no fixed map and no
+entries.)  They are
 computed once and stored under ``--cache-dir``, keyed by the SHA-256
 (:func:`cache_key`) of five parts:
 
@@ -1066,7 +1222,8 @@ What a line records
 point (``geometry``, ``grid_shape`` as ``[rows, cols]`` for a grid and
 ``null`` otherwise, ``v_over_omega``, ``gamma_over_omega``, ``spacing_um``,
 ``omega``, ``omega_t``, ``evolution_time_us`` (the whole pulse, ``T`` or
-``T + t_ramp``), ``n_steps``; all ``null`` for arms C, D and ``D-hybrid``)
+``T + t_ramp``), ``n_steps``; all ``null`` for arms C, D and ``D-hybrid``;
+for ``A-hybrid`` and ``B-hybrid`` their layer's, "Trained pulses")
 and the map's ``get_config()`` (``feature_map``, for a global drive with its
 ``device_violations`` and ``register_violations``, "Device realism",
 with ``--readout-times`` its ``readout_times``, "Readout times", and its
@@ -1101,8 +1258,10 @@ every seed (``seeds``, with jitter also ``jitter_seed``); ``feature_dim``
 ``raw_constant_columns`` (raw column indices only centred in step 2 despite
 nonzero computed variance) and ``feature_constant_columns`` (the analogous
 indices for step 4, empty when that standardisation is off);
-``n_parameters`` (trainable) and ``n_frozen_parameters``; the model's class
-and config; the chosen ``hyperparameters`` and the ``tuning`` candidates
+``n_parameters`` (trainable) and ``n_frozen_parameters``, and for
+``A-hybrid`` and ``B-hybrid`` also ``n_parameters_split`` (``pulse`` and
+``head``, "Trained pulses"), a field the other arms' lines do not have; the
+model's class and config; the chosen ``hyperparameters`` and the ``tuning`` candidates
 with their scores, the analogous ``raw_constant_columns`` and
 ``feature_constant_columns`` per tuning fold, its ``pca`` per tuning fold
 (the tuning folds' fits give the inputs every trial is trained and scored
@@ -1171,6 +1330,7 @@ Usage
     python examples/benchmark_rydberg_features.py --quick
     python examples/benchmark_rydberg_features.py \\
         --dataset positive-control iranian-churn --data-path data/raw --download
+    python examples/benchmark_rydberg_features.py --quick --arms A B C D A-hybrid B-hybrid
 
 ``--quick`` runs the predefined QUICK smoke-test configuration (one fold,
 one small grid point) on the positive control, explicitly selecting
@@ -1178,8 +1338,9 @@ one small grid point) on the positive control, explicitly selecting
 and training options; only ``--out``, ``--cache-dir``, ``--no-cache``,
 ``--seed``, ``--standardise``/``--no-standardise``, ``--max-separation-rows``,
 ``--separation-seed``, ``--geometry``, ``--grid-cols``, the device options
-of "Device realism", ``--omega-t``, ``--readout-times`` and ``--correlations``
-still apply.  With several
+of "Device realism", ``--omega-t``, ``--readout-times``, ``--correlations``
+and ``--arms`` still apply; the last example adds the trained analog arms
+to the four of :data:`DEFAULT_ARMS`.  With several
 geometries it runs the control once per geometry, as above.  ``--quick
 --device aquila --levels L --jitter-samples K`` is one fold of the preset, to
 time a run under it, and ``--quick --readout-times …`` one of several
@@ -1358,7 +1519,11 @@ from hqnn_forge.data import (
     load_taiwanese_bankruptcy,
 )
 from hqnn_forge.diagnostics import separation_measures
-from hqnn_forge.encoding import AUTO_BACKPROP_MAX_QUBITS, QuantumEncodingLayer
+from hqnn_forge.encoding import (
+    AUTO_BACKPROP_MAX_QUBITS,
+    AnalogRydbergLayer,
+    QuantumEncodingLayer,
+)
 from hqnn_forge.evaluation import pr_auc
 from hqnn_forge.experiment import COMPARED_VERSIONS, environment, plain_data
 from hqnn_forge.models import (
@@ -1393,8 +1558,23 @@ FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
 RowArray = npt.NDArray[np.intp]
 
+#: The trained analog arms (#891): the pulse of arm A's and of arm B's map trained end to end
+#: with a linear head, at every grid point ("Arms" and *Trained pulses* in the module docstring).
+TRAINED_PULSE_ARMS: tuple[str, ...] = ("A-hybrid", "B-hybrid")
 #: Arms that can be selected with ``--arms``; ``D`` includes the ``D-hybrid`` row.
-ARMS: tuple[str, ...] = ("A", "B", "C", "D")
+ARMS: tuple[str, ...] = ("A", "B", "C", "D", *TRAINED_PULSE_ARMS)
+#: The arms of a run without ``--arms``: those of every run before #891.  The trained analog
+#: arms run only when named (*Trained pulses*, "Cost").
+DEFAULT_ARMS: tuple[str, ...] = ("A", "B", "C", "D")
+#: Arms that build an atom register at every grid point, and with it a Hamiltonian of
+#: :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms at most.
+REGISTER_ARMS: frozenset[str] = frozenset({"A", "B", *TRAINED_PULSE_ARMS})
+#: Arms without interactions, whose lines do not depend on ``V/Ω`` or the geometry: computed once
+#: per ``γ/Ω`` and fold and reused at every other ``V/Ω`` and geometry ("The grid").
+NONINTERACTING_ARMS: tuple[str, ...] = ("B", "B-hybrid")
+#: ``Ω_max/Ω`` of a trained pulse: its untrained segments, at ``Ω_max/2``, are arm A's Ω
+#: (*Trained pulses* in the module docstring).
+PULSE_OMEGA_MAX_RATIO: Final = 2.0
 #: The two heads of every fixed representation.
 HEADS: tuple[str, ...] = ("linear", "mlp")
 #: Datasets by name; the position seeds the dataset's folds, so it is fixed.
@@ -1619,7 +1799,9 @@ class Settings:
     n_atoms:
         Atoms ``N >= 1`` of the array: the number of PCA components, of inputs
         and of qubits of arm D.  At most :data:`~hqnn_forge.rydberg.MAX_ATOMS`
-        (10) with arm A or B, the Rydberg maps' limit, and at most
+        (10) with arm A, B, ``A-hybrid`` or ``B-hybrid``, the limit of the
+        Rydberg maps and of :class:`~hqnn_forge.encoding.AnalogRydbergLayer`,
+        and at most
         :data:`~hqnn_forge.encoding.AUTO_BACKPROP_MAX_QUBITS` (12) with arm
         D: both of its circuits run on ``default.qubit`` with backprop, and
         12 qubits is where the library stops choosing that pair for memory.
@@ -1731,15 +1913,23 @@ class Settings:
         a block of ``N + N(N−1)/2`` ("Pair correlations" in the module
         docstring).  A ``bool``, as the map takes it.
     arms:
-        A subset of :data:`ARMS`.
+        A non-empty subset of :data:`ARMS`.  Default :data:`DEFAULT_ARMS`,
+        ``("A", "B", "C", "D")``: the trained analog arms ``A-hybrid`` and
+        ``B-hybrid`` run only when named (*Trained pulses* in the module
+        docstring).
     hidden:
         Hidden width of the MLP head, ``>= 1``.
     standardise:
-        Whether every head except ``D-hybrid``'s sees its features
-        standardised on the fold's real training rows (step 4 of the
-        module docstring) or as the map returns them.  Default ``True``.
+        Whether every head except those of ``D-hybrid``, ``A-hybrid`` and
+        ``B-hybrid`` sees its features standardised on the fold's real
+        training rows (step 4 of the module docstring) or as the map returns
+        them.  Default ``True``.
     circuit_layers:
-        Variational layers of arm D's circuit, ``>= 1`` with arm D.
+        Variational layers of arm D's circuit, ``>= 1`` with arm D, and the
+        pulse segments ``K`` of ``A-hybrid`` and ``B-hybrid``, ``>= 1`` with
+        them: the ``n_layers`` of ``D-hybrid``'s classifier, which
+        ``HybridBinaryClassifier(encoding_type="analog")`` reads as its
+        segments (*Trained pulses* in the module docstring).
     n_splits, max_folds:
         Outer folds, ``>= 2``, and how many of them are run, in
         ``[1, n_splits]`` (``None``: all).
@@ -1798,7 +1988,7 @@ class Settings:
     device: str | None = None
     readout_times: tuple[float, ...] | None = None
     correlations: bool = False
-    arms: tuple[str, ...] = ARMS
+    arms: tuple[str, ...] = DEFAULT_ARMS
     hidden: int = 8
     standardise: bool = True
     circuit_layers: int = 2
@@ -1844,7 +2034,7 @@ class Settings:
             )
         # The limit of the Rydberg maps, arm D's register and arm D's depth bind only where
         # those arms run.
-        bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
+        bounds = [MAX_ATOMS] if REGISTER_ARMS & set(self.arms) else []
         if "D" in self.arms:
             bounds.append(AUTO_BACKPROP_MAX_QUBITS)
         # A count is a numbers.Integral, not a bool (#638): NaN and floats fail the type check,
@@ -1852,8 +2042,8 @@ class Settings:
         # an arm or with tuning leaves the type check in place.
         if not _positive_integer(self.n_atoms) or (bounds and self.n_atoms > min(bounds)):
             raise ValueError(
-                f"n_atoms must be >= 1, <= {MAX_ATOMS} with arm A or B and "
-                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms!r}."
+                f"n_atoms must be >= 1, <= {MAX_ATOMS} with arm A or B (or A-hybrid or "
+                f"B-hybrid) and <= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms!r}."
             )
         if self.shots is not None and not _positive_integer(self.shots):
             raise ValueError(f"shots must be >= 1 or None; got {self.shots!r}.")
@@ -1865,10 +2055,12 @@ class Settings:
             raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
         if not _positive_integer(self.hidden):
             raise ValueError(f"hidden must be >= 1; got {self.hidden!r}.")
+        # Arm D's depth, and the pulse segments of the trained analog arms (Trained pulses).
         layers = self.circuit_layers
-        if not _integer(layers) or ("D" in self.arms and layers < 1):
+        if not _integer(layers) or ({"D", *TRAINED_PULSE_ARMS} & set(self.arms) and layers < 1):
             raise ValueError(
-                f"circuit_layers must be an integer, >= 1 with arm D; got {layers!r}."
+                f"circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; "
+                f"got {layers!r}."
             )
         # Also where tuning overrides them: a refused default should not depend on --trials.
         defaults = self.defaults
@@ -1903,8 +2095,8 @@ class Settings:
                 f"grid_cols is the shape of the grid geometry; got grid_cols={self.grid_cols} "
                 f"with geometries {self.geometries}."
             )
-        # Like the atom limits, the shapes bind only where a Rydberg map is built.
-        if {"A", "B"} & set(self.arms):
+        # Like the atom limits, the shapes bind only where a register is built.
+        if REGISTER_ARMS & set(self.arms):
             if "ring" in geometries and self.n_atoms < 3:
                 raise ValueError(
                     f"the ring geometry needs n_atoms >= 3 (a ring of {self.n_atoms} is a "
@@ -3277,6 +3469,175 @@ def frozen_circuit(
     return layer
 
 
+def trained_pulse(
+    settings: Settings,
+    v_over_omega: float,
+    gamma_over_omega: float,
+    *,
+    interactions: bool,
+    geometry: str = "chain",
+) -> dict[str, Any]:
+    """
+    The :class:`~hqnn_forge.encoding.AnalogRydbergLayer` of a trained analog arm at a grid point.
+
+    ``A-hybrid`` with ``interactions=True``, ``B-hybrid`` without (#891).
+    Units: ħ = 1, Ω, Δ, γ and ``C6/r⁶`` in rad/µs, lengths in µm, times in
+    µs.  Arm A's map at the grid point (:func:`feature_map`, the square pulse
+    of :func:`pulse_encoding`) evolves for ``T = ΩT/Ω`` under::
+
+        H(x) = Ω/2 Σ_i X_i − Σ_i Δ_max σ(x_i) n_i + Σ_{i<j} V_ij n_i n_j,
+        V_ij = C6/|r_i − r_j|⁶,        Δ_max = √3 Ω
+
+    and the layer's segment ``k`` of ``K``, each lasting τ, under::
+
+        H_k(x) = Ω_k/2 Σ_i (cos φ_k X_i − sin φ_k Y_i) − Σ_i (Δ_k + δ_max σ(x_i)) n_i
+                 + Σ_{i<j} V_ij n_i n_j,
+        Ω_k = Ω_max σ(u_k),        Δ_k = Δ_glob,max tanh(v_k),        φ_k = w_k
+
+    with the same sign conventions (``−Δ n``: a positive detuning lowers
+    ``|r⟩``; ``docs/rydberg-model.md``) and the raw pulse ``(u_k, v_k, w_k)``
+    trained.  The arguments, each from the quantity arm A's map is built
+    from at the grid point:
+
+    * ``register``: :func:`atom_register` of ``geometry`` and ``V/Ω``, arm
+      A's, nearest neighbours ``a = R_b (V/Ω)^(−1/6)`` µm apart with
+      ``R_b = (C6/Ω)^(1/6)`` (:func:`spacing`);
+    * ``c6``: ``settings.c6``, rad/µs · µm⁶, arm A's;
+    * ``gamma``: ``γ = (γ/Ω) · Ω`` rad/µs, arm A's dephasing rate of every
+      atom (``L_i = √γ n_i``);
+    * ``local_detuning_max``: ``δ_max = Δ_max = √3 Ω`` rad/µs, the bound of
+      arm A's square pulse (``PulseEncoding.delta_max``), so that input
+      ``x_i`` sets the same detuning ``δ_max σ(x_i)`` of atom ``i`` as in arm
+      A; the inputs are those of arm A, not standardised (as ``D-hybrid``'s);
+    * ``n_segments``: ``K = settings.circuit_layers``, the ``n_layers`` of
+      ``D-hybrid``'s classifier;
+    * ``segment_duration``: ``τ = T/K`` µs, so the pulse lasts ``Kτ = T``,
+      arm A's;
+    * ``omega_max``: ``Ω_max = 2Ω`` rad/µs (:data:`PULSE_OMEGA_MAX_RATIO`);
+    * ``detuning_max``: ``Δ_glob,max = √3 Ω_max = 2√3 Ω`` rad/µs, the layer's
+      own rule for its ``omega_max``;
+    * ``n_steps``: with ``γ > 0``, ``ceil(n_steps/K)`` splitting steps per
+      segment, so no step is longer than arm A's ``T/n_steps``; ``None`` at
+      ``γ = 0``, where the evolution is exact.
+
+    **The untrained layer is arm A's map.**  Its raw pulse starts at 0
+    (:class:`AnalogHybridClassifier`): ``Ω_k = Ω_max σ(0) = Ω``,
+    ``Δ_k = 0`` and ``φ_k = 0``, so ``H_k(x) = H(x)`` in every segment.  At
+    ``γ = 0`` the ``K`` propagators then compose to
+    ``(e^(−iHτ))^K = e^(−iHT)``, arm A's; with ``γ > 0`` and ``K`` dividing
+    ``n_steps`` each segment takes ``n_steps/K`` steps of
+    ``τ/(n_steps/K) = T/n_steps``, arm A's step, and chaining the segments
+    through ``rho0`` repeats arm A's splitting step for step.  Its readout is
+    ``⟨Z_i⟩ = 1 − 2 ⟨n_i⟩``, with ``⟨n_i⟩`` arm A's feature ``i``.  Training
+    starts from arm A's map; without interactions, from arm B's.
+
+    Returns
+    -------
+    dict
+        The keyword arguments of ``AnalogRydbergLayer``, ``register`` an
+        :class:`~hqnn_forge.rydberg.AtomRegister`; :func:`pulse_config` gives
+        them as plain data.
+    """
+    square = PulseEncoding(settings.n_atoms, omega=settings.omega, t=settings.evolution_time)
+    segments = settings.circuit_layers
+    omega_max = PULSE_OMEGA_MAX_RATIO * settings.omega
+    gamma = gamma_over_omega * settings.omega  # the expression of feature_map
+    return {
+        "n_qubits": settings.n_atoms,
+        "n_segments": segments,
+        "register": atom_register(settings, geometry, v_over_omega),
+        "c6": settings.c6,
+        "interactions": interactions,
+        "omega_max": omega_max,
+        "detuning_max": math.sqrt(3.0) * omega_max,
+        "local_detuning_max": square.delta_max,
+        "segment_duration": square.t / segments,
+        "gamma": gamma,
+        "n_steps": math.ceil(settings.n_steps / segments) if gamma > 0 else None,
+    }
+
+
+def pulse_config(options: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    :func:`trained_pulse` as plain data: the register as its positions, ``[x, y]`` per atom in µm.
+
+    Recorded as ``feature_map["config"]`` of the lines of ``A-hybrid`` and
+    ``B-hybrid``, with ``readout`` ``"all"``.
+    """
+    return {
+        **options,
+        "register": options["register"].positions.tolist(),
+        "readout": "all",
+    }
+
+
+class AnalogHybridClassifier(BinaryClassifierBase):
+    """
+    The model of ``A-hybrid`` and ``B-hybrid``: a trained pulse, then a linear head.
+
+    ``AnalogRydbergLayer(**layer)`` on the inputs, then ``Linear(N → 1)`` on
+    its readout ``⟨Z_i⟩``::
+
+        z(x) = Σ_i w_i ⟨Z_i⟩(x) + b,        3K + N + 1 trainable parameters
+
+    (``3K`` raw pulse values, ``N`` weights and a bias).  This is
+    ``HybridBinaryClassifier(N, N, K, use_classical_encoder=False,
+    encoding_type="analog", gamma=γ, n_steps=n)``, ``D-hybrid``'s classifier
+    with the analog encoding, except that the layer gets the register,
+    ``C6``, ``interactions`` and bounds of :func:`trained_pulse`: that
+    classifier takes none of them and evolves the chain
+    :func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults.  The
+    rest is that classifier's: no encoder and no scaling (the inputs enter
+    the layer as given), no dropout, and the same initialisation from
+    ``init_seed``: the raw pulse at 0 (the layer's own start, *The untrained
+    layer is arm A's map* in :func:`trained_pulse`), Xavier-uniform head
+    weights and a zero bias, drawn from the CPU generator seeded with
+    ``init_seed`` once the layers are built, inside
+    :func:`torch.random.fork_rng`, so the global RNG is left as it was (what
+    the library's classifiers do with ``init_seed``).
+
+    Parameters
+    ----------
+    layer:
+        The keyword arguments of :func:`trained_pulse`.
+    init_seed:
+        Seed of the head's initialisation, an integer, as the line's
+        ``seeds["init_seed"]``.
+    """
+
+    def __init__(self, layer: Mapping[str, Any], *, init_seed: int) -> None:
+        super().__init__()
+        if not _integer(init_seed):
+            raise TypeError(f"init_seed must be an int; got {init_seed!r}.")
+        with torch.random.fork_rng(devices=[]):
+            self._config = {"layer": pulse_config(layer), "init_seed": int(init_seed)}
+            self.quantum_layer = AnalogRydbergLayer(**layer)
+            self.head = nn.Linear(self.quantum_layer.n_outputs, 1)
+            # Reseeded after the build, whose own draws are overwritten, as the classifiers do.
+            torch.random.default_generator.manual_seed(int(init_seed))
+            nn.init.xavier_uniform_(self.head.weight)
+            nn.init.zeros_(self.head.bias)
+            with torch.no_grad():
+                self.quantum_layer.qlayer.weights.zero_()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Raw logits ``w · ⟨Z⟩(x) + b``, shape ``(batch_size, 1)``."""
+        logits: torch.Tensor = self.head(self.quantum_layer(x))
+        return logits
+
+    def parameter_split(self) -> dict[str, int]:
+        """
+        The trainable parameters by part: ``{"pulse": 3K, "head": N + 1}``.
+
+        Counted on the modules, ``quantum_layer`` and ``head``; their sum is
+        :meth:`count_parameters`.
+        """
+        return {
+            "pulse": sum(p.numel() for p in self.quantum_layer.parameters() if p.requires_grad),
+            "head": sum(p.numel() for p in self.head.parameters() if p.requires_grad),
+        }
+
+
 @dataclass(frozen=True)
 class Representation:
     """
@@ -3286,8 +3647,9 @@ class Representation:
     ----------
     arm, kind:
         ``"A"``/``"rydberg"``, ``"B"``/``"rydberg-noninteracting"``,
-        ``"C"``/``"inputs"``, ``"D"``/``"frozen-circuit"`` or
-        ``"D-hybrid"``/``"inputs"``.
+        ``"C"``/``"inputs"``, ``"D"``/``"frozen-circuit"``,
+        ``"D-hybrid"``/``"inputs"``, or ``"A-hybrid"``/``"inputs"`` and
+        ``"B-hybrid"``/``"inputs"``: a trained arm's model takes the inputs.
     heads:
         The models trained on it.
     v_over_omega, gamma_over_omega:
@@ -3300,7 +3662,9 @@ class Representation:
         ``get_config()`` (or arm D's circuit settings) with the shots, and
         with shots the run's ``shot_seed`` and ``"shot_stream"``, from which
         each matrix's stream is seeded (:func:`shot_stream_seed`).  ``None``
-        for the inputs themselves.
+        for the inputs themselves.  For ``A-hybrid`` and ``B-hybrid`` the
+        layer's settings (:func:`pulse_config`), which nothing is cached
+        under: they have no ``compute``.
     compute:
         Inputs ``(n, N)`` to features ``(n, d)``, float64; ``None`` for the
         inputs themselves.
@@ -3309,7 +3673,13 @@ class Representation:
     standardise:
         Whether the heads see the features standardised (step 4 of the
         module docstring) when ``Settings.standardise`` is on.  ``False``
-        for ``D-hybrid``, whose inputs are its circuit's rotation angles.
+        for ``D-hybrid``, whose inputs are its circuit's rotation angles,
+        and for ``A-hybrid`` and ``B-hybrid``, whose inputs set the local
+        detunings as in arm A.
+    layer:
+        The :func:`trained_pulse` of ``A-hybrid`` and ``B-hybrid``, from
+        which their :class:`AnalogHybridClassifier` is built; ``None`` for
+        the other arms.
     """
 
     arm: str
@@ -3323,6 +3693,7 @@ class Representation:
     compute: Callable[[FloatArray], FloatArray] | None = None
     n_frozen_parameters: int = 0
     standardise: bool = True
+    layer: Mapping[str, Any] | None = None
 
 
 def _rydberg_representation(
@@ -3450,11 +3821,32 @@ def _circuit_representation(
     )
 
 
+def _pulse_representation(
+    settings: Settings, arm: str, v: float, gamma: float, geometry: str = "chain"
+) -> Representation:
+    """``A-hybrid`` or ``B-hybrid`` at one grid point: :func:`trained_pulse`, nothing to cache."""
+    layer = trained_pulse(settings, v, gamma, interactions=arm == "A-hybrid", geometry=geometry)
+    return Representation(
+        arm=arm,
+        kind="inputs",
+        heads=("hybrid",),
+        v_over_omega=v,
+        gamma_over_omega=gamma,
+        geometry=geometry,
+        grid_shape=settings.grid_shape if geometry == "grid" else None,
+        config={"feature_map": "AnalogRydbergLayer", "config": pulse_config(layer)},
+        standardise=False,
+        layer=layer,
+    )
+
+
 def representations(settings: Settings) -> list[Representation]:
     """
     Every representation of a run, in output order: A and B at each grid
     point of each geometry (geometry varying slowest), then C, D and
-    D-hybrid, as far as ``settings.arms`` selects them.
+    D-hybrid, then ``A-hybrid`` and ``B-hybrid`` at each grid point of each
+    geometry, as far as ``settings.arms`` selects them.  The trained analog
+    arms come last, so the lines of the other arms keep their order.
     """
     seeds = run_seeds(settings.random_state)
     result: list[Representation] = []
@@ -3474,6 +3866,11 @@ def representations(settings: Settings) -> list[Representation]:
         result.append(
             Representation(arm="D-hybrid", kind="inputs", heads=("hybrid",), standardise=False)
         )
+    for geometry in settings.geometries:
+        for v, gamma in grid(settings):
+            for arm in TRAINED_PULSE_ARMS:
+                if arm in settings.arms:
+                    result.append(_pulse_representation(settings, arm, v, gamma, geometry))
     return result
 
 
@@ -4085,7 +4482,12 @@ def _head_features(
 
 
 def build_model(
-    head: str, n_features: int, settings: Settings, init_seed: int
+    head: str,
+    n_features: int,
+    settings: Settings,
+    init_seed: int,
+    *,
+    layer: Mapping[str, Any] | None = None,
 ) -> BinaryClassifierBase:
     """
     A fresh model for ``n_features`` columns, initialised from ``init_seed``.
@@ -4100,8 +4502,18 @@ def build_model(
         ``circuit_layers`` layers, without a classical encoder (the inputs
         already lie in ``(−π, π)``), on ``default.qubit`` with backprop:
         ``3 · circuit_layers · n_features`` rotation angles and a linear
-        head of ``n_features + 1``.
+        head of ``n_features + 1``.  With ``layer``, the
+        :func:`trained_pulse` of ``A-hybrid`` or ``B-hybrid``, the
+        :class:`AnalogHybridClassifier` of that pulse instead: ``3K`` raw
+        pulse values and the same head, ``K = circuit_layers``.
     """
+    if layer is not None:
+        if head != "hybrid" or n_features != layer["n_qubits"]:
+            raise ValueError(
+                f"a trained pulse is the model of head 'hybrid' on its {layer['n_qubits']} "
+                f"inputs; got head {head!r} on {n_features}."
+            )
+        return AnalogHybridClassifier(layer, init_seed=init_seed)
     if head == "linear":
         return LinearClassifier(n_features, init_seed=init_seed)
     if head == "mlp":
@@ -4221,12 +4633,15 @@ def tune(
     candidates: Sequence[Mapping[str, Any]],
     settings: Settings,
     tune_seed: int,
+    *,
+    layer: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[float]]:
     """
     The candidate with the best mean MCC over the tuning folds (the first, on ties).
 
     Returns the chosen configuration and every candidate's score, in order.
-    Each trial builds a fresh model from ``tune_seed``.
+    Each trial builds a fresh model from ``tune_seed`` (:func:`build_model`,
+    with ``layer`` for a trained analog arm).
     """
     scores: list[float] = []
     for candidate in candidates:
@@ -4236,7 +4651,7 @@ def tune(
                 np.mean(
                     [
                         fit_and_score(
-                            build_model(head, matrix.shape[1], settings, tune_seed),
+                            build_model(head, matrix.shape[1], settings, tune_seed, layer=layer),
                             matrix,
                             split,
                             config,
@@ -4330,7 +4745,13 @@ def read_records(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
 
 
 def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
-    """The physical settings of a line; ``None`` throughout for an arm without a Rydberg map."""
+    """
+    The physical settings of a line; ``None`` throughout for an arm without a grid point.
+
+    For ``A-hybrid`` and ``B-hybrid`` the layer's: ``evolution_time_us`` is
+    its ``K τ`` and ``n_steps`` its steps over the whole pulse,
+    ``K · ceil(n_steps/K)`` (*Trained pulses* in the module docstring).
+    """
     if rep.v_over_omega is None or rep.gamma_over_omega is None or rep.config is None:
         return dict.fromkeys(
             (
@@ -4345,9 +4766,17 @@ def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
                 "n_steps",
             )
         )
-    # The whole pulse: T, or T + t_ramp with the ramped edges of a global drive.
-    encoding = rep.config["config"]["encoding"]
-    duration = settings.evolution_time + encoding.get("t_ramp", 0.0)
+    if rep.layer is not None:
+        # A trained pulse (Trained pulses): K segments of τ, and its splitting steps over the
+        # whole pulse, K · ceil(n_steps / K) (n_steps when K divides it); None at γ = 0.
+        segments, steps = rep.layer["n_segments"], rep.layer["n_steps"]
+        duration = segments * rep.layer["segment_duration"]
+        n_steps = None if steps is None else segments * steps
+    else:
+        # The whole pulse: T, or T + t_ramp with the ramped edges of a global drive.
+        encoding = rep.config["config"]["encoding"]
+        duration = settings.evolution_time + encoding.get("t_ramp", 0.0)
+        n_steps = rep.config["config"]["n_steps"]
     return {
         "geometry": rep.geometry,
         "grid_shape": None if rep.grid_shape is None else list(rep.grid_shape),
@@ -4357,7 +4786,7 @@ def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
         "omega": settings.omega,
         "omega_t": settings.omega_t,
         "evolution_time_us": duration,
-        "n_steps": rep.config["config"]["n_steps"],
+        "n_steps": n_steps,
     }
 
 
@@ -4464,14 +4893,15 @@ def run_dataset(
             },
         }
 
-        arm_b_cache: dict[float, list[dict[str, Any]]] = {}
+        # The lines of B and B-hybrid by arm and γ/Ω, reused at every other V/Ω and geometry.
+        arm_b_cache: dict[tuple[str, float], list[dict[str, Any]]] = {}
         for rep in reps:
             if (
-                rep.arm == "B"
+                rep.arm in NONINTERACTING_ARMS
                 and rep.gamma_over_omega is not None
-                and rep.gamma_over_omega in arm_b_cache
+                and (rep.arm, rep.gamma_over_omega) in arm_b_cache
             ):
-                for cached_record in arm_b_cache[rep.gamma_over_omega]:
+                for cached_record in arm_b_cache[(rep.arm, rep.gamma_over_omega)]:
                     yield {
                         **cached_record,
                         **_grid_fields(rep, settings),
@@ -4524,6 +4954,7 @@ def run_dataset(
                         candidates,
                         settings,
                         seeds["tune_seed"],
+                        layer=rep.layer,
                     )
                     tuning_seconds = time.perf_counter() - start
                     tuning = {
@@ -4542,7 +4973,9 @@ def run_dataset(
                         "shot_stream_seeds": [matrix_shot_seed(rep, s) for s in tuning_splits],
                     }
                 hyperparameters = {**settings.defaults, **chosen}
-                model = build_model(head, head_matrix.shape[1], settings, seeds["init_seed"])
+                model = build_model(
+                    head, head_matrix.shape[1], settings, seeds["init_seed"], layer=rep.layer
+                )
                 fit = fit_and_score(
                     model,
                     head_matrix,
@@ -4569,6 +5002,12 @@ def run_dataset(
                     "feature_dim": int(matrix.shape[1]),
                     "feature_constant_columns": feature_constant_columns,
                     "n_parameters": model.count_parameters(),
+                    # A trained pulse's count by part, 3K + N + 1; the other arms' lines as before.
+                    **(
+                        {"n_parameters_split": model.parameter_split()}
+                        if isinstance(model, AnalogHybridClassifier)
+                        else {}
+                    ),
                     "n_frozen_parameters": rep.n_frozen_parameters,
                     "model": {"class": type(model).__name__, "config": model.get_config()},
                     "hyperparameters": hyperparameters,
@@ -4587,10 +5026,10 @@ def run_dataset(
                     "environment": env,
                 }
                 yield record
-                if rep.arm == "B":
+                if rep.arm in NONINTERACTING_ARMS:
                     arm_b_records.append(record)
-            if rep.arm == "B" and rep.gamma_over_omega is not None:
-                arm_b_cache[rep.gamma_over_omega] = arm_b_records
+            if rep.arm in NONINTERACTING_ARMS and rep.gamma_over_omega is not None:
+                arm_b_cache[(rep.arm, rep.gamma_over_omega)] = arm_b_records
 
 
 def _mean_seconds(rows: Sequence[Mapping[str, Any]], name: str, width: int) -> str:
@@ -4957,7 +5396,9 @@ def feature_pulse(record: Mapping[str, Any]) -> tuple[float, Any] | None:
     ``feature_map`` (``feature_map["config"]["encoding"]["t"]``).  Together
     they fix the pulse, ``Ω = ΩT/T``: two runs that differ only in
     ``--omega-t`` differ in both, and a ``Settings`` of another Ω at the same
-    ``ΩT`` in ``T`` (#810).  ``None`` for a line whose config has no encoding:
+    ``ΩT`` in ``T`` (#810).  For ``A-hybrid`` and ``B-hybrid`` (#891) ``T`` is
+    their layer's whole pulse, ``n_segments · segment_duration``
+    (:func:`trained_pulse`).  ``None`` for a line whose config has neither:
     arms C, D and ``D-hybrid``, which read no Rydberg map.  **A line without
     ``omega_t`` (missing or ``null``) has ``ΩT = π``**, as every run before
     #810 did, the command line having no option for it; so it joins a
@@ -4965,10 +5406,13 @@ def feature_pulse(record: Mapping[str, Any]) -> tuple[float, Any] | None:
     """
     config = (record.get("feature_map") or {}).get("config") or {}
     encoding = config.get("encoding")
-    if encoding is None:
-        return None
     omega_t = record.get("omega_t")
-    return (math.pi if omega_t is None else float(omega_t), encoding.get("t"))
+    area = math.pi if omega_t is None else float(omega_t)
+    if encoding is None:
+        if "segment_duration" in config:
+            return (area, config["n_segments"] * config["segment_duration"])
+        return None
+    return (area, encoding.get("t"))
 
 
 def pulse_text(value: tuple[float, Any] | None) -> str:
@@ -5475,8 +5919,8 @@ def _parser() -> argparse.ArgumentParser:
             "only --out, --cache-dir, --no-cache, --seed, --standardise/--no-standardise, "
             "--max-separation-rows, --separation-seed, --geometry, --grid-cols, the device "
             "options (--readout-error, --position-jitter, --jitter-samples, --encoding, "
-            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t, --readout-times and "
-            "--correlations still apply"
+            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t, --readout-times, "
+            "--correlations and --arms (to add A-hybrid and B-hybrid) still apply"
         ),
     )
     parser.add_argument(
@@ -5690,8 +6134,12 @@ def _parser() -> argparse.ArgumentParser:
         "--arms",
         nargs="+",
         choices=ARMS,
-        default=list(default.arms),
-        help="arms to run (D also runs D-hybrid)",
+        default=None,
+        help=(
+            f"arms to run (D also runs D-hybrid); omit for {' '.join(DEFAULT_ARMS)}. A-hybrid "
+            "and B-hybrid, the trained analog pulses at arm A's and arm B's grid points, run "
+            "only when named (module docstring, Trained pulses)"
+        ),
     )
     parser.add_argument(
         "--hidden",
@@ -5709,7 +6157,10 @@ def _parser() -> argparse.ArgumentParser:
         "--circuit-layers",
         type=int,
         default=default.circuit_layers,
-        help="variational layers of arm D's gate-based circuit, both when frozen and in D-hybrid",
+        help=(
+            "variational layers of arm D's gate-based circuit, both when frozen and in "
+            "D-hybrid, and pulse segments of A-hybrid and B-hybrid"
+        ),
     )
     parser.add_argument(
         "--folds",
@@ -5817,9 +6268,11 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     ``--no-cache``, ``--seed``, ``--standardise``/``--no-standardise``,
     ``--max-separation-rows``, ``--separation-seed``, ``--geometry``,
     ``--grid-cols``, the device options of "Device realism", ``--omega-t``,
-    ``--readout-times`` and ``--correlations`` still apply (so ``--quick
-    --device aquila`` times a preset run, and ``--quick --readout-times …`` a
-    run of ``K`` times).  With
+    ``--readout-times``, ``--correlations`` and ``--arms`` still apply (so
+    ``--quick --device aquila`` times a preset run, ``--quick --readout-times
+    …`` a run of ``K`` times, and ``--quick --arms A B C D A-hybrid B-hybrid``
+    one with the trained analog arms).  Without ``--arms`` the arms are
+    :data:`DEFAULT_ARMS`, with ``--quick`` too.  With
     ``positive-control`` among the datasets and several geometries, the
     control is run once per geometry (:func:`labels_of`).
 
@@ -5906,6 +6359,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             omega_t=args.omega_t,
             readout_times=readout_times,
             correlations=args.correlations,
+            arms=QUICK.arms if args.arms is None else tuple(args.arms),
             **realism,
         )
         names = ["positive-control"]
@@ -5921,7 +6375,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             **{"shots": args.shots, **realism},
             readout_times=readout_times,
             correlations=args.correlations,
-            arms=tuple(args.arms),
+            arms=DEFAULT_ARMS if args.arms is None else tuple(args.arms),
             hidden=args.hidden,
             standardise=args.standardise,
             circuit_layers=args.circuit_layers,

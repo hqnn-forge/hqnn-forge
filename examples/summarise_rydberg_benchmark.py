@@ -48,7 +48,20 @@ it each label (*Groups* below), it prints, as Markdown:
   table without rows is printed, nor, with ``--long``, *Every comparison*
   without a table (#843).
   The ``results − OTHER`` comparisons of ``--against`` (*Two runs on the
-  same folds* below) are a family of their own, never pooled with this one.  They
+  same folds* below) are a family of their own, never pooled with this one.
+* **Trained pulses** (#891), for a group with lines of the runner's
+  ``A-hybrid``: ``A-hybrid − A``, against arm A's ``linear`` head at the
+  same geometry and grid point (what training the pulse adds over the fixed
+  π pulse, the comparison of two linear heads on ``N`` readouts of the same
+  starting map), and ``A-hybrid − B-hybrid``, against the one ``B-hybrid``
+  row of its ``γ/Ω`` (what the interactions add once the pulse is trained),
+  each as a ``V/Ω`` × ``γ/Ω`` grid per geometry, paired by fold with the
+  statistics above and in the same Holm family (:data:`TRAINED`); both
+  trained arms are also compared with the baselines, under *The other
+  arms*.  ``B-hybrid`` is keyed by ``γ/Ω`` alone, as B is, its lines reused
+  across ``V/Ω`` and geometries counted once.  A group without ``A-hybrid``
+  lines, every file the runner wrote before #891 and every committed one,
+  prints what it printed before, and has the family it had.  They
   are not printed with this summary: ``--against`` prints them in its place.
 * **Mechanism**: the separation measures of arms A and B on the real rows
   of the training part (as the runner records them under ``"train"``),
@@ -68,9 +81,9 @@ it each label (*Groups* below), it prints, as Markdown:
   head of A that has the grid point (#863).
 
 **Geometries** (``--geometry`` of the runner, #733).  Arm A is grouped by
-geometry as well (``chain``, ``ring``, ``grid-RxC``); a line written before
-the option existed is a chain line.  Arms B, C and D do not depend on the
-geometry and appear once per group: B's features do not depend on where its
+geometry as well (``chain``, ``ring``, ``grid-RxC``), and so is ``A-hybrid``;
+a line written before the option existed is a chain line.  Arms B, C and D
+(and ``B-hybrid``) do not depend on the geometry and appear once per group: B's features do not depend on where its
 atoms sit, so every A line of a group, whatever its geometry, is paired with
 the same B line.  A file of a single geometry prints exactly the tables it
 printed before the option existed.  With several in one group (a UCI
@@ -229,10 +242,11 @@ not used.
    B row in both) the mean of ``[M^R_k(A) − M^R_k(B)] − [M^O_k(A) −
    M^O_k(B)]``, each over the folds its rows have in both files, with the
    exact two-sided Wilcoxon p-value of those differences and its floor, as
-   the summary's.  **All ``results − OTHER`` comparisons of one group (its rows
-   and its A − B cells) form one Holm family**, an undefined test holding a
-   ``p = 1`` slot as above; it is not pooled with the family of either
-   file's own summary.  A row of one file only is listed under ``Rows of one
+   the summary's (the trained arms' rows among the rows; their two
+   comparisons of the summary have no cells here).  **All ``results − OTHER``
+   comparisons of one group (its rows and its A − B cells) form one Holm
+   family**, an undefined test holding a ``p = 1`` slot as above; it is not
+   pooled with the family of either file's own summary.  A row of one file only is listed under ``Rows of one
    file only``, and a group (or dataset) of one file only gets a section
    that says so; neither is compared, nor counts in a family.
 
@@ -280,6 +294,19 @@ MEASURES: tuple[str, ...] = (
 )
 #: The classical baselines: arm C with each head.
 BASELINES: tuple[tuple[str, str], ...] = (("C", "linear"), ("C", "mlp"))
+#: The comparisons of the trained analog arms (#891), each ``(kind, a, b)``: ``A-hybrid``
+#: against arm A's linear head at the same geometry and grid point (what training the pulse
+#: adds), and against ``B-hybrid`` at the same ``γ/Ω`` (what the interactions add once the
+#: pulse is trained).
+TRAINED: tuple[tuple[str, tuple[str, str], tuple[str, str]], ...] = (
+    ("A-hybrid − A", ("A-hybrid", "hybrid"), ("A", "linear")),
+    ("A-hybrid − B-hybrid", ("A-hybrid", "hybrid"), ("B-hybrid", "hybrid")),
+)
+#: The arms keyed by ``γ/Ω`` alone: without interactions their lines are the same at every
+#: ``V/Ω`` and geometry (the runner reuses them there).
+NONINTERACTING: tuple[str, ...] = ("B", "B-hybrid")
+#: The arms keyed by their geometry and ``V/Ω`` as well.
+INTERACTING: tuple[str, ...] = ("A", "A-hybrid")
 
 _RUNNER = Path(__file__).with_name("benchmark_rydberg_features.py")
 
@@ -550,11 +577,12 @@ def _key(record: Mapping[str, Any]) -> Key:
     """
     The row of a line: ``(arm, head, geometry, V/Ω, γ/Ω)``.
 
-    Arm B is keyed by γ/Ω alone, and only arm A by its geometry
+    Arms B and ``B-hybrid`` are keyed by γ/Ω alone (:data:`NONINTERACTING`),
+    and only arms A and ``A-hybrid`` by their geometry
     (:func:`geometry_label`); the other arms have ``None`` there.
     """
-    v = None if record["arm"] == "B" else record["v_over_omega"]
-    geometry = geometry_label(record) if record["arm"] == "A" else None
+    v = None if record["arm"] in NONINTERACTING else record["v_over_omega"]
+    geometry = geometry_label(record) if record["arm"] in INTERACTING else None
     return (record["arm"], record["head"], geometry, v, record["gamma_over_omega"])
 
 
@@ -563,8 +591,8 @@ def _rows(records: Iterable[Mapping[str, Any]]) -> dict[Key, dict[int, Mapping[s
     rows: dict[Key, dict[int, Mapping[str, Any]]] = {}
     for r in records:
         folds = rows.setdefault(_key(r), {})
-        # Arm B has one line per geometry and V/Ω, all with the same scores (reused); keep the
-        # computed one.
+        # Arms B and B-hybrid have one line per geometry and V/Ω, all with the same scores
+        # (reused); keep the computed one.
         if r["fold"] in folds and r.get("reused_from_v_over_omega") is not None:
             continue
         folds[r["fold"]] = r
@@ -837,16 +865,21 @@ def feature_pulse(record: Mapping[str, Any]) -> Pulse:
     As the runner's :func:`feature_pulse` (#810): the line's ``omega_t``
     (``ΩT`` in rad) and the encoding's ``t`` in its ``feature_map``
     (``feature_map["config"]["encoding"]["t"]``, ``T`` in µs), which together
-    fix the pulse.  ``None`` for a line whose config has no encoding (arms C,
-    D and ``D-hybrid``, which read no Rydberg map).  A line without
-    ``omega_t`` (missing or ``null``) has ``ΩT = π``, as every run before #810.
+    fix the pulse.  For ``A-hybrid`` and ``B-hybrid`` (#891) ``T`` is their
+    layer's whole pulse, ``n_segments · segment_duration``.  ``None`` for a
+    line whose config has neither (arms C, D and ``D-hybrid``, which read no
+    Rydberg map).  A line without ``omega_t`` (missing or ``null``) has
+    ``ΩT = π``, as every run before #810.
     """
     config = (record.get("feature_map") or {}).get("config") or {}
     encoding = config.get("encoding")
-    if encoding is None:
-        return None
     omega_t = record.get("omega_t")
-    return (math.pi if omega_t is None else float(omega_t), encoding.get("t"))
+    area = math.pi if omega_t is None else float(omega_t)
+    if encoding is None:
+        if "segment_duration" in config:
+            return (area, config["n_segments"] * config["segment_duration"])
+        return None
+    return (area, encoding.get("t"))
 
 
 def _pulse_text(value: Pulse) -> str:
@@ -986,8 +1019,13 @@ def _geometry_rank(shape: str) -> tuple[int, str]:
 
 
 def _geometries(rows: Iterable[Key]) -> list[str]:
-    """The geometries of arm A in ``rows``, in the order of :func:`_geometry_rank`."""
-    return sorted({k[2] for k in rows if k[0] == "A"}, key=_geometry_rank)
+    """
+    The geometries of arms A and ``A-hybrid`` in ``rows``, in the order of :func:`_geometry_rank`.
+
+    A run of the runner gives both the same (#891); a file without ``A-hybrid``
+    lines has arm A's.
+    """
+    return sorted({k[2] for k in rows if k[0] in INTERACTING}, key=_geometry_rank)
 
 
 def _sort(key: Key) -> tuple[Any, ...]:
@@ -1174,20 +1212,35 @@ def comparisons(
     rows: Mapping[Key, Mapping[int, Mapping[str, Any]]],
 ) -> list[dict[str, Any]]:
     """
-    Every A − B and arm − baseline comparison of one group, Holm-adjusted as one family.
+    Every A − B, trained-pulse and arm − baseline comparison of one group, Holm-adjusted
+    as one family.
 
     ``rows`` are the :func:`_rows` of one group of :func:`groups`, one
     dataset and label.  The family spans every geometry of the group.  Arm A
     of each geometry is compared with the one B row of its γ/Ω, and B, C and
-    D, which have no geometry, are compared with the baselines once.
+    D, which have no geometry, are compared with the baselines once.  Each
+    ``A-hybrid`` row is compared as :data:`TRAINED` says: with arm A's
+    ``linear`` row of its geometry and grid point (``"A-hybrid − A"``) and
+    with the one ``B-hybrid`` row of its γ/Ω (``"A-hybrid − B-hybrid"``),
+    where those rows exist (#891); every arm but C, the trained ones too,
+    with the baselines.  A file without ``A-hybrid`` lines has the family it
+    had before.
     """
     out: list[dict[str, Any]] = []
     for key in sorted(rows, key=_sort):
-        arm, head, _, _, gamma = key
+        arm, head, shape, v, gamma = key
         if arm == "A":
             b_key: Key = ("B", head, None, None, gamma)
             if b_key in rows:
                 out.append({"kind": "A − B", "a": key, "b": b_key})
+        for kind, a, b in TRAINED:
+            if (arm, head) != a:
+                continue
+            other: Key = (
+                (*b, None, None, gamma) if b[0] in NONINTERACTING else (*b, shape, v, gamma)
+            )
+            if other in rows:
+                out.append({"kind": kind, "a": key, "b": other})
         if arm != "C":
             for base in BASELINES:
                 base_key: Key = (*base, None, None, None)
@@ -1263,14 +1316,16 @@ def grid_table(
     head: str,
     against: Key,
     geometry: str | None = None,
+    arm: str = "A",
 ) -> str:
     """
     Arm A's comparisons of one head as a ``V/Ω`` × ``γ/Ω`` grid: ΔMCC (Holm p).
 
     ``geometry`` (a :func:`geometry_label`) restricts it to arm A of that
     geometry; ``None`` takes every A row, as for a file of one geometry.
+    ``arm`` takes another arm with a grid point in place of A: ``A-hybrid``.
     """
-    cells = _grid_cells(family, kind, head, against, geometry)
+    cells = _grid_cells(family, kind, head, against, geometry, arm)
     vs = sorted({v for v, _ in cells})
     gammas = sorted({g for _, g in cells})
     lines = [
@@ -1289,26 +1344,28 @@ def _grid_cells(
     head: str,
     against: Key,
     geometry: str | None = None,
+    arm: str = "A",
 ) -> dict[tuple[Any, Any], Mapping[str, Any]]:
     """``{(V/Ω, γ/Ω): comparison}`` of the cells of :func:`grid_table`, empty if it has none."""
     return {
         (c["a"][3], c["a"][4]): c
         for c in family
         if c["kind"] == kind
-        and c["a"][0] == "A"
+        and c["a"][0] == arm
         and c["a"][1] == head
         and (geometry is None or c["a"][2] == geometry)
         and c["b"][:2] == against[:2]
     }
 
 
-def other_arms_table(family: Sequence[Mapping[str, Any]]) -> str:
+def other_arms_table(family: Sequence[Mapping[str, Any]], *, geometry: bool = False) -> str:
     """
     Every arm row except A against each baseline it is compared with: ΔMCC (Holm p).
 
     One column per baseline of :data:`BASELINES` that some row here is compared with, in
     that order; the empty string when no row other than A is compared with a baseline (a
     group without arm C, or with arms A and C only), so that no table is printed without rows.
+    With ``geometry``, an ``A-hybrid`` row names its geometry (the other arms here have none).
     """
     rows: dict[Key, dict[Key, Mapping[str, Any]]] = {}
     for c in family:
@@ -1324,7 +1381,7 @@ def other_arms_table(family: Sequence[Mapping[str, Any]]) -> str:
     ]
     for key in sorted(rows, key=_sort):
         entries = [_cell(rows[key][b]) if b in rows[key] else "–" for b in bases]
-        lines.append(f"| {_label(key)} | " + " | ".join(entries) + " |")
+        lines.append(f"| {_label(key, geometry=geometry)} | " + " | ".join(entries) + " |")
     return "\n".join(lines)
 
 
@@ -1505,7 +1562,10 @@ def summarise(
     ``| – | 0 | – |`` of a head of arm A missing from one geometry.  Arm A's
     measures at a grid point are read from a head of A that has it, not only
     from its first head, which raised ``KeyError`` when it lacked the grid
-    point (#863).
+    point (#863).  A group with ``A-hybrid`` lines also prints *Trained
+    pulses*, its two comparisons of :data:`TRAINED` as grids per geometry,
+    after *A against B*, and with ``long`` their tables (#891); a group
+    without prints what it printed before.
 
     Raises
     ------
@@ -1581,6 +1641,33 @@ def summarise(
                     grid_table(family, "A − B", head, b_row, shape),
                     "",
                 ]
+        # The trained pulses (#891): only for a group with A-hybrid lines, so a file without
+        # them prints what it printed before.
+        trained = [
+            (kind, a, b) for kind, a, b in TRAINED if any(c["kind"] == kind for c in family)
+        ]
+        if trained:
+            sections += [
+                "### Trained pulses (MCC, paired by fold)",
+                "",
+                (
+                    "Mean ΔMCC = A-hybrid − A/linear (what training the pulse adds) and "
+                    "A-hybrid − B-hybrid (what the interactions add to a trained pulse) "
+                    "(Holm-adjusted p; ✓: at most α)."
+                ),
+                "",
+            ]
+        for kind, a, b in trained:
+            for shape, named in per_geometry:
+                other: Key = (*b, None, None, None)
+                if not _grid_cells(family, kind, a[1], other, shape, a[0]):
+                    continue
+                sections += [
+                    f"{a[0]}/{a[1]} against {b[0]}/{b[1]}{named}:",
+                    "",
+                    grid_table(family, kind, a[1], other, shape, a[0]),
+                    "",
+                ]
         # The baselines of this group (#830): none without arm C, and then one line instead.
         bases = [b for b in BASELINES if (*b, None, None, None) in rows]
         sections += [
@@ -1605,7 +1692,7 @@ def summarise(
                         grid_table(family, "arm − baseline", head, against, shape),
                         "",
                     ]
-        others = other_arms_table(family)
+        others = other_arms_table(family, geometry=several)
         if others:
             sections += [
                 "The other arms:",
@@ -1617,7 +1704,7 @@ def summarise(
             # The table of each kind the family has (#830, #843); with neither, no heading.
             tables = [
                 comparison_table(family, kind, geometry=several)
-                for kind in ("A − B", "arm − baseline")
+                for kind in ("A − B", *(t[0] for t in TRAINED), "arm − baseline")
                 if any(c["kind"] == kind for c in family)
             ]
             if tables:
