@@ -678,6 +678,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same matrix and the columns that rule only centred although their variance is not 0,
   read off the mask that divided the features, as `StandardisedFeatures(features,
   centred_columns)` (#524, #615, #877)
+- `detuning_jitter=σ_Δ` and `rabi_spread=s` on `RydbergFeatureMap`: a detuning offset
+  `σ_Δ w_ki` (rad/µs) of each atom in each realisation, random from shot to shot (Doppler
+  shifts) and averaged over the same `K` realisations as `position_jitter`, and one static
+  pattern `Ω (1 + s u_i)` of the atoms' Rabi frequencies, the spread over the array that
+  Aquila's datasheet gives as 0.02 RMS, not averaged. Both are drawn from `jitter_seed`
+  (required with either; `jitter_samples` only with `detuning_jitter` or `position_jitter`),
+  the pattern first, so a config without them draws the displacements it drew before.
+  `get_config()` records them only when above 0, `step_count` takes its count from every
+  realisation, and with both at 0 the map is the one without them, bit for bit. The
+  benchmark runner gains `--detuning-jitter` and `--rabi-spread`, records both in every
+  line's settings and in the summaries' device model, and the Aquila preset sets them to
+  0.18 rad/µs and 0.02 (#889)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global

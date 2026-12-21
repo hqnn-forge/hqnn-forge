@@ -1906,7 +1906,12 @@ def _modelled(lines: list[dict[str, Any]], **config: Any) -> list[dict[str, Any]
     return out
 
 
-IDEAL_TEXT = "readout_error none, position_jitter 0, jitter_samples none, encoding square"
+IDEAL_TEXT = (
+    "readout_error none, position_jitter 0, jitter_samples none, encoding square, "
+    "detuning_jitter 0, rabi_spread 0"
+)
+#: The device models of the refusals' heading (#775, #889).
+MODELS = "(readout_error, position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread)"
 
 
 def test_a_detection_error_beside_an_ideal_run_is_refused(
@@ -1920,11 +1925,10 @@ def test_a_detection_error_beside_an_ideal_run_is_refused(
     ideal = _modelled(_records())
     noisy = _modelled(_records(), readout_error=[0.01, 0.08])
     assert _refusal(ideal + noisy, capsys) == (
-        "dataset 'toy' has lines of 2 device models (readout_error, position_jitter, "
-        f"jitter_samples, encoding) in row A/linear chain V/Ω=1 γ/Ω=0: {IDEAL_TEXT} "
-        f"({N_FOLDS} lines); readout_error [0.01, 0.08], position_jitter 0, jitter_samples "
-        f"none, encoding square ({N_FOLDS} lines) (rows with more than one: 3 of 5).  "
-        + REALISM_ADVICE
+        f"dataset 'toy' has lines of 2 device models {MODELS} in row A/linear chain V/Ω=1 "
+        f"γ/Ω=0: {IDEAL_TEXT} ({N_FOLDS} lines); readout_error [0.01, 0.08], position_jitter "
+        f"0, jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0 "
+        f"({N_FOLDS} lines) (rows with more than one: 3 of 5).  " + REALISM_ADVICE
     )
 
 
@@ -1935,10 +1939,10 @@ def test_jitter_beside_an_ideal_run_is_refused_with_the_label_bonds(
     jittered = _modelled(run, position_jitter=0.2, jitter_samples=8, jitter_seed=3)
     assert _refusal(_modelled(run) + jittered, capsys) == (
         "dataset 'positive-control' (label_bonds [[0, 1], [1, 2], [2, 3]]) has lines of 2 "
-        "device models (readout_error, position_jitter, jitter_samples, encoding) in row "
+        f"device models {MODELS} in row "
         f"A/linear chain V/Ω=1 γ/Ω=0: {IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, "
-        f"position_jitter 0.2, jitter_samples 8, encoding square ({N_FOLDS} lines) (rows with "
-        "more than one: 3 of 5).  " + REALISM_ADVICE
+        f"position_jitter 0.2, jitter_samples 8, encoding square, detuning_jitter 0, "
+        f"rabi_spread 0 ({N_FOLDS} lines) (rows with more than one: 3 of 5).  " + REALISM_ADVICE
     )
     # Another K is another model; another seed of the same model is not refused.
     assert "position_jitter 0.2, jitter_samples 4, encoding square" in _refusal(
@@ -1954,8 +1958,8 @@ def test_another_encoding_is_refused(capsys: pytest.CaptureFixture[str]) -> None
     ramped = _modelled(_records(), encoding=RAMP)
     assert (
         f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
-        "jitter_samples none, encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32 "
-        f"({N_FOLDS} lines) (rows with more than one: 3 of 5)."
+        "jitter_samples none, encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32, "
+        f"detuning_jitter 0, rabi_spread 0 ({N_FOLDS} lines) (rows with more than one: 3 of 5)."
     ) in _refusal(_modelled(_records()) + ramped, capsys)
     coarse = _modelled(_records(), encoding={**RAMP, "levels": 4})
     assert "encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32" in _refusal(
@@ -1977,8 +1981,8 @@ def test_lines_from_before_the_options_are_the_ideal_model_and_print_as_before()
     before = summary.summarise(_records(), permutations=99, long=True)
     assert summary.summarise(old + _modelled(_records()), permutations=99, long=True) == before
     assert {summary.feature_realism(r) for r in old} == {
-        (None, 0.0, None, "square"),
-        (None, 0.0, None, None),
+        (None, 0.0, None, "square", 0.0, 0.0),
+        (None, 0.0, None, None, 0.0, 0.0),
     }
 
 
@@ -2000,7 +2004,27 @@ def test_the_runner_and_the_summariser_read_one_model_alike() -> None:
         0.2,
         2,
         ("global-drive", None, 0.05, bench.AQUILA_RAMP_SEGMENTS),
+        0.18,
+        0.02,
     )
+
+
+def test_the_detuning_jitter_and_the_rabi_spread_beside_an_ideal_run_are_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The two options of #889 are part of the device model, as the runner reads it."""
+    offsets = _modelled(_records(), detuning_jitter=0.18, jitter_samples=8, jitter_seed=3)
+    assert (
+        f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples 8, encoding square, detuning_jitter 0.18, rabi_spread 0 "
+        f"({N_FOLDS} lines)"
+    ) in _refusal(_modelled(_records()) + offsets, capsys)
+    spread = _modelled(_records(), rabi_spread=0.02, jitter_seed=3)
+    assert "encoding square, detuning_jitter 0, rabi_spread 0.02" in _refusal(
+        _modelled(_records()) + spread, capsys
+    )
+    for line in offsets + spread:
+        assert summary.feature_realism(line) == bench.feature_realism(line)
 
 
 # ---------------------------------------------------------------------------

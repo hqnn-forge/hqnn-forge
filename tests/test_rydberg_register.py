@@ -788,8 +788,9 @@ class TestIntegersTooLongToWriteOut:
                     gamma=0.0,
                     jitter_seed=TOO_LONG,
                 ),
-                "jitter_seed is used only with position_jitter > 0; got jitter_seed=an int of "
-                "5001 digits with position_jitter=0.0.",
+                "jitter_seed is used only with position_jitter > 0, detuning_jitter > 0 or "
+                "rabi_spread > 0; got jitter_seed=an int of 5001 digits with "
+                "position_jitter=0.0, detuning_jitter=0.0 and rabi_spread=0.0.",
                 id="jitter_seed without jitter",
             ),
             pytest.param(

@@ -2216,6 +2216,106 @@ class TestFeatureMapStepCount:
         assert max(counts) != count(register)
         assert feature_map.step_count(x, tol=1.0) == 2 * max(counts)
 
+    def offset_map(self) -> tuple[RydbergFeatureMap, torch.Tensor]:
+        """
+        Two atoms 5 µm apart under a ramped drive, with all three options of
+        #889 (``σ = 0.3`` µm, ``σ_Δ = 2Ω``, ``s = 0.2``, ``K = 3``).
+        """
+        omega = self.OMEGA
+        feature_map = RydbergFeatureMap(
+            AtomRegister.chain(2, 5.0),
+            GlobalDrivePulseEncoding(
+                2, omega=omega, levels=None, t_ramp=0.2 * self.T, n_ramp_segments=2
+            ),
+            c6=DEFAULT_C6,
+            gamma=omega,
+            n_steps=1,
+            correlations=True,
+            position_jitter=0.3,
+            detuning_jitter=2 * omega,
+            rabi_spread=0.2,
+            jitter_samples=3,
+            jitter_seed=self.SEED,
+        )
+        return feature_map, self.X[:, :2]
+
+    def offset_realisations(
+        self, feature_map: RydbergFeatureMap, x: torch.Tensor
+    ) -> list[tuple[AtomRegister, torch.Tensor, torch.Tensor]]:
+        """
+        ``(register, Ω factors, detunings)`` of each realisation of :meth:`offset_map`.
+
+        Drawn by hand in the documented order: ``u = randn((N,))``,
+        ``z = randn((K, N, 2))``, ``w = randn((K, N))``.
+        """
+        generator = torch.Generator().manual_seed(self.SEED)
+        u = torch.randn((2,), generator=generator, dtype=F64)
+        z = torch.randn((3, 2, 2), generator=generator, dtype=F64)
+        w = torch.randn((3, 2), generator=generator, dtype=F64)
+        delta = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
+        positions = feature_map.register.positions
+        return [
+            (AtomRegister(positions + 0.3 * z[k]), 1 + 0.2 * u, delta + 2 * self.OMEGA * w[k])
+            for k in range(3)
+        ]
+
+    def test_the_start_is_the_largest_over_the_realisations_with_offsets(self) -> None:
+        """
+        With detuning offsets and the Rabi-frequency pattern, ``n₀`` is taken
+        over every realisation's Hamiltonian, ``Ω_seg (1 + s u)`` and
+        ``Δ + σ_Δ w_k`` on the ``k``-th displaced register: at ``tol = 1``
+        the first count tried, ``2 n₀``, comes back, with ``n₀`` from
+        ``eigvalsh`` by hand (:func:`resolved_start`).  The offsets and the
+        factors matter: the nominal detunings and Ω alone give another ``n₀``.
+        """
+        feature_map, x = self.offset_map()
+        realisations = self.offset_realisations(feature_map, x)
+        drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
+
+        def start(cases: list[tuple[AtomRegister, Any, torch.Tensor]]) -> int:
+            counts = []
+            for omega, tau in drive:
+                count = 1
+                for register, factors, delta in cases:
+                    energies = torch.linalg.eigvalsh(
+                        rydberg_hamiltonian(register, omega * factors, delta, c6=DEFAULT_C6)
+                    )
+                    spread = (energies.amax(dim=-1) - energies.amin(dim=-1)).max().item()
+                    count = max(count, math.ceil(2 * tau * (spread + 2 * feature_map.gamma / 2)))
+                counts.append((tau, count))
+            return resolved_start(counts, self.T)
+
+        expected = start(realisations)
+        nominal = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
+        assert start([(r, 1.0, nominal) for r, _, _ in realisations]) != expected
+        assert feature_map.step_count(x, tol=1.0) == 2 * expected
+
+    def test_with_offsets_the_count_meets_tol_against_the_chained_liouvillian(self) -> None:
+        """
+        :meth:`offset_map` at ``tol = 1e-6``: the features at the count are
+        within ``tol`` of the mean over the realisations of the exponential of
+        the full Liouvillian per segment, chained, at each realisation's Ω
+        factors and offset detunings (as :func:`chained_features`).
+        """
+        tol = 1e-6
+        feature_map, x = self.offset_map()
+        n = feature_map.step_count(x, tol=tol)
+        drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
+        per_realisation = []
+        for register, factors, delta in self.offset_realisations(feature_map, x):
+            rows = []
+            for detunings in delta:
+                rho: torch.Tensor | None = None
+                for omega, tau in drive:
+                    h = rydberg_hamiltonian(register, omega * factors, detunings, c6=DEFAULT_C6)
+                    rho = liouvillian_reference(h, tau, feature_map.gamma, rho)
+                assert rho is not None
+                rows.append(readout(rho, pairs=True))
+            per_realisation.append(torch.stack(rows))
+        exact = torch.stack(per_realisation).mean(dim=0)
+        error = (self.features_at(feature_map, x, n) - exact).abs().max().item()
+        assert error <= tol
+
     def test_without_ramp_or_jitter_it_is_step_count_on_the_maps_hamiltonians(self) -> None:
         """The recipe of ``step_count``'s Notes, bit for bit: one segment, one register."""
         tol = 1e-6
