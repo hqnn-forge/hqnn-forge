@@ -689,7 +689,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   realisation, and with both at 0 the map is the one without them, bit for bit. The
   benchmark runner gains `--detuning-jitter` and `--rabi-spread`, records both in every
   line's settings and in the summaries' device model, and the Aquila preset sets them to
-  0.18 rad/µs and 0.02 (#889)
+  0.18 rad/µs and 0.02 (#889, #898)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
