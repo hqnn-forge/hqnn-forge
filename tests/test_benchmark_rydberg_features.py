@@ -3884,6 +3884,16 @@ class TestCache:
         assert len(list(directory.iterdir())) == 2  # neither an entry nor a .part file
         # without a directory it runs
         assert fresh.FeatureCache(None).fetch(third, self.labels, config, lazily).hit is False
+        # versions given by the caller are the caller's: nothing is read again or refused
+        given = tmp_path / "given"
+        reads.clear()
+        fresh.FeatureCache(given, env=env_at_import, distributions=at_import).fetch(
+            third, self.labels, config, lazily
+        )
+        key_given = fresh.cache_key(
+            fingerprint(third, self.labels), config, env_at_import, _code_by_hand(), at_import
+        )
+        assert (reads, sorted(given.iterdir())) == ([], [given / f"{key_given}.npz"])
 
         # the next process reads the versions it imports with, and stores
         later = _script()
