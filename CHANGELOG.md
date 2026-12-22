@@ -703,6 +703,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line of a run without them are unchanged. `examples/summarise_rydberg_benchmark.py` pairs
   `A-hybrid` with arm A's linear head and with `B-hybrid` by fold in the same Holm family
   (#891, #900)
+- `encoding_type="analog"` takes the register, `C6`, interactions and pulse bounds of its
+  `AnalogRydbergLayer` in every classifier: `atom_register` (the layer's `register`), `c6`,
+  `interactions`, `omega_max`, `detuning_max`, `local_detuning_max` and `segment_duration`,
+  at the layer's defaults unless given and refused with the other encodings. `get_config` and
+  checkpoints store them as primitives, and a checkpoint written before them loads as the
+  model it held, at the layer's defaults (#899, #903)
 - `global_rabi_jitter=s_g` and `global_detuning_jitter=σ_c` on `RydbergFeatureMap`:
   shot-to-shot fluctuations common to the whole array, a factor `1 + s_g g_k` of every atom's
   Rabi frequency and an offset `σ_c c_k` (rad/µs) of every atom's detuning in realisation `k`,
@@ -1397,6 +1403,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before an entry is stored they are read again where a module was imported since, and a
   distribution imported only since the script's import that has changed stops the run
   without storing. Both messages name the distributions and `--no-cache` (#887, #893)
+- `examples/benchmark_rydberg_features.py` counted a distribution as imported by its top-level
+  modules when its feature cache checked, before storing an entry, for a distribution changed
+  since the script's import. A torch upgrade installed after the import and before the first
+  optimiser of a head (which imports `torch._dynamo` and 330 more modules of torch) was not
+  refused, and the features computed with the new modules on top of the old torch were stored
+  under the old version's name; so was a later module of sympy after the check had seen sympy.
+  The check now compares modules by their full names, and stops the run without storing where
+  the distribution of a module imported since its last check (the first time, since the
+  script's import) has changed since the import (#892, #901)
 - `run_benchmark` standardises every fold and every tuning trial with
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.

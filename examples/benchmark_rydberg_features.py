@@ -1093,13 +1093,15 @@ classifier's own:
   measurement and model.  Nor are they checked against a device:
   ``Ω_max = 2Ω`` is 25.1 rad/µs at the reference Ω, above Aquila's 15.8.
 
-*Why not* ``HybridBinaryClassifier`` *itself.*  With
-``encoding_type="analog"`` it builds its layer on
-:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, refuses
-an ``atom_register``, and takes no ``C6``, ``interactions`` or bounds, so it
-cannot follow the grid.  :class:`AnalogHybridClassifier` is that classifier
-(no encoder, no dropout, the same initialisation from ``init_seed``) with
-the layer of :func:`trained_pulse`.
+*Why not* ``HybridBinaryClassifier`` *itself.*  When the arms were added
+(#891), with ``encoding_type="analog"`` it built its layer on
+:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, refused
+an ``atom_register``, and took no ``C6``, ``interactions`` or bounds, so it
+could not follow the grid.  :class:`AnalogHybridClassifier` is that
+classifier (no encoder, no dropout, the same initialisation from
+``init_seed``) with the layer of :func:`trained_pulse`.  It takes them since
+#899, which a test holds equal to :class:`AnalogHybridClassifier` at the
+grid points; building the arms with it is #902.
 
 *Reuse, cache and records.*  ``B-hybrid`` is trained once per ``γ/Ω`` and
 fold and reused at every other ``V/Ω`` and geometry, as arm B is (*The
@@ -1199,19 +1201,28 @@ among them).  An upgrade installed while the imports run makes the two
 readings differ, and a directory is refused with a message that names the
 distributions and ``--no-cache``; ``--prune-cache`` stops with one that says
 why (#887).  The imports do not change ``sys.path``, so the two readings
-look in the same places.  A distribution none of whose modules is imported
-when the versions are read (sympy, mpmath and triton, which the first
-optimiser of a head imports, #542; below torch 2.4 only triton, since
-``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo`` there and with it
-sympy and mpmath) is computed with the version installed when the run
-imports it.  So before :meth:`FeatureCache.fetch` stores an entry, it reads
-the distributions again (on the same ``sys.path`` entries,
+look in the same places.  A module imported only during the run is loaded
+from the version installed when the run imports it: those of sympy, mpmath
+and triton, distributions none of whose modules is imported when the
+versions are read (#542), and 331 of torch 2.15, ``torch._dynamo`` among
+them, on top of the torch imported with this script.  The first optimiser
+of a head imports all of them (below torch 2.4,
+``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo``, and with it sympy
+and mpmath, with this script).  So before :meth:`FeatureCache.fetch` stores an entry, it
+reads the distributions again (on the same ``sys.path`` entries,
 :data:`DISTRIBUTIONS_PATH`) when a module was imported since its last look,
-and where such a distribution, imported since the import of this script,
-differs from :data:`DISTRIBUTIONS`, it stores nothing and stops the run with
-a message that names it and ``--no-cache`` (#887); the lines and entries
-written before stay.  An upgrade of a distribution that is not imported, or
-that was imported with this script, is not refused.  A package without source
+and where the distribution of a module imported since that look (the first
+time, since the import of this script) differs from :data:`DISTRIBUTIONS`,
+it stores nothing and stops the
+run with a message that names it and ``--no-cache`` (#887, #892); the lines
+and entries written before stay.  A module counts by its full name, and
+belongs to the distributions of its top-level name.  An upgrade of a
+distribution none of whose modules is imported after the reading (one that
+is not imported, or one whose modules were all imported with this script)
+is not refused.  In a ``--quick`` run every module imported after the
+script's import comes in between arm A's last entry and arm B's first, so a
+torch upgrade installed before arm B's first entry is refused there, and
+one installed later is not.  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
@@ -1265,13 +1276,11 @@ before :meth:`FeatureCache.fetch` looks again (installed and uninstalled
 while the imports run, say), which the readings do not tell from no upgrade;
 one of a distribution whose modules were imported before the first reading
 (by a ``.pth`` file at start-up, or in a process that imported them before
-this script, as the tests do); a module of a distribution imported earlier
-that is imported only during the run, after an upgrade of that
-distribution, since a distribution counts as imported by its top-level
-modules: ``torch._dynamo`` (which the first optimiser imports) is keyed by
-the torch read at the import (#874), and a later module of sympy by the
-version :meth:`FeatureCache.fetch` found once sympy was imported (#892);
-and a distribution on a ``sys.path`` entry added after the import.  Every
+this script, as the tests do); a file of a distribution that the run loads
+other than as a new entry of ``sys.modules`` (a data file, a shared library
+opened with :mod:`ctypes`, a module imported again after its removal from
+``sys.modules``), after an upgrade of that distribution; and a distribution
+on a ``sys.path`` entry added after the import.  Every
 entry therefore also stores the full ``environment()`` it was computed in, and
 each line of an arm with a fixed map records it as ``feature_environment``,
 beside the ``environment`` of the run that wrote the line.  The two differ
@@ -3838,8 +3847,8 @@ class AnalogHybridClassifier(BinaryClassifierBase):
     ``HybridBinaryClassifier(N, N, K, use_classical_encoder=False,
     encoding_type="analog", gamma=γ, n_steps=n)``, ``D-hybrid``'s classifier
     with the analog encoding, except that the layer gets the register,
-    ``C6``, ``interactions`` and bounds of :func:`trained_pulse`: that
-    classifier takes none of them and evolves the chain
+    ``C6``, ``interactions`` and bounds of :func:`trained_pulse`: before
+    #899 that classifier took none of them and evolved the chain
     :func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults.  The
     rest is that classifier's: no encoder and no scaling (the inputs enter
     the layer as given), no dropout, and the same initialisation from
@@ -4209,17 +4218,17 @@ DISTRIBUTIONS_PATH: Final[tuple[str, ...]] = tuple(sys.path)
 #: when the package is imported), so the comparison covers them too.
 DISTRIBUTIONS: Final[dict[str, str]] = installed_distributions(DISTRIBUTIONS_PATH)
 
-#: The top-level names of the modules imported when :data:`DISTRIBUTIONS` is
-#: read.  A distribution none of whose modules is among them is imported, if
-#: at all, during the run (sympy, mpmath and triton, by the first optimiser
-#: of a head; below torch 2.4, where ``hqnn_forge.rydberg.lindblad`` imports
-#: ``torch._dynamo`` and with it sympy and mpmath, only triton), after the
-#: versions were read; :meth:`FeatureCache.fetch`
-#: refuses to store features once such a distribution is imported and differs
-#: from :data:`DISTRIBUTIONS` (#887).
-MODULES_AT_IMPORT: Final[frozenset[str]] = frozenset(
-    name.partition(".")[0] for name in list(sys.modules)
-)
+#: The full names of the modules imported when :data:`DISTRIBUTIONS` is read,
+#: submodules included (``torch.nn`` as well as ``torch``).  A module not
+#: among them is imported, if at all, during the run, after the versions were
+#: read: those of sympy, mpmath and triton, and 331 of torch 2.15,
+#: ``torch._dynamo`` among them, by the first optimiser of a head (below
+#: torch 2.4, ``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo``, and
+#: with it sympy and mpmath, with this script).  :meth:`FeatureCache.fetch`
+#: refuses to store features where such a module was imported since its last
+#: check and its distribution differs from :data:`DISTRIBUTIONS` (#887), also
+#: where the distribution was imported with the script (#892).
+MODULES_AT_IMPORT: Final[frozenset[str]] = frozenset(sys.modules.copy())
 
 
 def _version_changes(
@@ -4511,7 +4520,7 @@ class FeatureCache:
         self.code_sha256 = code_sha256
         # the versions read at the import name the entries: they are checked (#887)
         self._read_at_import = env is None or distributions is None
-        # top-level modules whose distributions fetch has found unchanged since the import
+        # modules whose distributions fetch has found unchanged since the import
         self._checked_modules: set[str] = set(MODULES_AT_IMPORT)
         if self.directory is not None:
             if self.code_sha256 is None:
@@ -4602,9 +4611,10 @@ class FeatureCache:
             first check that fails; no entry and no ``.part`` file is written.
         RuntimeError
             Before an entry is stored, where the cache keys by the versions
-            read at the import, if a distribution that the process imported
-            only after them differs from :data:`DISTRIBUTIONS` now
-            (:meth:`_check_imported_since`, #887).  The message names each
+            read at the import, if a distribution of which the process
+            imported a module only after them, and since the last such check,
+            differs from :data:`DISTRIBUTIONS` now
+            (:meth:`_check_imported_since`, #887, #892).  The message names each
             such distribution with both versions; no entry and no ``.part``
             file is written.
         """
@@ -4661,34 +4671,38 @@ class FeatureCache:
 
     def _check_imported_since(self) -> None:
         """
-        Refuse to store features computed with a distribution imported after
-        the versions in the key were read and installed in another version
-        since (#887).
+        Refuse to store features computed with a module imported after the
+        versions in the key were read, of a distribution installed in another
+        version since (#887, #892).
 
-        A distribution is imported after the reading if a top-level name in
-        ``sys.modules`` that is not in :data:`MODULES_AT_IMPORT` belongs to it
-        and none of those names does (by
-        :func:`importlib.metadata.packages_distributions`).  It is then
-        computed with the version installed when its modules were imported,
-        some time between the reading and now.  If that version is the one
+        A module is imported after the reading if its full name is in
+        ``sys.modules`` and not in :data:`MODULES_AT_IMPORT`.  It belongs to
+        the distributions that provide its top-level name (by
+        :func:`importlib.metadata.packages_distributions`), so a submodule
+        such as ``torch._dynamo`` belongs to torch, which was imported with
+        the script, and a module of a namespace package that several
+        distributions share (``nvidia.*``, say) to each of them.  It was
+        loaded from the files installed when it was imported, some time
+        between the reading and now.  If its distribution has the version
         :data:`DISTRIBUTIONS` holds, both at the reading and now
         (:func:`installed_distributions` on :data:`DISTRIBUTIONS_PATH`), the
-        key names it; otherwise the process may compute with the other, and
-        the features are not stored under either name.  A distribution
-        imported with the script is keyed by the version read then (#874), and
-        one not imported computes nothing, so an upgrade of either is not
+        key names it; otherwise the process may compute with the other, on
+        top of the modules of the version imported with the script, and the
+        features are not stored under either name.  A distribution none of
+        whose modules was imported since computes with the modules loaded
+        before the reading (#874), or with none, so an upgrade of it is not
         refused.
 
-        The installed distributions are read again only when a top-level
-        module was imported since the last check: names checked once (and
-        those of :data:`MODULES_AT_IMPORT`) are not checked again.
+        The installed distributions are read again only when a module was
+        imported since the last check: modules checked once (and those of
+        :data:`MODULES_AT_IMPORT`) are not checked again.
 
         Raises
         ------
         RuntimeError
             Naming each such distribution, its version at the import and now.
         """
-        imported = {name.partition(".")[0] for name in list(sys.modules)}
+        imported = set(sys.modules.copy())  # a snapshot: another thread may import meanwhile
         new = imported - self._checked_modules
         if not new:
             return
@@ -4696,19 +4710,20 @@ class FeatureCache:
         changed = _changed(DISTRIBUTIONS, now)
         if changed:
             providers = importlib.metadata.packages_distributions()
-
-            def owners(tops: Iterable[str]) -> set[str]:
-                return {_distribution_name(d) for top in tops for d in providers.get(top, ())}
-
-            since = changed & (owners(new) - owners(MODULES_AT_IMPORT))
+            owners = {
+                _distribution_name(dist)
+                for name in new
+                for dist in providers.get(name.partition(".")[0], ())
+            }
+            since = changed & owners
             if since:
                 changes = _version_changes(
                     DISTRIBUTIONS, now, since, ("at the script's import", "now")
                 )
                 raise RuntimeError(
-                    f"distributions that this process imported only after the script's "
-                    f"import changed since then ({changes}), so the feature cache cannot "
-                    f"tell which versions computed these features, and nothing was "
+                    f"this process imported modules after the script's import whose "
+                    f"distributions changed since then ({changes}), so the feature cache "
+                    f"cannot tell which versions computed these features, and nothing was "
                     f"stored; run again, or with --no-cache (cache_dir=None)."
                 )
         self._checked_modules |= new

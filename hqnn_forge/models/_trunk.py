@@ -19,12 +19,14 @@ model has the same weights as before the refactor.
 
 from __future__ import annotations
 
+from typing import TypedDict
+
 import torch
 import torch.nn as nn
 
 from hqnn_forge.encoding._common import AtomRegisterLike, resolve_backend
 from hqnn_forge.encoding.amplitude_embedding import AmplitudeEncodingLayer
-from hqnn_forge.encoding.analog_rydberg import AnalogRydbergLayer
+from hqnn_forge.encoding.analog_rydberg import _DEFAULT_OMEGA_MAX, AnalogRydbergLayer
 from hqnn_forge.encoding.angle_embedding import (
     DeviceName,
     DiffMethod,
@@ -41,6 +43,7 @@ from hqnn_forge.initializers.restricted_variance import (
 )
 from hqnn_forge.models.base import custom_encoder
 from hqnn_forge.noise import Channel, NoiseMethod, Position
+from hqnn_forge.rydberg.hamiltonian import DEFAULT_C6
 from hqnn_forge.rydberg.register import AtomRegister, _finite_number
 
 #: Constructor defaults that mark an option as "not asked for".  Both options
@@ -94,6 +97,9 @@ def neutral_atom_config(
     """
     The ``entangler="rydberg"`` register options as primitives, for ``_config``.
 
+    ``atom_register`` is also the register of ``encoding_type="analog"``
+    (#899), stored the same way.
+
     The checkpoint stores the config and must load with
     ``torch.load(weights_only=True)``, so an
     :class:`~hqnn_forge.rydberg.AtomRegister` is stored as its positions in
@@ -103,7 +109,8 @@ def neutral_atom_config(
     the positions are the register's ``float64`` values, and the constructor
     accepts them in place of the register.  ``None`` stays ``None`` (the
     default chain and radius).  Whether the options fit ``entangler`` and
-    ``n_qubits`` is checked by the encoding layer.
+    ``n_qubits`` is checked by the encoding layer, and for the analog
+    encoding by ``QuantumTrunk._build_trunk``.
 
     Raises
     ------
@@ -131,6 +138,74 @@ def neutral_atom_config(
     if not isinstance(ccz, bool):
         raise TypeError(f"ccz must be True or False; got {ccz!r}.")
     return positions, radius, ccz
+
+
+#: The pulse options of ``encoding_type="analog"`` (#899) at the values that
+#: mean "not asked for": :class:`AnalogRydbergLayer`'s own defaults, in the
+#: order of its signature.  ``None`` is the layer's rule for an unset bound
+#: (``√3 · omega_max``, ``π/omega_max``).
+ANALOG_PULSE_DEFAULTS: dict[str, object] = {
+    "c6": DEFAULT_C6,
+    "interactions": True,
+    "omega_max": _DEFAULT_OMEGA_MAX,
+    "detuning_max": None,
+    "local_detuning_max": None,
+    "segment_duration": None,
+}
+
+
+class AnalogPulseOptions(TypedDict):
+    """The pulse options of ``encoding_type="analog"`` as :func:`analog_pulse_config` stores them."""
+
+    c6: float
+    interactions: bool
+    omega_max: float
+    detuning_max: float | None
+    local_detuning_max: float | None
+    segment_duration: float | None
+
+
+def analog_pulse_config(
+    c6: float,
+    interactions: bool,
+    omega_max: float,
+    detuning_max: float | None,
+    local_detuning_max: float | None,
+    segment_duration: float | None,
+) -> AnalogPulseOptions:
+    """
+    The ``encoding_type="analog"`` pulse options as primitives, for ``_config``.
+
+    The checkpoint stores the config and must load with
+    ``torch.load(weights_only=True)``, so every number is stored as the
+    ``float`` the layer computes with (its ``_finite_number``, which also
+    takes a NumPy number) and ``interactions`` as a ``bool``; ``None`` stays
+    ``None``.  The rules are :class:`AnalogRydbergLayer`'s: ``c6`` a finite
+    number, the bounds and ``segment_duration`` finite numbers ``> 0`` (in
+    rad/µs · µm⁶, rad/µs and µs).  Whether they fit ``encoding_type`` is
+    checked by ``QuantumTrunk._build_trunk``.
+
+    Raises
+    ------
+    TypeError
+        For an ``interactions`` that is not a ``bool``.
+    ValueError
+        For a number the layer refuses, named as the argument.
+    """
+    if not isinstance(interactions, bool):
+        raise TypeError(f"interactions must be True or False; got {interactions!r}.")
+
+    def positive(value: float | None, name: str) -> float | None:
+        return None if value is None else _finite_number(value, name, positive=True)
+
+    return {
+        "c6": _finite_number(c6, "c6"),
+        "interactions": interactions,
+        "omega_max": _finite_number(omega_max, "omega_max", positive=True),
+        "detuning_max": positive(detuning_max, "detuning_max"),
+        "local_detuning_max": positive(local_detuning_max, "local_detuning_max"),
+        "segment_duration": positive(segment_duration, "segment_duration"),
+    }
 
 
 ENCODING_TYPES = ("angle", "iqp", "amplitude", "reuploading", "analog")
@@ -275,6 +350,12 @@ class QuantumTrunk(nn.Module):
         ccz: bool = False,
         gamma: float = 0.0,
         n_steps: int | None = None,
+        c6: float = DEFAULT_C6,
+        interactions: bool = True,
+        omega_max: float = _DEFAULT_OMEGA_MAX,
+        detuning_max: float | None = None,
+        local_detuning_max: float | None = None,
+        segment_duration: float | None = None,
     ) -> int:
         """
         Build ``classical_encoder``, ``quantum_layer`` and ``dropout`` on ``self``.
@@ -295,6 +376,27 @@ class QuantumTrunk(nn.Module):
                 f"atoms during the pulse; the {encoding_type} encoding has no pulse, so "
                 f"gamma={gamma!r}, n_steps={n_steps!r} would be recorded and ignored."
             )
+        pulse_options = {
+            "c6": c6,
+            "interactions": interactions,
+            "omega_max": omega_max,
+            "detuning_max": detuning_max,
+            "local_detuning_max": local_detuning_max,
+            "segment_duration": segment_duration,
+        }
+        asked = [
+            f"{name}={value!r}"
+            for name, value in pulse_options.items()
+            if value != ANALOG_PULSE_DEFAULTS[name]
+        ]
+        if encoding_type != "analog" and asked:
+            raise ValueError(
+                f"{', '.join(asked)} appl{'ies' if len(asked) == 1 else 'y'} to "
+                f"encoding_type='analog' only, the Hamiltonian and pulse bounds of its "
+                f"AnalogRydbergLayer; the {encoding_type} encoding has no pulse, so "
+                f"{'it' if len(asked) == 1 else 'they'} would be recorded and ignored."
+            )
+        register: AtomRegister | None = None
         if encoding_type == "analog":
             # The analog layer has no gates: no entangler to choose, and its
             # weights are a pulse that starts from the layer's stated one.
@@ -311,13 +413,27 @@ class QuantumTrunk(nn.Module):
                     f"(AnalogRydbergLayer), so init_strategy={init_strategy!r} would be "
                     f"recorded and ignored."
                 )
-            if atom_register is not None or blockade_radius is not None or ccz:
+            if blockade_radius is not None or ccz:
                 raise ValueError(
-                    "atom_register, blockade_radius and ccz configure "
-                    "entangler='rydberg' on the gate-based encodings; "
-                    "encoding_type='analog' evolves the default chain "
-                    "(AnalogRydbergLayer), so they would be recorded and ignored."
+                    "blockade_radius and ccz configure entangler='rydberg' on the "
+                    "gate-based encodings; encoding_type='analog' has no blockade gates "
+                    "(its atoms interact through C6/r⁶ during the pulse), so they would be "
+                    "recorded and ignored."
                 )
+            if atom_register is not None:
+                # The config holds the positions (neutral_atom_config); the layer
+                # takes the register, None for its default chain.
+                register = (
+                    atom_register
+                    if isinstance(atom_register, AtomRegister)
+                    else AtomRegister(atom_register)
+                )
+                if register.n_atoms != n_qubits:
+                    raise ValueError(
+                        f"atom_register has {register.n_atoms} atoms; "
+                        f"encoding_type='analog' with n_qubits={n_qubits} needs one atom per "
+                        f"qubit (atom i is input column i and wire i)."
+                    )
         if classical_encoder is not None and not use_classical_encoder:
             raise ValueError(
                 "classical_encoder replaces the built-in encoder and needs "
@@ -457,6 +573,13 @@ class QuantumTrunk(nn.Module):
                 readout_error=readout_error,
                 gamma=gamma,
                 n_steps=n_steps,
+                register=register,
+                c6=c6,
+                interactions=interactions,
+                omega_max=omega_max,
+                detuning_max=detuning_max,
+                local_detuning_max=local_detuning_max,
+                segment_duration=segment_duration,
             )
         else:
             self.quantum_layer = DataReuploadingLayer(

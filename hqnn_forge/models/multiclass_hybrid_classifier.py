@@ -74,7 +74,8 @@ use_classical_encoder, dropout_p, device_name, diff_method, init_strategy,
 encoding_type, embedding_rotation, entangler, readout, encoder_activation,
 init_std, noise_level, noise_position, noise_method, noise_trajectories,
 trainable_input_scaling, init_seed, classical_encoder, shots, noise_channel, seed,
-readout_error, atom_register, blockade_radius, ccz, gamma, n_steps:
+readout_error, atom_register, blockade_radius, ccz, gamma, n_steps, c6, interactions,
+omega_max, detuning_max, local_detuning_max, segment_duration:
     As for :class:`~hqnn_forge.models.HybridBinaryClassifier`.
 """
 
@@ -86,6 +87,7 @@ import torch
 import torch.nn as nn
 
 from hqnn_forge.encoding._common import AtomRegisterLike
+from hqnn_forge.encoding.analog_rydberg import _DEFAULT_OMEGA_MAX
 from hqnn_forge.encoding.angle_embedding import (
     DeviceName,
     DiffMethod,
@@ -97,10 +99,12 @@ from hqnn_forge.models._trunk import (
     DEFAULT_ENCODER_ACTIVATION,
     DEFAULT_INIT_STD,
     QuantumTrunk,
+    analog_pulse_config,
     neutral_atom_config,
 )
 from hqnn_forge.models.base import ClassifierBase
 from hqnn_forge.noise import Channel, NoiseMethod, Position, validate_readout_error
+from hqnn_forge.rydberg.hamiltonian import DEFAULT_C6
 from hqnn_forge.utils.rng import as_seed, seeded_rng
 
 MulticlassStrategy = Literal["softmax", "one_vs_rest"]
@@ -128,7 +132,8 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
     init_strategy, encoding_type, embedding_rotation, entangler, readout,
     encoder_activation, init_std, noise_level, noise_position, noise_method,
     noise_trajectories, classical_encoder, trainable_input_scaling, shots, noise_channel, seed,
-    readout_error, atom_register, blockade_radius, ccz, gamma, n_steps:
+    readout_error, atom_register, blockade_radius, ccz, gamma, n_steps, c6, interactions,
+    omega_max, detuning_max, local_detuning_max, segment_duration:
         The trunk's options, exactly as for
         :class:`~hqnn_forge.models.HybridBinaryClassifier`.  With
         ``readout="first"`` every class head reads ⟨Z_0⟩ alone.
@@ -195,6 +200,12 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
         ccz: bool = False,
         gamma: float = 0.0,
         n_steps: int | None = None,
+        c6: float = DEFAULT_C6,
+        interactions: bool = True,
+        omega_max: float = _DEFAULT_OMEGA_MAX,
+        detuning_max: float | None = None,
+        local_detuning_max: float | None = None,
+        segment_duration: float | None = None,
     ) -> None:
         super().__init__()
         init_seed = as_seed(init_seed)
@@ -204,6 +215,9 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
         # Primitives: _config goes into the checkpoint as it is.
         atom_register, blockade_radius, ccz = neutral_atom_config(
             atom_register, blockade_radius, ccz
+        )
+        pulse = analog_pulse_config(
+            c6, interactions, omega_max, detuning_max, local_detuning_max, segment_duration
         )
         # Building the layers draws from the global RNG (nn.Linear and
         # TorchLayer defaults), all of it overwritten by _initialise_weights.
@@ -244,6 +258,7 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
                 ccz=ccz,
                 gamma=gamma,
                 n_steps=n_steps,
+                **pulse,
             )
 
             if n_classes < 2:
@@ -284,6 +299,7 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
                 ccz=ccz,
                 gamma=gamma,
                 n_steps=n_steps,
+                **pulse,
             )
 
             # ── Class heads: one row per class ────────────────────────────────
