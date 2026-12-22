@@ -958,7 +958,8 @@ computed once and stored under ``--cache-dir``, keyed by the SHA-256
   (:func:`code_fingerprint`);
 * ``distributions``: the name and version of every installed distribution
   (:func:`installed_distributions`, #542), read when the environment is
-  (:data:`DISTRIBUTIONS`).
+  (:data:`DISTRIBUTIONS`), and also before the imports
+  (:data:`DISTRIBUTIONS_BEFORE_IMPORTS`, #887).
 
 A later request with the same inputs and settings under the same versions
 and code (another head, another tuning trial, a repeated run) reads the
@@ -989,10 +990,29 @@ back while the imports run): both digests hash the files as they were, the
 process may have read the other version.  In a
 process that imported ``hqnn_forge`` before this script (as the tests do),
 the package was read before either digest too.  The versions and the
-distributions are read once, after the imports, beside the second digest
+distributions are read once after the imports, beside the second digest
 (:data:`ENVIRONMENT`, :data:`DISTRIBUTIONS`): an upgrade installed while the
 datasets load or the features are computed does not rename the entries of
-the modules the process has imported (#874).  A package without source
+the modules the process has imported (#874).  The distributions are also
+read before the imports, beside the first digest
+(:data:`DISTRIBUTIONS_BEFORE_IMPORTS`; the versions of the environment are
+among them).  An upgrade installed while the imports run makes the two
+readings differ, and a directory is refused with a message that names the
+distributions and ``--no-cache``; ``--prune-cache`` stops with one that says
+why (#887).  The imports do not change ``sys.path``, so the two readings
+look in the same places.  A distribution none of whose modules is imported
+when the versions are read (sympy, mpmath and triton, which the first
+optimiser of a head imports, #542; below torch 2.4 only triton, since
+``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo`` there and with it
+sympy and mpmath) is computed with the version installed when the run
+imports it.  So before :meth:`FeatureCache.fetch` stores an entry, it reads
+the distributions again (on the same ``sys.path`` entries,
+:data:`DISTRIBUTIONS_PATH`) when a module was imported since its last look,
+and where such a distribution, imported since the import of this script,
+differs from :data:`DISTRIBUTIONS`, it stores nothing and stops the run with
+a message that names it and ``--no-cache`` (#887); the lines and entries
+written before stay.  An upgrade of a distribution that is not imported, or
+that was imported with this script, is not refused.  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
@@ -1041,13 +1061,18 @@ a library that is not installed as a distribution, such as a system BLAS
 that a NumPy or torch built from source links against (the wheels bundle
 theirs, which therefore changes with their versions); a change of a
 distribution that keeps its version string (an editable or git install of a
-development version); an upgrade installed while this script's imports
-run, whose versions are read after them while the process may have imported
-the modules of the old ones (unlike the code digest, #574, the versions are
-not also read before the imports); and an upgrade of a distribution whose
-modules are imported only during the run (sympy, mpmath and triton, #542),
-installed after the import of this script and before they are imported,
-which the process computes with under the old version's name (both #887).  Every
+development version); an upgrade undone before the second reading or
+before :meth:`FeatureCache.fetch` looks again (installed and uninstalled
+while the imports run, say), which the readings do not tell from no upgrade;
+one of a distribution whose modules were imported before the first reading
+(by a ``.pth`` file at start-up, or in a process that imported them before
+this script, as the tests do); a module of a distribution imported earlier
+that is imported only during the run, after an upgrade of that
+distribution, since a distribution counts as imported by its top-level
+modules: ``torch._dynamo`` (which the first optimiser imports) is keyed by
+the torch read at the import (#874), and a later module of sympy by the
+version :meth:`FeatureCache.fetch` found once sympy was imported (#892);
+and a distribution on a ``sys.path`` entry added after the import.  Every
 entry therefore also stores the full ``environment()`` it was computed in, and
 each line of an arm with a fixed map records it as ``feature_environment``,
 beside the ``environment`` of the run that wrote the line.  The two differ
@@ -1269,12 +1294,13 @@ import numbers
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 import warnings
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TextIO
@@ -1283,7 +1309,9 @@ from typing import Any, Final, NamedTuple, TextIO
 # and hqnn_forge below (whose modules import PennyLane), and once after them
 # (CODE_SHA256).  So the functions that take it stand between the
 # standard-library imports and the others.  An edit saved while those imports
-# run gives two digests, and FeatureCache refuses a directory (#574).
+# run gives two digests, and FeatureCache refuses a directory (#574).  The
+# installed distributions are read here and after the imports too
+# (DISTRIBUTIONS), for an upgrade installed while they run (#887).
 
 #: Suffixes of modules Python imports without source: their code does not enter
 #: :func:`code_fingerprint`, so a package that holds one is refused.
@@ -1408,6 +1436,55 @@ def _code_before_imports() -> str | None:
 #: :data:`CODE_SHA256` is compared with (#574).  ``None`` where the code
 #: cannot be fingerprinted.
 CODE_SHA256_BEFORE_IMPORTS: str | None = _code_before_imports()
+
+
+def _distribution_name(name: str) -> str:
+    """``name`` normalised as PEP 503: lowercase, every run of ``-``, ``_`` and ``.`` one ``-``."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]:
+    """
+    The name and version of every installed distribution, the
+    ``distributions`` part of the cache key (#542).
+
+    Parameters
+    ----------
+    path:
+        Where to look.  Default: ``sys.path``, the distributions this
+        process can import.
+
+    Returns
+    -------
+    dict
+        Normalised name (:func:`_distribution_name`) → version, sorted by
+        name, for every distribution :func:`importlib.metadata.distributions`
+        finds.  Where one name is installed twice, the first on the path
+        counts, as for :func:`importlib.metadata.version`; a distribution
+        without a name in its metadata is left out.  Unlike :func:`key_environment`, nothing
+        is selected: the distributions a feature is computed with are not
+        known in advance (PennyLane computes through autoray; sympy and
+        triton are imported only during a run), so all of them enter, and an
+        upgrade of one that computes nothing (ruff, say) is a miss too.
+    """
+    found = (
+        importlib.metadata.distributions()
+        if path is None
+        else importlib.metadata.distributions(path=list(path))
+    )
+    versions: dict[str, str] = {}
+    for dist in found:
+        name = dist.metadata.get("Name")
+        if name:
+            versions.setdefault(_distribution_name(name), dist.version)
+    return dict(sorted(versions.items()))
+
+
+#: :func:`installed_distributions` before the imports of numpy, torch and
+#: ``hqnn_forge``, the first of the two readings that :data:`DISTRIBUTIONS`
+#: is compared with, as :data:`CODE_SHA256_BEFORE_IMPORTS` is for the code
+#: (#887).
+DISTRIBUTIONS_BEFORE_IMPORTS: Final[dict[str, str]] = installed_distributions()
 
 
 import numpy as np
@@ -3596,44 +3673,6 @@ def key_environment(env: Mapping[str, Any]) -> dict[str, Any]:
     return {key: env[key] for key in (*COMPARED_VERSIONS, "packages")}
 
 
-def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]:
-    """
-    The name and version of every installed distribution, the
-    ``distributions`` part of the cache key (#542).
-
-    Parameters
-    ----------
-    path:
-        Where to look.  Default: ``sys.path``, the distributions this
-        process can import.
-
-    Returns
-    -------
-    dict
-        Normalised name (lowercase, every run of ``-``, ``_`` and ``.`` one
-        ``-``, as PEP 503) → version, sorted by name, for every distribution
-        :func:`importlib.metadata.distributions` finds.  Where one name is
-        installed twice, the first on the path counts, as for
-        :func:`importlib.metadata.version`; a distribution without a name in
-        its metadata is left out.  Unlike :func:`key_environment`, nothing
-        is selected: the distributions a feature is computed with are not
-        known in advance (PennyLane computes through autoray; sympy and
-        triton are imported only during a run), so all of them enter, and an
-        upgrade of one that computes nothing (ruff, say) is a miss too.
-    """
-    found = (
-        importlib.metadata.distributions()
-        if path is None
-        else importlib.metadata.distributions(path=list(path))
-    )
-    versions: dict[str, str] = {}
-    for dist in found:
-        name = dist.metadata.get("Name")
-        if name:
-            versions.setdefault(re.sub(r"[-_.]+", "-", name).lower(), dist.version)
-    return dict(sorted(versions.items()))
-
-
 def _code_at_import() -> str | None:
     """:func:`code_fingerprint` of the files as they are now, or ``None`` where it cannot be had."""
     try:
@@ -3660,10 +3699,58 @@ CODE_SHA256: str | None = _code_at_import()
 #: entries of the old modules after the new versions (#874).
 ENVIRONMENT: Final[dict[str, Any]] = plain_data(environment())
 
+#: The entries of ``sys.path`` that :data:`DISTRIBUTIONS` is read on: those
+#: of this process after the imports.  A later reading for the comparison of
+#: :meth:`FeatureCache.fetch` looks there again, not on entries added since
+#: (``import setuptools`` adds the directory of the distributions it vendors).
+DISTRIBUTIONS_PATH: Final[tuple[str, ...]] = tuple(sys.path)
+
 #: :func:`installed_distributions` of this process, read once while this
 #: script is imported, beside :data:`ENVIRONMENT` and for the same reason
-#: (#874).
-DISTRIBUTIONS: Final[dict[str, str]] = installed_distributions()
+#: (#874).  An upgrade installed while the imports run makes it differ from
+#: :data:`DISTRIBUTIONS_BEFORE_IMPORTS`, and :class:`FeatureCache` then
+#: refuses a directory (#887).  The versions of :data:`ENVIRONMENT` are among
+#: these (``hqnn_forge``'s is that of the distribution ``hqnn-forge``, read
+#: when the package is imported), so the comparison covers them too.
+DISTRIBUTIONS: Final[dict[str, str]] = installed_distributions(DISTRIBUTIONS_PATH)
+
+#: The top-level names of the modules imported when :data:`DISTRIBUTIONS` is
+#: read.  A distribution none of whose modules is among them is imported, if
+#: at all, during the run (sympy, mpmath and triton, by the first optimiser
+#: of a head; below torch 2.4, where ``hqnn_forge.rydberg.lindblad`` imports
+#: ``torch._dynamo`` and with it sympy and mpmath, only triton), after the
+#: versions were read; :meth:`FeatureCache.fetch`
+#: refuses to store features once such a distribution is imported and differs
+#: from :data:`DISTRIBUTIONS` (#887).
+MODULES_AT_IMPORT: Final[frozenset[str]] = frozenset(
+    name.partition(".")[0] for name in list(sys.modules)
+)
+
+
+def _version_changes(
+    before: Mapping[str, str],
+    after: Mapping[str, str],
+    names: Iterable[str],
+    when: tuple[str, str],
+) -> str:
+    """
+    ``"<name>: <version> <when[0]>, <version> <when[1]>"`` for each of
+    ``names`` in sorted order, joined by ``"; "``; a version missing from
+    ``before`` or ``after`` reads ``not installed``.
+    """
+
+    def text(version: str | None) -> str:
+        return "not installed" if version is None else version
+
+    return "; ".join(
+        f"{name}: {text(before.get(name))} {when[0]}, {text(after.get(name))} {when[1]}"
+        for name in sorted(names)
+    )
+
+
+def _changed(before: Mapping[str, str], after: Mapping[str, str]) -> set[str]:
+    """The names whose version differs between two readings, or that only one of them has."""
+    return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
 
 
 def cache_key(
@@ -3886,7 +3973,9 @@ class FeatureCache:
     distributions:
         The installed distributions, name → version.  Default:
         :data:`DISTRIBUTIONS`, read once when this script was imported, as
-        ``env`` is.
+        ``env`` is.  Where either default is taken, the versions read at the
+        import are checked: here against :data:`DISTRIBUTIONS_BEFORE_IMPORTS`,
+        and by :meth:`fetch` against those installed when it stores an entry.
     code_sha256:
         The code digest.  Default: :data:`CODE_SHA256`, read once when this
         script was imported: the process computes with the code it has
@@ -3902,7 +3991,13 @@ class FeatureCache:
         ``None``) and can be now: a digest read that late is not used.  Also
         if they changed while the script imported its dependencies
         (:data:`CODE_SHA256_BEFORE_IMPORTS` differs from :data:`CODE_SHA256`,
-        #574).  None of these applies to a ``code_sha256`` given here.
+        #574).  None of these applies to a ``code_sha256`` given here.  Also
+        with a directory, if a distribution was installed, upgraded or removed
+        while the script imported its dependencies
+        (:data:`DISTRIBUTIONS_BEFORE_IMPORTS` differs from
+        :data:`DISTRIBUTIONS`, #887): the process may compute with either
+        version.  The message names each such distribution with both versions.
+        This does not apply where ``env`` and ``distributions`` are both given.
     """
 
     def __init__(
@@ -3919,6 +4014,10 @@ class FeatureCache:
             DISTRIBUTIONS if distributions is None else distributions
         )
         self.code_sha256 = code_sha256
+        # the versions read at the import name the entries: they are checked (#887)
+        self._read_at_import = env is None or distributions is None
+        # top-level modules whose distributions fetch has found unchanged since the import
+        self._checked_modules: set[str] = set(MODULES_AT_IMPORT)
         if self.directory is not None:
             if self.code_sha256 is None:
                 if CODE_SHA256 is None:
@@ -3950,6 +4049,21 @@ class FeatureCache:
                         "(cache_dir=None)."
                     )
                 self.code_sha256 = CODE_SHA256
+            if self._read_at_import and DISTRIBUTIONS_BEFORE_IMPORTS != DISTRIBUTIONS:
+                # an upgrade installed while the imports ran: the process may compute with
+                # the modules of either version, so neither names its entries.
+                changes = _version_changes(
+                    DISTRIBUTIONS_BEFORE_IMPORTS,
+                    DISTRIBUTIONS,
+                    _changed(DISTRIBUTIONS_BEFORE_IMPORTS, DISTRIBUTIONS),
+                    ("before the imports", "after them"),
+                )
+                raise RuntimeError(
+                    f"the installed distributions changed while the script imported its "
+                    f"dependencies ({changes}), so the feature cache cannot tell which "
+                    f"versions this process computes with; run again, or with --no-cache "
+                    f"(cache_dir=None)."
+                )
             self.directory.mkdir(parents=True, exist_ok=True)
 
     def path(self, inputs: FloatArray, labels: IntArray, config: Mapping[str, Any]) -> Path | None:
@@ -3991,6 +4105,13 @@ class FeatureCache:
             If ``compute(inputs)`` is not a finite matrix with
             ``inputs.shape[0]`` rows.  The message names ``config`` and the
             first check that fails; no entry and no ``.part`` file is written.
+        RuntimeError
+            Before an entry is stored, where the cache keys by the versions
+            read at the import, if a distribution that the process imported
+            only after them differs from :data:`DISTRIBUTIONS` now
+            (:meth:`_check_imported_since`, #887).  The message names each
+            such distribution with both versions; no entry and no ``.part``
+            file is written.
         """
         path = self.path(inputs, labels, config)
         if path is not None:
@@ -4028,6 +4149,8 @@ class FeatureCache:
                 f"invalid features for {inputs.shape[0]} input rows ({error}); nothing was stored"
             ) from error
         if path is not None:
+            if self._read_at_import:
+                self._check_imported_since()
             partial = path.with_name(f"{path.stem}.{os.getpid()}.part")
             with partial.open("wb") as fh:
                 np.savez(
@@ -4040,6 +4163,60 @@ class FeatureCache:
                 )
             os.replace(partial, path)
         return CachedFeatures(features, seconds, False, self.environment)
+
+    def _check_imported_since(self) -> None:
+        """
+        Refuse to store features computed with a distribution imported after
+        the versions in the key were read and installed in another version
+        since (#887).
+
+        A distribution is imported after the reading if a top-level name in
+        ``sys.modules`` that is not in :data:`MODULES_AT_IMPORT` belongs to it
+        and none of those names does (by
+        :func:`importlib.metadata.packages_distributions`).  It is then
+        computed with the version installed when its modules were imported,
+        some time between the reading and now.  If that version is the one
+        :data:`DISTRIBUTIONS` holds, both at the reading and now
+        (:func:`installed_distributions` on :data:`DISTRIBUTIONS_PATH`), the
+        key names it; otherwise the process may compute with the other, and
+        the features are not stored under either name.  A distribution
+        imported with the script is keyed by the version read then (#874), and
+        one not imported computes nothing, so an upgrade of either is not
+        refused.
+
+        The installed distributions are read again only when a top-level
+        module was imported since the last check: names checked once (and
+        those of :data:`MODULES_AT_IMPORT`) are not checked again.
+
+        Raises
+        ------
+        RuntimeError
+            Naming each such distribution, its version at the import and now.
+        """
+        imported = {name.partition(".")[0] for name in list(sys.modules)}
+        new = imported - self._checked_modules
+        if not new:
+            return
+        now = installed_distributions(DISTRIBUTIONS_PATH)
+        changed = _changed(DISTRIBUTIONS, now)
+        if changed:
+            providers = importlib.metadata.packages_distributions()
+
+            def owners(tops: Iterable[str]) -> set[str]:
+                return {_distribution_name(d) for top in tops for d in providers.get(top, ())}
+
+            since = changed & (owners(new) - owners(MODULES_AT_IMPORT))
+            if since:
+                changes = _version_changes(
+                    DISTRIBUTIONS, now, since, ("at the script's import", "now")
+                )
+                raise RuntimeError(
+                    f"distributions that this process imported only after the script's "
+                    f"import changed since then ({changes}), so the feature cache cannot "
+                    f"tell which versions computed these features, and nothing was "
+                    f"stored; run again, or with --no-cache (cache_dir=None)."
+                )
+        self._checked_modules |= new
 
     def prune(self) -> PruneReport:
         """
@@ -6013,6 +6190,18 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
                 "--prune-cache cannot tell stale entries from current ones: the source files "
                 "of hqnn_forge or of this script changed while the script imported its "
                 "dependencies; run it again"
+            )
+        if DISTRIBUTIONS_BEFORE_IMPORTS != DISTRIBUTIONS:
+            changes = _version_changes(
+                DISTRIBUTIONS_BEFORE_IMPORTS,
+                DISTRIBUTIONS,
+                _changed(DISTRIBUTIONS_BEFORE_IMPORTS, DISTRIBUTIONS),
+                ("before the imports", "after them"),
+            )
+            parser.error(
+                "--prune-cache cannot tell stale entries from current ones: the installed "
+                f"distributions changed while the script imported its dependencies ({changes}); "
+                "run it again"
             )
         cache = FeatureCache(args.cache_dir)
         report = cache.prune()

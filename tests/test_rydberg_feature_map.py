@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -32,6 +33,7 @@ import torch
 from torch.autograd import forward_ad
 
 import hqnn_forge.rydberg.feature_map as feature_map_module
+import hqnn_forge.rydberg.lindblad as lindblad_module
 from hqnn_forge._encoding_contract import is_circuit_layer
 from hqnn_forge.rydberg import (
     DEFAULT_C6,
@@ -2715,3 +2717,282 @@ class TestDetuningJitterAndRabiSpread:
     def test_rejects_a_bad_value_naming_the_argument(self, name: str, value: Any) -> None:
         with pytest.raises(ValueError, match=f"{name} must be a finite number >= 0"):
             self.build(**{name: value}, jitter_samples=3, jitter_seed=0)
+
+
+#: The largest byte count of a tensor torch holds: it counts a tensor's bytes in
+#: ``int64`` and refuses a size whose count overflows (#868, #884).
+MOST_BYTES = 2**63 - 1
+
+#: Counts torch cannot take, one per way it failed before #884: ``2^62`` and
+#: ``2^63 − 1`` overflow its size calculation, ``2^64`` and ``10^30`` its
+#: conversion to ``int64`` (``np.uint64(2^64 − 1)`` passes as an integer).
+BEYOND_INT64_SIZES = [
+    pytest.param(2**62, id="2^62"),
+    pytest.param(2**63 - 1, id="2^63-1"),
+    pytest.param(np.uint64(2**64 - 1), id="np.uint64(2^64-1)"),
+    pytest.param(2**64, id="2^64"),
+    pytest.param(10**30, id="10^30"),
+]
+
+#: The smallest ``int`` ``float()`` refuses, ``2^1024 − 2^970``: see
+#: ``tests/test_rydberg_lindblad.py``, which checks it.
+FLOAT_OVERFLOW = 2**1024 - 2**970
+
+
+class _Drawn(Exception):
+    """Raised by a stand-in for a torch sampler, holding the size it was asked for."""
+
+
+class TestCountsBeyondWhatTorchOrFloatHolds:
+    """
+    #884: ``jitter_samples``, ``shots`` and ``n_steps`` are refused naming them where they are used.
+
+    Each bound is checked against torch or ``float64`` first, on the meta
+    device where torch would allocate, then at the boundary: the largest
+    count accepted reaches the sampler (or the solver's first step) with
+    exactly that size, and the smallest refused one, and every count torch
+    failed on before, raises the message in full.
+    """
+
+    @staticmethod
+    def build(n: int = 2, **options: Any) -> RydbergFeatureMap:
+        return RydbergFeatureMap(chain(n), PulseEncoding(n, omega=OMEGA), c6=DEFAULT_C6, **options)
+
+    @staticmethod
+    def jittered(
+        n: int,
+        samples: Any,
+        *,
+        interactions: bool = True,
+        position_jitter: float = 0.1,
+        detuning_jitter: float = 0.0,
+    ) -> RydbergFeatureMap:
+        return TestCountsBeyondWhatTorchOrFloatHolds.build(
+            n,
+            gamma=0.0,
+            interactions=interactions,
+            position_jitter=position_jitter,
+            detuning_jitter=detuning_jitter,
+            jitter_samples=samples,
+            jitter_seed=0,
+        )
+
+    # -- jitter_samples: with position jitter one (K, N, 2) float64 draw, 16 N
+    #    bytes per realisation, with or without interactions (#889 draws the
+    #    displacements without them too, so that the detuning offsets stay the
+    #    same); with detuning jitter alone one (K, N) float64 draw, 8 N bytes
+
+    #: (interactions, detuning_jitter) with position jitter: the displacements
+    #: are drawn first in each, and are the largest draw.
+    WITH_POSITION_JITTER = [
+        pytest.param(True, 0.0, id="interactions"),
+        pytest.param(False, 0.0, id="no-interactions"),
+        pytest.param(True, 0.1, id="detuning-jitter"),
+    ]
+
+    @pytest.mark.parametrize("n", [1, 2, 3])
+    def test_torch_holds_the_most_realisations_and_not_one_more(self, n: int) -> None:
+        most = MOST_BYTES // (16 * n)
+        assert 16 * n * most <= MOST_BYTES < 16 * n * (most + 1)
+        assert torch.empty((most, n, 2), dtype=F64, device="meta").numel() == 2 * n * most
+        with pytest.raises(RuntimeError, match="Storage size calculation overflowed"):
+            torch.empty((most + 1, n, 2), dtype=F64, device="meta")
+
+    @pytest.mark.parametrize(("interactions", "detuning_jitter"), WITH_POSITION_JITTER)
+    @pytest.mark.parametrize(("n", "most"), [(2, 288230376151711743), (3, 192153584101141162)])
+    def test_the_most_realisations_are_drawn_in_full(
+        self,
+        n: int,
+        most: int,
+        interactions: bool,
+        detuning_jitter: float,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        assert most == MOST_BYTES // (16 * n)
+
+        def randn(size: tuple[int, ...], **kwargs: Any) -> torch.Tensor:
+            raise _Drawn(size, kwargs["dtype"])
+
+        monkeypatch.setattr(torch, "randn", randn)
+        with pytest.raises(_Drawn) as drawn:
+            self.jittered(n, most, interactions=interactions, detuning_jitter=detuning_jitter)
+        assert drawn.value.args == ((most, n, 2), F64)
+
+    @pytest.mark.parametrize(("interactions", "detuning_jitter"), WITH_POSITION_JITTER)
+    @pytest.mark.parametrize(("n", "most"), [(2, 288230376151711743), (3, 192153584101141162)])
+    @pytest.mark.parametrize("samples", [None, *BEYOND_INT64_SIZES])
+    def test_more_realisations_are_refused_naming_jitter_samples(
+        self, n: int, most: int, samples: Any, interactions: bool, detuning_jitter: float
+    ) -> None:
+        samples = most + 1 if samples is None else samples
+        message = (
+            f"jitter_samples must be at most (2^63 - 1) // {16 * n} = {most}, the most "
+            f"realisations whose (jitter_samples, {n}, 2) float64 displacements torch holds; "
+            f"got {samples!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            self.jittered(n, samples, interactions=interactions, detuning_jitter=detuning_jitter)
+
+    @pytest.mark.parametrize("n", [1, 2, 3])
+    def test_torch_holds_the_most_offsets_and_not_one_more(self, n: int) -> None:
+        most = MOST_BYTES // (8 * n)
+        assert 8 * n * most <= MOST_BYTES < 8 * n * (most + 1)
+        assert torch.empty((most, n), dtype=F64, device="meta").numel() == n * most
+        with pytest.raises(RuntimeError, match="Storage size calculation overflowed"):
+            torch.empty((most + 1, n), dtype=F64, device="meta")
+
+    @pytest.mark.parametrize("interactions", [True, False])
+    @pytest.mark.parametrize(("n", "most"), [(2, 2**59 - 1), (3, 384307168202282325)])
+    def test_the_most_offsets_are_drawn_in_full(
+        self, n: int, most: int, interactions: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert most == MOST_BYTES // (8 * n)
+
+        def randn(size: tuple[int, ...], **kwargs: Any) -> torch.Tensor:
+            raise _Drawn(size, kwargs["dtype"])
+
+        monkeypatch.setattr(torch, "randn", randn)
+        with pytest.raises(_Drawn) as drawn:
+            self.jittered(
+                n, most, interactions=interactions, position_jitter=0.0, detuning_jitter=0.1
+            )
+        assert drawn.value.args == ((most, n), F64)
+
+    @pytest.mark.parametrize("interactions", [True, False])
+    @pytest.mark.parametrize(("n", "most"), [(2, 2**59 - 1), (3, 384307168202282325)])
+    @pytest.mark.parametrize("samples", [None, *BEYOND_INT64_SIZES])
+    def test_more_offsets_are_refused_naming_jitter_samples(
+        self, n: int, most: int, samples: Any, interactions: bool
+    ) -> None:
+        samples = most + 1 if samples is None else samples
+        message = (
+            f"jitter_samples must be at most (2^63 - 1) // {8 * n} = {most}, the most "
+            f"realisations whose (jitter_samples, {n}) float64 detuning offsets torch holds; "
+            f"got {samples!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            self.jittered(
+                n, samples, interactions=interactions, position_jitter=0.0, detuning_jitter=0.1
+            )
+
+    # -- shots: an (S,) int64 draw, and with a readout error (S, N) float64 flips
+
+    def test_torch_draws_the_most_bitstrings_and_not_one_more(self) -> None:
+        most = MOST_BYTES // 8
+        assert most == 2**60 - 1
+        probabilities = torch.tensor([0.25, 0.75], dtype=F64, device="meta")
+        drawn = torch.multinomial(probabilities, most, replacement=True)
+        assert drawn.shape == (most,) and drawn.dtype == torch.int64
+        with pytest.raises(RuntimeError, match="Storage size calculation overflowed"):
+            torch.multinomial(probabilities, most + 1, replacement=True)
+
+    @pytest.mark.parametrize("n", [1, 2, 3])
+    def test_torch_holds_the_most_flips_and_not_one_more(self, n: int) -> None:
+        most = MOST_BYTES // (8 * n)
+        assert torch.empty((most, n), dtype=F64, device="meta").numel() == n * most
+        with pytest.raises(RuntimeError, match="Storage size calculation overflowed"):
+            torch.empty((most + 1, n), dtype=F64, device="meta")
+
+    @pytest.mark.parametrize("readout_error", [None, (0.0, 0.0)])
+    def test_the_most_bitstrings_are_drawn_in_full(
+        self, readout_error: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def multinomial(probabilities: torch.Tensor, shots: int, **kwargs: Any) -> torch.Tensor:
+            raise _Drawn(shots)
+
+        monkeypatch.setattr(torch, "multinomial", multinomial)
+        feature_map = self.build(2, gamma=0.0, readout_error=readout_error)
+        with pytest.raises(_Drawn) as drawn:
+            feature_map.transform(
+                inputs(1, 2), shots=2**60 - 1, generator=torch.Generator().manual_seed(0)
+            )
+        assert drawn.value.args == (2**60 - 1,)
+
+    @pytest.mark.parametrize(("n", "most"), [(2, 2**59 - 1), (3, 384307168202282325)])
+    def test_the_most_shots_are_flipped_in_full(
+        self, n: int, most: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert most == MOST_BYTES // (8 * n)
+
+        def multinomial(probabilities: torch.Tensor, shots: int, **kwargs: Any) -> torch.Tensor:
+            return torch.zeros(1, dtype=torch.int64)  # one bitstring, |g…g⟩, in place of S
+
+        def rand(size: tuple[int, ...], **kwargs: Any) -> torch.Tensor:
+            raise _Drawn(size, kwargs["dtype"])
+
+        monkeypatch.setattr(torch, "multinomial", multinomial)
+        monkeypatch.setattr(torch, "rand", rand)
+        feature_map = self.build(n, gamma=0.0, readout_error=(0.01, 0.02))
+        with pytest.raises(_Drawn) as drawn:
+            feature_map.transform(
+                inputs(1, n), shots=most, generator=torch.Generator().manual_seed(0)
+            )
+        assert drawn.value.args == ((most, n), F64)
+
+    @pytest.mark.parametrize("readout_error", [None, (0.0, 0.0)])
+    @pytest.mark.parametrize("shots", [None, *BEYOND_INT64_SIZES])
+    def test_more_bitstrings_are_refused_naming_shots(
+        self, readout_error: Any, shots: Any
+    ) -> None:
+        shots = 2**60 if shots is None else shots
+        message = (
+            "shots must be at most (2^63 - 1) // 8 = 1152921504606846975, the most bitstrings "
+            f"whose (shots,) int64 draw torch holds; got {shots!r}."
+        )
+        feature_map = self.build(2, gamma=0.0, readout_error=readout_error)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            feature_map.transform(inputs(1, 2), shots=shots, generator=torch.Generator())
+
+    @pytest.mark.parametrize(("n", "most"), [(2, 2**59 - 1), (3, 384307168202282325)])
+    @pytest.mark.parametrize("shots", [None, *BEYOND_INT64_SIZES])
+    def test_more_flipped_shots_are_refused_naming_shots(
+        self, n: int, most: int, shots: Any
+    ) -> None:
+        shots = most + 1 if shots is None else shots
+        message = (
+            f"shots must be at most (2^63 - 1) // {8 * n} = {most}, the most shots whose "
+            f"(shots, {n}) float64 readout-error flips torch holds; got {shots!r}."
+        )
+        feature_map = self.build(n, gamma=0.0, readout_error=(0.01, 0.02))
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            feature_map.transform(inputs(1, n), shots=shots, generator=torch.Generator())
+
+    # -- n_steps: the step T / n_steps with dephasing, nothing without
+
+    def test_the_largest_step_count_takes_its_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def first_step(h: torch.Tensor, tau: float) -> torch.Tensor:
+            raise _Drawn(tau)
+
+        monkeypatch.setattr(lindblad_module, "_propagator", first_step)
+        feature_map = self.build(2, gamma=0.5, n_steps=FLOAT_OVERFLOW - 1)
+        assert feature_map.n_steps == FLOAT_OVERFLOW - 1
+        assert feature_map.segment_steps == (FLOAT_OVERFLOW - 1,)
+        with pytest.raises(_Drawn) as stepped:
+            feature_map.transform(inputs(1, 2))
+        t = feature_map.encoding.t
+        assert stepped.value.args == (t / sys.float_info.max,)
+        assert 0 < stepped.value.args[0] < math.inf
+
+    @pytest.mark.parametrize(
+        "n_steps",
+        [
+            pytest.param(FLOAT_OVERFLOW, id="2^1024-2^970"),
+            pytest.param(2**1024, id="2^1024"),
+            pytest.param(10**400, id="10^400"),
+        ],
+    )
+    def test_more_steps_are_refused_naming_n_steps_at_construction(self, n_steps: int) -> None:
+        message = (
+            "n_steps must be less than 2^1024 - 2^970 when gamma > 0, the counts that convert "
+            f"to a finite float64 for the step t / n_steps; got {n_steps!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            self.build(2, gamma=0.5, n_steps=n_steps)
+
+    @pytest.mark.parametrize(
+        "n_steps", [pytest.param(10**400, id="10^400"), pytest.param(10**5000, id="10^5000")]
+    )
+    def test_without_dephasing_any_step_count_gives_the_exact_features(self, n_steps: int) -> None:
+        x = inputs(3, 2)
+        exact = self.build(2, gamma=0.0).transform(x)
+        assert torch.equal(self.build(2, gamma=0.0, n_steps=n_steps).transform(x), exact)

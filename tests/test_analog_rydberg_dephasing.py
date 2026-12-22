@@ -24,6 +24,8 @@ as in ``tests/test_analog_rydberg_embedding.py``.
 from __future__ import annotations
 
 import math
+import re
+import sys
 from functools import reduce
 from typing import Any, Literal, get_args
 
@@ -38,7 +40,7 @@ from hqnn_forge.models import (
     ParallelHybridClassifier,
 )
 from hqnn_forge.noise import Channel, Position, apply_depolarizing_noise, noise_sweep
-from hqnn_forge.rydberg import AtomRegister
+from hqnn_forge.rydberg import AtomRegister, lindblad
 from hqnn_forge.rydberg import readout as rydberg_readout
 
 F64 = torch.float64
@@ -1428,3 +1430,58 @@ class TestTheChainOfSegments:
         with pytest.raises(RuntimeError, match=rf"not finite at {2 * start} steps"):
             layer.step_count(x, tol=1e-6, target=target)
         assert runs == [start, 2 * start]
+
+
+#: The smallest ``int`` ``float()`` refuses, ``2^1024 − 2^970``: see
+#: ``tests/test_rydberg_lindblad.py``, which checks it.
+FLOAT_OVERFLOW = 2**1024 - 2**970
+
+
+class _Stepped(Exception):
+    """Raised by a stand-in for ``_propagator`` with the step it is given."""
+
+
+class TestStepCountsBeyondTheFloatRange:
+    """
+    #884: the layer refuses, at construction, an ``n_steps`` ``evolve`` would refuse.
+
+    Each segment is evolved by :func:`~hqnn_forge.rydberg.evolve` in steps of
+    ``segment_duration / n_steps``, which is a ``float64`` for every count
+    below ``2^1024 − 2^970``; without dephasing the count is not used.
+    """
+
+    def test_the_largest_count_takes_its_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def first_step(h: torch.Tensor, tau: float) -> torch.Tensor:
+            raise _Stepped(tau)
+
+        layer = _layer(1, 1, gamma=0.5, n_steps=FLOAT_OVERFLOW - 1)
+        assert layer.n_steps == FLOAT_OVERFLOW - 1
+        monkeypatch.setattr(lindblad, "_propagator", first_step)
+        with pytest.raises(_Stepped) as stepped:
+            layer.density_matrices(torch.zeros(1, 1, dtype=F64))
+        assert stepped.value.args == (layer.segment_duration / sys.float_info.max,)
+
+    @pytest.mark.parametrize(
+        "n_steps",
+        [
+            pytest.param(FLOAT_OVERFLOW, id="2^1024-2^970"),
+            pytest.param(2**1024, id="2^1024"),
+            pytest.param(10**400, id="10^400"),
+        ],
+    )
+    def test_more_steps_are_refused_naming_n_steps(self, n_steps: int) -> None:
+        message = (
+            "n_steps must be less than 2^1024 - 2^970 when gamma > 0, the counts that convert "
+            f"to a finite float64 for the step t / n_steps; got {n_steps!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AnalogRydbergLayer(1, 1, gamma=0.5, n_steps=n_steps)
+        register = AtomRegister([[0.0, 0.0]])
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            analog_rydberg.build_analog_rydberg_qnode(register, gamma=0.5, n_steps=n_steps)
+
+    def test_without_dephasing_any_count_gives_the_unitary_layer(self) -> None:
+        x = torch.tensor([[0.3, -0.5]], dtype=F64)
+        layer = _layer(2, 2, n_steps=10**400)
+        assert layer.n_steps == 10**400
+        assert torch.equal(layer(x), _layer(2, 2)(x))

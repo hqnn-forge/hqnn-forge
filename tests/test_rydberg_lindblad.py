@@ -21,8 +21,9 @@ of a start whose rounding, one machine epsilon per solver step, is above
 same refusal by all three counts, ``step_count``,
 ``AnalogRydbergLayer.step_count`` and ``RydbergFeatureMap.step_count``, of a
 start the spread puts past that line (#815), and the stop of their doubling
-before a count past it (#818); and the refusal of ``hamiltonian`` and
-``rho0`` on different devices (#870).
+before a count past it (#818); the refusal of ``hamiltonian`` and
+``rho0`` on different devices (#870); and the refusal, with dephasing, of an
+``n_steps`` whose step ``t / n_steps`` is not a ``float64`` (#884).
 
 Every expected value is obtained another way than the solver obtains it:
 
@@ -45,6 +46,7 @@ import math
 import os
 import random
 import re
+import sys
 import time
 from collections.abc import Callable
 from fractions import Fraction
@@ -5517,3 +5519,95 @@ class TestValidation:
     def test_gamma_and_n_steps_are_keyword_only(self) -> None:
         with pytest.raises(TypeError, match="positional"):
             evolve(self.H, 1.0, 0.5, 10)  # type: ignore[misc]
+
+
+#: The smallest ``int`` that ``float()`` refuses, ``2^1024 − 2^970`` (#884): the
+#: midpoint between the largest ``float64``, ``2^1024 − 2^971``, and ``2^1024``,
+#: which rounds to even, ``2^1024``, and overflows.
+FLOAT_OVERFLOW = 2**1024 - 2**970
+
+#: The refusal of a step count whose step ``t / n_steps`` is not a float (#884).
+NO_STEP = "the counts that convert to a finite float64 for the step t / n_steps"
+
+#: Step counts from ``2^1024 − 2^970`` on, each of which raised Python's bare
+#: ``OverflowError: int too large to convert to float`` at ``dt = t / steps``.
+BEYOND_THE_FLOAT_RANGE = [
+    pytest.param(FLOAT_OVERFLOW, id="2^1024-2^970"),
+    pytest.param(2**1024, id="2^1024"),
+    pytest.param(10**400, id="10^400"),
+]
+
+
+class _Stepped(Exception):
+    """Raised by a stand-in for ``_propagator`` with the step it is given."""
+
+
+def stepped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the splitting stop at its first propagator, raising :class:`_Stepped` with ``dt``."""
+
+    def first_step(h: torch.Tensor, tau: float) -> torch.Tensor:
+        raise _Stepped(tau)
+
+    monkeypatch.setattr(lindblad, "_propagator", first_step)
+
+
+class TestStepCountsBeyondTheFloatRange:
+    """
+    #884: with ``gamma > 0``, ``n_steps`` from ``2^1024 − 2^970`` on is refused naming it.
+
+    The step is ``dt = t / n_steps``, a Python ``float`` divided by an
+    ``int``, which converts the ``int`` to ``float64`` first, whatever ``t``.
+    Without dephasing ``n_steps`` is not used and takes any count.
+    """
+
+    H = rydberg_hamiltonian(AtomRegister.chain(2, 1.0), 2.0, [0.1, 0.2], c6=1.0)
+
+    def test_float64_holds_every_count_below_2_1024_minus_2_970_and_none_from_it(self) -> None:
+        assert float(FLOAT_OVERFLOW - 1) == sys.float_info.max == 2**1024 - 2**971
+        with pytest.raises(OverflowError, match="^int too large to convert to float$"):
+            float(FLOAT_OVERFLOW)
+        # The step itself, at t = 0 as well: the int is converted before dividing.
+        assert 0.1 / (FLOAT_OVERFLOW - 1) == 0.1 / sys.float_info.max > 0
+        with pytest.raises(OverflowError, match="^int too large to convert to float$"):
+            0.0 / FLOAT_OVERFLOW
+        assert lindblad._FLOAT_OVERFLOW == FLOAT_OVERFLOW
+
+    def test_the_largest_count_takes_its_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        stepped(monkeypatch)
+        with pytest.raises(_Stepped) as reached:
+            evolve(self.H, 0.1, gamma=0.5, n_steps=FLOAT_OVERFLOW - 1)
+        assert reached.value.args == (0.1 / sys.float_info.max,)
+
+    @pytest.mark.parametrize("n_steps", BEYOND_THE_FLOAT_RANGE)
+    def test_a_count_beyond_it_is_refused_naming_n_steps(
+        self, n_steps: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_eigh(*args: object, **kwargs: object) -> None:
+            raise AssertionError("eigh ran before n_steps was checked")
+
+        monkeypatch.setattr(torch.linalg, "eigh", no_eigh)
+        message = (
+            f"n_steps must be less than 2^1024 - 2^970 when gamma > 0, {NO_STEP}; got {n_steps!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.1, gamma=0.5, n_steps=n_steps)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.0, gamma=0.5, n_steps=n_steps)
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        message = (
+            f"n_steps must be less than 2^1024 - 2^970 when gamma > 0, {NO_STEP}; "
+            "got an int of 5001 digits."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.1, gamma=0.5, n_steps=10**5000)
+
+    @pytest.mark.parametrize(
+        "n_steps", [*BEYOND_THE_FLOAT_RANGE, pytest.param(10**5000, id="10^5000")]
+    )
+    def test_without_dephasing_any_count_gives_the_exact_state(self, n_steps: int) -> None:
+        rho0 = torch.eye(4, dtype=C128) / 4
+        assert torch.equal(evolve(self.H, 0.1, gamma=0.0, n_steps=n_steps), evolve(self.H, 0.1))
+        assert torch.equal(
+            evolve(self.H, 0.1, n_steps=n_steps, rho0=rho0), evolve(self.H, 0.1, rho0=rho0)
+        )
