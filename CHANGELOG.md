@@ -713,7 +713,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is at most `(2^63 - 1) // 8`. The messages refusing `jitter_samples` or `jitter_seed`
   without an option now name the new options too. The benchmark runner gains
   `--global-rabi-jitter`, records it in every line's settings and in the summaries' device
-  model, and the Aquila preset sets it to the datasheet's 0.008; no preset sets
+  model, and the Aquila preset sets it to the datasheet's 0.008, so a `--device aquila` run
+  gets other features, configs and cache keys than before (its pattern, displacements and
+  offsets are those of before); no preset sets
   `global_detuning_jitter`, since no source splits the 0.18 rad/µs between the laser and the
   atoms (#896, #904)
 

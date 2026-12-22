@@ -394,7 +394,7 @@ formulas are the model page's and are only referred to:
     :func:`jitter_seed`; the features are read from the mixture
     ``ρ̄ = (1/K) Σ_k ρ_k(T)``, the detection error after it (*Geometry*).
     ``K`` has no default, as in the library, and is refused without σ (and
-    without ``--detuning-jitter``).
+    without ``--detuning-jitter`` and ``--global-rabi-jitter``).
 ``--detuning-jitter σ_Δ --jitter-samples K`` (#889)
     An offset ``σ_Δ w_ki`` (rad/µs, ``w_ki`` standard normal) added to the
     detuning of atom ``i`` in each of the same ``K`` realisations, drawn
@@ -3113,7 +3113,7 @@ def run_seeds(random_state: int) -> dict[str, int]:
 def jitter_seed(random_state: int) -> int:
     """
     The seed of the map's draws (displacements, detuning offsets, Rabi-frequency
-    pattern): a fourth seed of the run.
+    pattern, global Rabi-frequency factors): a fourth seed of the run.
 
     The fourth child of the seed sequence ``[random_state, 2^16]`` whose first
     three children are :func:`run_seeds`: ``spawn`` numbers its children
