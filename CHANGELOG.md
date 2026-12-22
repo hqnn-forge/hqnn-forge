@@ -749,7 +749,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to `0.0` and refuses the option beside `--device`, so a `--device aquila` run keeps its
   configs, cache keys and lines (`settings` gains the field at `0.0`); the runner's docstring
   gives the three commands that bracket the split, `σ_c` = 0, 0.18/√2 and 0.18 rad/µs with
-  `σ_Δ² + σ_c² = 0.18²` (#905)
+  `σ_Δ² + σ_c² = 0.18²` (#905, #909)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
