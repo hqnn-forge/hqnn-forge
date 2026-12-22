@@ -3971,7 +3971,7 @@ class TestGlobalDetuningOffset:
 
     by_hand = staticmethod(TestGlobalShotToShotFluctuations.by_hand)
 
-    #: Every option of #731, #889, #896, #897 and #905, with ``K = 3`` and a seed.
+    #: Every option of #731, #889, #896 and #897, with ``K = 3`` and a seed.
     EVERY: dict[str, Any] = {**TestDetuningSpread.EVERY, "detuning_spread": 0.3 * OMEGA}
 
     # -- the limit: the option at 0 --------------------------------------------------------
