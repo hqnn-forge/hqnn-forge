@@ -736,7 +736,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it to the datasheet's RMS detuning inhomogeneity, 0.37 rad/µs, so a `--device aquila` run
   gets other features, configs and cache keys than before (its other draws are those of
   before); the datasheet's 0.63 rad/µs systematic error of the global detuning is not
-  modelled (#897)
+  modelled (#897, #907)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
