@@ -739,6 +739,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gets other features, configs and cache keys than before (its Rabi-frequency pattern is that
   of before, its displacements, offsets and global factors are others); the datasheet's
   0.63 rad/µs systematic error of the global detuning is not modelled (#897, #907)
+- `--global-detuning-jitter σ_c` and `Settings.global_detuning_jitter` in the Rydberg benchmark
+  runner: the library's offset `σ_c c_k` (rad/µs) common to every atom of realisation `k`,
+  passed to the maps of arms A and B with the run's `jitter_seed` and `jitter_samples`, so a
+  run can bracket how its A − B results depend on the split of the shot-to-shot detuning
+  between the laser and each atom. It is recorded in every line's `settings` (`0.0` without
+  it), in `seeds["jitter_seed"]` and as the ninth entry of the summaries' device model, so
+  lines with and without it, or with another split, are not pooled. The Aquila preset sets it
+  to `0.0` and refuses the option beside `--device`, so a `--device aquila` run keeps its
+  configs, cache keys and lines (`settings` gains the field at `0.0`); the runner's docstring
+  gives the three commands that bracket the split, `σ_c` = 0, 0.18/√2 and 0.18 rad/µs with
+  `σ_Δ² + σ_c² = 0.18²` (#905)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
