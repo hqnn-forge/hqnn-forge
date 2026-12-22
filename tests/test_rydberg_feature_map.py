@@ -3041,6 +3041,7 @@ class TestGlobalShotToShotFluctuations:
             assert abs(features[b].item() - mean) <= 4 * error
             assert abs(rabi(OMEGA, delta, self.T) - mean) > 25 * error
 
+    @pytest.mark.slow
     def test_a_resonant_atom_has_the_gaussian_decay_of_its_rabi_oscillation(self) -> None:
         """
         One atom at ``Δ = 0`` (two levels, ``x < 0``), read at several times:
