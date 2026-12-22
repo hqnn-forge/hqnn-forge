@@ -724,6 +724,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offsets are those of before); no preset sets
   `global_detuning_jitter`, since no source splits the 0.18 rad/µs between the laser and the
   atoms (#896, #904)
+- `detuning_spread=σ_s` on `RydbergFeatureMap`: a static pattern of detuning offsets over the
+  array, `Δ_i + σ_s v_i` (rad/µs) with one standard normal `v_i` per atom drawn once from
+  `jitter_seed`, the same in every shot and realisation and not averaged, as `rabi_spread` is
+  for Ω. It is drawn after every other draw, so a config without it draws what it drew before
+  and turning it on changes no other draw; it takes a seed and no `jitter_samples`,
+  `get_config()` records it only when above 0, and at 0 the map is the one without it, bit
+  for bit. The messages refusing `jitter_seed` without an option, or `jitter_samples` with
+  only a static pattern, now name it. The benchmark runner gains `--detuning-spread`, records
+  it in every line's settings and in the summaries' device model, and the Aquila preset sets
+  it to the datasheet's RMS detuning inhomogeneity, 0.37 rad/µs, so a `--device aquila` run
+  gets other features, configs and cache keys than before (its other draws are those of
+  before); the datasheet's 0.63 rad/µs systematic error of the global detuning is not
+  modelled (#897)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global

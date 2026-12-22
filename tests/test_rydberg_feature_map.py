@@ -2710,9 +2710,10 @@ class TestDetuningJitterAndRabiSpread:
             self.build(jitter_seed=3)
         assert str(error.value) == (
             "jitter_seed is used only with position_jitter > 0, detuning_jitter > 0, "
-            "rabi_spread > 0, global_rabi_jitter > 0 or global_detuning_jitter > 0; got "
-            "jitter_seed=3 with position_jitter=0.0, detuning_jitter=0.0, rabi_spread=0.0, "
-            "global_rabi_jitter=0.0 and global_detuning_jitter=0.0."
+            "rabi_spread > 0, global_rabi_jitter > 0, global_detuning_jitter > 0 or "
+            "detuning_spread > 0; got jitter_seed=3 with position_jitter=0.0, "
+            "detuning_jitter=0.0, rabi_spread=0.0, global_rabi_jitter=0.0, "
+            "global_detuning_jitter=0.0 and detuning_spread=0.0."
         )
 
     @pytest.mark.parametrize("name", ["detuning_jitter", "rabi_spread"])
@@ -2736,16 +2737,18 @@ def drawn_global_noise(
     rabi_spread: float = 0.0,
     global_rabi_jitter: float = 0.0,
     global_detuning_jitter: float = 0.0,
+    detuning_spread: float = 0.0,
 ) -> dict[str, torch.Tensor | None]:
     """
-    ``u, z, w, g, c`` drawn by hand in the order the feature map documents (#889, #896).
+    ``u, z, w, g, c, v`` drawn by hand in the order the feature map documents (#889, #896, #897).
 
     One CPU generator seeded with ``seed``; each block is drawn only when its
     option is on, in this order, all ``float64``: ``u = randn((N,))`` (the
     Rabi-frequency pattern), ``z = randn((K, N, 2))`` (the displacements),
     ``w = randn((K, N))`` (the per-atom detuning offsets), ``g = randn((K,))``
     (the global Rabi-frequency fluctuations), ``c = randn((K,))`` (the
-    global detuning offsets).
+    global detuning offsets), ``v = randn((N,))`` (the static detuning
+    pattern).
     """
     generator = torch.Generator().manual_seed(seed)
     k = samples or 0
@@ -2758,7 +2761,8 @@ def drawn_global_noise(
     w = draw(detuning_jitter, (k, n_atoms))
     g = draw(global_rabi_jitter, (k,))
     c = draw(global_detuning_jitter, (k,))
-    return {"u": u, "z": z, "w": w, "g": g, "c": c}
+    v = draw(detuning_spread, (n_atoms,))
+    return {"u": u, "z": z, "w": w, "g": g, "c": c, "v": v}
 
 
 class TestGlobalShotToShotFluctuations:
@@ -2808,9 +2812,11 @@ class TestGlobalShotToShotFluctuations:
         The draws of :func:`drawn_global_noise`; realisation ``k`` evolves the
         register displaced by ``σ z_k`` (the nominal one without interactions
         or position jitter) under
-        ``H(Ω_seg (1 + s_g g_k)(1 + s u), Δ(x) + σ_Δ w_k + σ_c c_k)`` for each
-        ``(Ω_seg, τ)`` of the drive in turn, by :func:`evolve` from the state
-        the segment before left, with the map's step count per segment.
+        ``H(Ω_seg (1 + s_g g_k)(1 + s u), Δ(x) + σ_Δ w_k + σ_c c_k + σ_s v)``
+        for each ``(Ω_seg, τ)`` of the drive in turn, by :func:`evolve` from
+        the state the segment before left, with the map's step count per
+        segment.  Without a ``K`` (only static options) there is one
+        realisation.
         """
         from hqnn_forge.rydberg import evolve
 
@@ -2825,12 +2831,13 @@ class TestGlobalShotToShotFluctuations:
                 "rabi_spread",
                 "global_rabi_jitter",
                 "global_detuning_jitter",
+                "detuning_spread",
             )
         }
         drawn = drawn_global_noise(
             n, config["jitter_seed"], samples=samples, position_jitter=sigma, **options
         )
-        u, z, w, g, c = (drawn[key] for key in "uzwgc")
+        u, z, w, g, c, v = (drawn[key] for key in "uzwgcv")
         encoding = feature_map.encoding
         delta = encoding.detunings(x)
         drive = (
@@ -2840,7 +2847,7 @@ class TestGlobalShotToShotFluctuations:
         )
         steps = feature_map.segment_steps or (None,) * len(drive)
         per_realisation = []
-        for k in range(samples):
+        for k in range(samples or 1):
             register = feature_map.register
             if z is not None and feature_map.interactions:
                 register = AtomRegister(register.positions + sigma * z[k])
@@ -2849,6 +2856,8 @@ class TestGlobalShotToShotFluctuations:
                 detunings = detunings + options["detuning_jitter"] * w[k]
             if c is not None:
                 detunings = detunings + options["global_detuning_jitter"] * float(c[k])
+            if v is not None:
+                detunings = detunings + options["detuning_spread"] * v
             rho: torch.Tensor | None = None
             for (omega, tau), n_steps in zip(drive, steps, strict=True):
                 omegas: Any = omega
@@ -3342,8 +3351,8 @@ class TestGlobalShotToShotFluctuations:
         assert type(feature_map.global_rabi_jitter) is float
         assert feature_map.global_detuning_jitter == 0.2 * OMEGA
         assert (
-            f"global_rabi_jitter=0.05, global_detuning_jitter={0.2 * OMEGA!r}, readout_times"
-            in repr(feature_map)
+            f"global_rabi_jitter=0.05, global_detuning_jitter={0.2 * OMEGA!r}, "
+            "detuning_spread=0.0, readout_times" in repr(feature_map)
         )
         alone = self.build(global_rabi_jitter=0.05, jitter_samples=2, jitter_seed=31)
         assert "global_detuning_jitter" not in alone.get_config()
@@ -3371,6 +3380,473 @@ class TestGlobalShotToShotFluctuations:
     def test_rejects_a_bad_value_naming_the_argument(self, name: str, value: Any) -> None:
         with pytest.raises(ValueError, match=f"{name} must be a finite number >= 0"):
             self.build(**{name: value}, jitter_samples=3, jitter_seed=0)
+
+
+class TestDetuningSpread:
+    """
+    ``detuning_spread=σ_s`` (#897): a static pattern of detuning offsets.
+
+    Atom ``i`` is detuned by ``Δ_i + σ_s v_i`` in every shot and realisation,
+    ``v = randn((N,))`` drawn once from ``jitter_seed`` after every block of
+    #889 and #896, and not averaged.  The expected values come from the
+    detuned Rabi formula at the offsets drawn by hand
+    (:func:`drawn_global_noise`), from a quadrature over the Gaussian across
+    seeds (independent of the map), and from ``rydberg_hamiltonian`` and
+    ``evolve`` chained by hand (:meth:`TestGlobalShotToShotFluctuations.by_hand`).
+    """
+
+    T = math.pi / OMEGA
+
+    def build(
+        self,
+        n: int = 3,
+        *,
+        register: AtomRegister | None = None,
+        encoding: PulseEncoding | GlobalDrivePulseEncoding | None = None,
+        gamma: float = 0.0,
+        interactions: bool = True,
+        correlations: bool = True,
+        readout_error: Any = None,
+        **noise: Any,
+    ) -> RydbergFeatureMap:
+        return RydbergFeatureMap(
+            chain(n) if register is None else register,
+            PulseEncoding(n, omega=OMEGA) if encoding is None else encoding,
+            c6=DEFAULT_C6,
+            gamma=gamma,
+            n_steps=None if gamma == 0 else 20,
+            interactions=interactions,
+            correlations=correlations,
+            readout_error=readout_error,
+            **noise,
+        )
+
+    by_hand = staticmethod(TestGlobalShotToShotFluctuations.by_hand)
+
+    #: Every option of #731, #889 and #896, with ``K = 3`` and a seed.
+    EVERY: dict[str, Any] = {
+        "position_jitter": 0.4,
+        "detuning_jitter": 0.3 * OMEGA,
+        "rabi_spread": 0.1,
+        "global_rabi_jitter": 0.2,
+        "global_detuning_jitter": 0.25 * OMEGA,
+        "jitter_samples": 3,
+        "jitter_seed": 5,
+    }
+
+    # -- the limit: the option off ---------------------------------------------------------
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    @pytest.mark.parametrize(
+        "base",
+        [
+            {},
+            {"rabi_spread": 0.1, "jitter_seed": 5},
+            {**EVERY, "readout_error": (0.01, 0.08)},
+        ],
+        ids=["plain", "rabi_spread", "every"],
+    )
+    def test_the_option_at_zero_is_the_map_without_it_bit_for_bit(
+        self, gamma: float, base: dict[str, Any]
+    ) -> None:
+        """
+        ``σ_s = 0``: features, states, shot estimates, the shot generator's
+        state after the call, torch's global generator over the build and the
+        config are those of the map built without the option, with and without
+        the options of #731, #889 and #896.
+        """
+        x = inputs(5, 3, seed=70)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(4)
+            state = torch.random.get_rng_state()
+            off = self.build(gamma=gamma, detuning_spread=0.0, **base)
+            assert torch.equal(torch.random.get_rng_state(), state)
+        plain = self.build(gamma=gamma, **base)
+        assert off.get_config() == plain.get_config()
+        assert "detuning_spread" not in plain.get_config()
+        assert torch.equal(off.transform(x), plain.transform(x))
+        assert torch.equal(off.states(x), plain.states(x))
+        generator = torch.Generator().manual_seed(9)
+        reference = torch.Generator().manual_seed(9)
+        assert torch.equal(
+            off.transform(x, shots=40, generator=generator),
+            plain.transform(x, shots=40, generator=reference),
+        )
+        assert torch.equal(generator.get_state(), reference.get_state())
+
+    def test_a_config_from_before_the_option_builds_the_same_map(self) -> None:
+        """A config of every earlier option without the key, as before #897, rebuilds the map."""
+        jittered = self.build(gamma=OMEGA, **self.EVERY)
+        config = json.loads(json.dumps(jittered.get_config()))
+        assert "detuning_spread" not in config
+        rebuilt = RydbergFeatureMap(**config)
+        assert rebuilt.detuning_spread == 0.0
+        x = inputs(4, 3, seed=71)
+        assert torch.equal(rebuilt.transform(x), jittered.transform(x))
+
+    def test_turning_it_on_leaves_the_earlier_draws_as_they_were(self) -> None:
+        """
+        ``v`` is the last block: with every earlier option on, the pattern
+        ``1 + s u``, the displaced registers, ``σ_Δ w``, ``1 + s_g g`` and
+        ``σ_c c`` are those of the map without the option, bit for bit, and
+        the static offsets are ``σ_s v`` with ``v`` drawn by hand after them.
+        """
+        spread = 0.3 * OMEGA
+        on = self.build(**self.EVERY, detuning_spread=spread)
+        off = self.build(**self.EVERY)
+        for name in (
+            "_rabi_factors",
+            "_detuning_offsets",
+            "_global_rabi_factors",
+            "_global_offsets",
+        ):
+            drawn_on, drawn_off = getattr(on, name), getattr(off, name)
+            assert drawn_on is not None and drawn_off is not None
+            assert torch.equal(drawn_on, drawn_off)
+        assert len(on._jitter_registers) == len(off._jitter_registers) == 3
+        assert all(
+            torch.equal(a.positions, b.positions)
+            for a, b in zip(on._jitter_registers, off._jitter_registers, strict=True)
+        )
+        options = {
+            k: v for k, v in self.EVERY.items() if k not in ("jitter_samples", "jitter_seed")
+        }
+        v = drawn_global_noise(3, 5, samples=3, detuning_spread=spread, **options)["v"]
+        assert v is not None and on._detuning_pattern is not None
+        assert torch.equal(on._detuning_pattern, spread * v)
+        assert off._detuning_pattern is None
+
+    # -- the static offsets ----------------------------------------------------------------
+
+    def test_one_atom_is_the_detuned_rabi_formula_at_the_drawn_offset(self) -> None:
+        """
+        The issue's check: one atom, ``γ = 0``, the option alone.  The feature
+        is ``f(Ω, Δ + σ_s v_0)`` exactly, ``f`` the detuned Rabi formula and
+        ``v_0`` the first (and only) draw from the seed, at every input: one
+        offset for every sample, with no average.  The nominal ``f(Ω, Δ)``
+        is more than 0.01 away at some input.
+        """
+        spread = 0.4 * OMEGA
+        feature_map = self.build(1, correlations=False, detuning_spread=spread, jitter_seed=41)
+        assert feature_map.jitter_samples is None
+        x = torch.tensor([[-3.0], [-1.0], [0.0], [0.5], [1.0], [3.0]], dtype=F64)
+        v = torch.randn((1,), generator=torch.Generator().manual_seed(41), dtype=F64)
+        delta = feature_map.encoding.detunings(x)[:, 0].tolist()
+        expected = [rabi(OMEGA, d + spread * float(v[0]), self.T) for d in delta]
+        features = feature_map.transform(x)[:, 0]
+        torch.testing.assert_close(features, torch.tensor(expected, dtype=F64), rtol=0, atol=1e-13)
+        nominal = torch.tensor([rabi(OMEGA, d, self.T) for d in delta], dtype=F64)
+        assert (features - nominal).abs().max().item() > 1e-2
+
+    def test_one_atom_draws_its_offset_after_every_other_block(self) -> None:
+        """
+        One atom with every option of #731, #889 and #896 on, ``K = 6``,
+        ``γ = 0``: the feature is
+        ``(1/K) Σ_k f(Ω (1 + s u)(1 + s_g g_k), Δ + σ_Δ w_k + σ_c c_k + σ_s v)``
+        with ``u, z, w, g, c, v`` drawn by hand in that order from one
+        generator.  An offset drawn first from the seed, in place of ``v``,
+        gives features more than 0.01 away.
+        """
+        samples, spread = 6, 0.4 * OMEGA
+        sigma, s, s_g, common = 0.2 * OMEGA, 0.1, 0.2, 0.25 * OMEGA
+        options: dict[str, Any] = {
+            "position_jitter": 0.3,
+            "detuning_jitter": sigma,
+            "rabi_spread": s,
+            "global_rabi_jitter": s_g,
+            "global_detuning_jitter": common,
+        }
+        feature_map = self.build(
+            1,
+            correlations=False,
+            **options,
+            detuning_spread=spread,
+            jitter_samples=samples,
+            jitter_seed=43,
+        )
+        drawn = drawn_global_noise(1, 43, samples=samples, detuning_spread=spread, **options)
+        u, w, g, c, v = (drawn[key] for key in "uwgcv")
+        assert u is not None and w is not None and g is not None and c is not None
+        assert v is not None
+        first = torch.randn((1,), generator=torch.Generator().manual_seed(43), dtype=F64)
+        x = torch.tensor([[-2.0], [0.0], [0.7], [2.0]], dtype=F64)
+        delta = feature_map.encoding.detunings(x)[:, 0].tolist()
+
+        def mean(offset: float, d: float) -> float:
+            return (
+                sum(
+                    rabi(
+                        OMEGA * (1 + s * float(u[0])) * (1 + s_g * float(g[k])),
+                        d + sigma * float(w[k, 0]) + common * float(c[k]) + spread * offset,
+                        self.T,
+                    )
+                    for k in range(samples)
+                )
+                / samples
+            )
+
+        features = feature_map.transform(x)[:, 0]
+        expected = torch.tensor([mean(float(v[0]), d) for d in delta], dtype=F64)
+        torch.testing.assert_close(features, expected, rtol=0, atol=1e-13)
+        drawn_first = torch.tensor([mean(float(first[0]), d) for d in delta], dtype=F64)
+        assert (features - drawn_first).abs().max().item() > 1e-2
+
+    def test_three_atoms_have_one_static_pattern(self) -> None:
+        """
+        Three atoms without interactions, ``γ = 0``: feature ``i`` is
+        ``f(Ω, Δ_i + σ_s v_i)`` and pair ``(i, j)`` the product ``f_i f_j``,
+        one product state for every shot, ``v = randn((N,))`` drawn by hand,
+        entry ``i`` for atom ``i``.  A reversed ``v`` fails.
+        """
+        spread = 0.3 * OMEGA
+        feature_map = self.build(interactions=False, detuning_spread=spread, jitter_seed=47)
+        x = inputs(4, 3, seed=72)
+        v = drawn_global_noise(3, 47, detuning_spread=spread)["v"]
+        assert v is not None
+        delta = feature_map.encoding.detunings(x)
+
+        def expected(pattern: torch.Tensor) -> torch.Tensor:
+            rows = []
+            for b in range(4):
+                f = [
+                    rabi(OMEGA, float(delta[b, i]) + spread * float(pattern[i]), self.T)
+                    for i in range(3)
+                ]
+                rows.append(f + [f[0] * f[1], f[0] * f[2], f[1] * f[2]])
+            return torch.tensor(rows, dtype=F64)
+
+        features = feature_map.transform(x)
+        torch.testing.assert_close(features, expected(v), rtol=0, atol=1e-13)
+        assert (features - expected(v.flip(0))).abs().max().item() > 1e-2
+
+    def test_over_seeds_one_atom_matches_the_gaussian_average_by_quadrature(self) -> None:
+        """
+        The pattern is static, so one map is one device and averages nothing:
+        the average over the Gaussian is the average over devices, ``M = 1000``
+        maps of one atom with seeds ``0, …, M − 1``.  ``E[f(Ω, Δ + σ_s W)]``
+        by quadrature at ``σ_s = Ω/2``; the standard error ``sd / √M`` (0.007
+        to 0.010 here) by the same quadrature, the tolerance 4 of them, and
+        ``f(Ω, Δ)`` more than 10 of them away (12 to 27 at these inputs).
+        """
+        devices, spread = 1000, 0.5 * OMEGA
+        x = torch.tensor([[-3.0], [-1.0], [1.0], [2.0]], dtype=F64)
+        total = torch.zeros(4, dtype=F64)
+        for seed in range(devices):
+            total += self.build(
+                1, correlations=False, detuning_spread=spread, jitter_seed=seed
+            ).transform(x)[:, 0]
+        features = total / devices
+        delta = PulseEncoding(1, omega=OMEGA).detunings(x)[:, 0].tolist()
+        for b, d in enumerate(delta):
+
+            def offset(w: float, d: float = d) -> float:
+                return rabi(OMEGA, d + spread * w, self.T)
+
+            mean, sd = gaussian_mean(offset)
+            error = sd / math.sqrt(devices)
+            assert abs(features[b].item() - mean) <= 4 * error
+            assert abs(rabi(OMEGA, d, self.T) - mean) > 10 * error
+
+    # -- with the other options ------------------------------------------------------------
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    def test_every_option_in_the_documented_order_with_k_solver_runs(
+        self, gamma: float, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        All six options with interactions: the mean over ``K`` realisations
+        chained by hand from ``u, z, w, g, c, v`` drawn in that order, the
+        static offsets the same in each, and still ``K`` solver runs per
+        chunk.  The states are the mixture the features are read from.
+        """
+        samples = 4
+        feature_map = self.build(
+            gamma=gamma,
+            **{**self.EVERY, "jitter_samples": samples, "jitter_seed": 23},
+            detuning_spread=0.3 * OMEGA,
+        )
+        x = inputs(5, 3, seed=73)
+        torch.testing.assert_close(
+            feature_map.transform(x), self.by_hand(feature_map, x), rtol=0, atol=1e-13
+        )
+        assert torch.equal(feature_map.transform(x), readout(feature_map.states(x), pairs=True))
+        calls = []
+        solver = feature_map_module.evolve
+
+        def spy(*args: Any, **kwargs: Any) -> torch.Tensor:
+            calls.append(args[0].shape[0])
+            return solver(*args, **kwargs)
+
+        monkeypatch.setattr(feature_map_module, "evolve", spy)
+        feature_map.transform(x, chunk_size=2)
+        assert calls == [2] * samples + [2] * samples + [1] * samples
+
+    def test_alone_it_evolves_one_register_per_chunk(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        With interactions and dephasing, the option alone: one Hamiltonian
+        with the offset detunings, chained by hand, and one solver run per
+        chunk, as without any option.
+        """
+        feature_map = self.build(gamma=0.5 * OMEGA, detuning_spread=0.3 * OMEGA, jitter_seed=37)
+        x = inputs(5, 3, seed=74)
+        torch.testing.assert_close(
+            feature_map.transform(x), self.by_hand(feature_map, x), rtol=0, atol=1e-13
+        )
+        calls = []
+        solver = feature_map_module.evolve
+
+        def spy(*args: Any, **kwargs: Any) -> torch.Tensor:
+            calls.append(args[0].shape[0])
+            return solver(*args, **kwargs)
+
+        monkeypatch.setattr(feature_map_module, "evolve", spy)
+        feature_map.transform(x, chunk_size=2)
+        assert calls == [2, 2, 1]
+
+    def test_the_global_drive_offsets_its_pattern_in_every_segment(self) -> None:
+        """
+        ``Δ_local h_i + σ_s v_i`` over every segment of a ramp, with levels:
+        the mean chained by hand, with position jitter and per-atom offsets;
+        and the square-pulse limit (``levels=None``, ``t_ramp = 0``) is the map
+        with a :class:`PulseEncoding` bit for bit.
+        """
+        noise: dict[str, Any] = {
+            "position_jitter": 0.3,
+            "detuning_jitter": 0.2 * OMEGA,
+            "detuning_spread": 0.3 * OMEGA,
+            "jitter_samples": 3,
+            "jitter_seed": 17,
+        }
+        ramped = self.build(
+            encoding=GlobalDrivePulseEncoding(
+                3, omega=OMEGA, levels=4, t_ramp=0.2 * self.T, n_ramp_segments=2
+            ),
+            gamma=0.5 * OMEGA,
+            **noise,
+        )
+        x = inputs(4, 3, seed=75)
+        torch.testing.assert_close(
+            ramped.transform(x), self.by_hand(ramped, x), rtol=0, atol=1e-13
+        )
+        square = self.build(
+            encoding=GlobalDrivePulseEncoding(3, omega=OMEGA, levels=None, t_ramp=0.0),
+            gamma=0.5 * OMEGA,
+            **noise,
+        )
+        pulse = self.build(gamma=0.5 * OMEGA, **noise)
+        assert torch.equal(square.transform(x), pulse.transform(x))
+
+    def test_without_interactions_the_features_do_not_depend_on_the_register(self) -> None:
+        """
+        Arm B of the benchmark: with every option but no interactions, two
+        registers of other shapes and spacings give the same features bit for
+        bit, equal to the realisations chained by hand (``v`` drawn after the
+        displacements, which are drawn but not used, so it is the pattern of
+        the map with interactions).
+        """
+        noise = {**self.EVERY, "position_jitter": 0.2, "detuning_spread": 0.3 * OMEGA}
+        x = inputs(4, 4, seed=76)
+        on_chain = self.build(4, register=chain(4), interactions=False, **noise)
+        on_ring = self.build(4, register=AtomRegister.ring(4, 7.0), interactions=False, **noise)
+        assert torch.equal(on_chain.transform(x), on_ring.transform(x))
+        torch.testing.assert_close(
+            on_chain.transform(x), self.by_hand(on_chain, x), rtol=0, atol=1e-13
+        )
+        pattern = self.build(4, register=chain(4), **noise)._detuning_pattern
+        assert pattern is not None and on_chain._detuning_pattern is not None
+        assert torch.equal(pattern, on_chain._detuning_pattern)
+
+    @pytest.mark.parametrize("readout_error", [None, (0.01, 0.08)])
+    def test_shots_are_drawn_from_the_state(
+        self, readout_error: tuple[float, float] | None
+    ) -> None:
+        feature_map = self.build(
+            readout_error=readout_error, detuning_spread=0.3 * OMEGA, jitter_seed=2
+        )
+        x = inputs(5, 3, seed=77)
+        estimates = feature_map.transform(x, shots=60, generator=torch.Generator().manual_seed(11))
+        assert torch.equal(
+            estimates, flipped_shots_reference(feature_map, x, 60, 11, readout_error)
+        )
+
+    # -- the config ------------------------------------------------------------------------
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    def test_the_config_round_trip_reproduces_the_draws(self, gamma: float) -> None:
+        """
+        Through JSON and under other global seeds: the same features and
+        states bit for bit, the option recorded, and another seed other
+        features.  Building leaves torch's global generator as it was.
+        """
+        feature_map = self.build(
+            gamma=gamma,
+            position_jitter=0.3,
+            detuning_jitter=0.25 * OMEGA,
+            detuning_spread=np.float64(0.37),
+            jitter_samples=3,
+            jitter_seed=31,
+        )
+        config = json.loads(json.dumps(feature_map.get_config()))
+        assert config["detuning_spread"] == 0.37
+        assert config["jitter_samples"] == 3 and config["jitter_seed"] == 31
+        x = inputs(4, 3, seed=78)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(1)
+            state = torch.random.get_rng_state()
+            rebuilt = RydbergFeatureMap(**config)
+            assert torch.equal(torch.random.get_rng_state(), state)
+        assert rebuilt.get_config() == config
+        assert torch.equal(rebuilt.transform(x), feature_map.transform(x))
+        assert torch.equal(rebuilt.states(x), feature_map.states(x))
+        other = RydbergFeatureMap(**{**config, "jitter_seed": 32})
+        assert (other.transform(x) - feature_map.transform(x)).abs().max().item() > 1e-4
+        assert type(feature_map.detuning_spread) is float
+        assert feature_map.detuning_spread == 0.37
+        assert "detuning_spread=0.37, readout_times" in repr(feature_map)
+        # The option alone: recorded with its seed and no K.
+        static = self.build(detuning_spread=0.37, jitter_seed=31)
+        config = json.loads(json.dumps(static.get_config()))
+        assert config["detuning_spread"] == 0.37 and config["jitter_seed"] == 31
+        assert config["jitter_samples"] is None and "rabi_spread" not in config
+        assert torch.equal(RydbergFeatureMap(**config).transform(x), static.transform(x))
+
+    # -- refusals --------------------------------------------------------------------------
+
+    def test_the_option_without_a_seed_is_refused(self) -> None:
+        with pytest.raises(ValueError) as error:
+            self.build(detuning_spread=0.37)
+        assert str(error.value) == (
+            "jitter_seed is required when detuning_spread > 0: the pattern of the atoms' "
+            "detuning offsets is drawn once, at construction, from jitter_seed, so that "
+            "get_config() fixes it; pass an integer, e.g. jitter_seed=0."
+        )
+
+    def test_the_option_alone_takes_no_realisations(self) -> None:
+        with pytest.raises(ValueError) as error:
+            self.build(detuning_spread=0.37, jitter_samples=4, jitter_seed=0)
+        assert str(error.value) == (
+            "jitter_samples is used only with position_jitter > 0, detuning_jitter > 0, "
+            "global_rabi_jitter > 0 or global_detuning_jitter > 0, the options averaged over "
+            "realisations; got jitter_samples=4 with position_jitter=0.0, detuning_jitter=0.0, "
+            "global_rabi_jitter=0.0 and global_detuning_jitter=0.0.  detuning_spread is one "
+            "static pattern, the same in every realisation, and is not averaged."
+        )
+
+    def test_both_static_patterns_take_no_realisations(self) -> None:
+        with pytest.raises(
+            ValueError,
+            match=r"global_detuning_jitter=0\.0\.  rabi_spread and "
+            r"detuning_spread are static patterns, the same in every "
+            r"realisation, and are not averaged\.$",
+        ):
+            self.build(rabi_spread=0.02, detuning_spread=0.37, jitter_samples=4, jitter_seed=0)
+
+    @pytest.mark.parametrize("value", [-0.1, math.nan, math.inf, "0.1", True, None])
+    def test_rejects_a_bad_value_naming_the_argument(self, value: Any) -> None:
+        with pytest.raises(ValueError, match="detuning_spread must be a finite number >= 0"):
+            self.build(detuning_spread=value, jitter_seed=0)
 
 
 #: The largest byte count of a tensor torch holds: it counts a tensor's bytes in

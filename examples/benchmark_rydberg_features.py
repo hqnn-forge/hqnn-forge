@@ -417,6 +417,13 @@ formulas are the model page's and are only referred to:
     library's ``global_detuning_jitter``, an offset common to
     the atoms, has no option here: no source gives a value for it
     ("Device realism").
+``--detuning-spread σ_s`` (#897)
+    Atom ``i`` detuned by ``Δ_i + σ_s v_i`` (rad/µs), ``v_i`` standard
+    normal, one static pattern drawn from :func:`jitter_seed` after every
+    other draw, the same in every shot, realisation, grid point and fold:
+    the spread of Δ over the array, which the source describes as fixed
+    (*Detuning spread*).  It takes no ``K``, but as the last draw it changes
+    with ``--jitter-samples`` and with the averaged options on.
 ``--encoding global-drive --levels L --t-ramp τ [--n-ramp-segments n]``
     ``Δ_i = Δ_local · h_i``, ``h_i = round(σ(x_i)(L − 1))/(L − 1)``,
     ``Δ_local = √3 Ω`` (*Encoding*), under a global trapezoid ``Ω(t)``
@@ -448,9 +455,14 @@ does ``--global-rabi-jitter`` (#896): recorded in the config only when on,
 and in every line's ``settings``, ``0.0`` without it.  A run under
 ``--device aquila`` from before #896 gets other configs and cache keys, as
 the preset sets it now; its pattern, displacements and offsets stay those of
-#889, since the global factors are drawn after them.  A
-line's ``evolution_time_us`` is the whole pulse, ``T + t_ramp`` with a
-ramp.
+#889, since the global factors are drawn after them.  So does
+``--detuning-spread`` (#897): recorded in the config only when on, and in
+every line's ``settings``, ``0.0`` without it.  A run under ``--device
+aquila`` from before #897 gets other features, configs and cache keys, as
+the preset sets it now; its Rabi-frequency pattern, displacements, offsets
+and global factors stay those of #896, since the detuning pattern is drawn
+after them.  A line's ``evolution_time_us`` is the whole pulse,
+``T + t_ramp`` with a ramp.
 
 **Arm B keeps its definition**: the map of arm A with the same encoding,
 detection error and jitter (the jitter seed included), and
@@ -484,6 +496,9 @@ atoms' inputs, "Pair correlations"), which still holds:
   The global factor of ``--global-rabi-jitter`` (#896) scales every
   ``Ω (1 + s u_i)`` of a realisation alike, which keeps ``H_k`` a sum of
   single-atom terms, and is drawn after the offsets, so it is arm A's too.
+  So are the static offsets of ``--detuning-spread`` (#897): ``σ_s v_i``
+  adds to atom ``i``'s detuning alone, and ``v`` is drawn last, after the
+  displacements arm B draws and does not use.
 * *The detection error acts per atom*: ``p01 + c ⟨n_i⟩`` is a function of
   ``⟨n_i⟩`` alone.
 
@@ -512,9 +527,11 @@ reused.  The ``K`` displacement patterns (and detuning offsets and global
 factors) are therefore common to the grid points and the folds of a run, and
 the Monte
 Carlo error of ``ρ̄`` (of order ``1/√K``) is common to them as well and not
-in the fold spread; ``K``, not the folds, controls it.  So is the
-Rabi-frequency pattern of ``--rabi-spread``: a run is one device, and
-another ``--seed`` is another.  It is recorded in ``seeds["jitter_seed"]`` and in
+in the fold spread; ``K``, not the folds, controls it.  So are the
+Rabi-frequency pattern of ``--rabi-spread`` and the detuning pattern of
+``--detuning-spread``: a run is one device, and another ``--seed`` is
+another (and, for the detuning pattern, which is drawn last, another
+``--jitter-samples`` too).  It is recorded in ``seeds["jitter_seed"]`` and in
 ``feature_map["config"]["jitter_seed"]``.
 
 **Device limits.**  Every map of a global drive is checked with
@@ -569,7 +586,8 @@ the same grid point without ``--device``.
 **The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
 every value the model page documents for the device: the detection error
 ``(0.01, 0.08)``; ``σ = 0.2`` µm; ``σ_Δ = 0.18`` rad/µs and ``s = 0.02``
-(#889); ``s_g = 0.008`` (#896); ``global-drive`` with ``t_ramp`` the longer
+(#889); ``s_g = 0.008`` (#896); ``σ_s = 0.37`` rad/µs (#897);
+``global-drive`` with ``t_ramp`` the longer
 of the edge at the slew bound, ``Ω/400`` µs rounded up to ``10⁻⁴`` µs
 (:func:`ramp_at_slew_bound`), and Aquila's 0.05 µs between two waveform
 points (#836), which binds at every ``Ω <= 15.8`` rad/µs: ``0.05`` µs, a
@@ -596,9 +614,18 @@ its factors share the same ``K`` realisations.  No source gives the share
 of the 0.18 rad/µs that is common to the atoms (the laser's, against each
 atom's Doppler shift, §1.4), so the preset sets no ``global_detuning_jitter``
 and keeps drawing the 0.18 rad/µs per atom, as before; splitting it would
-need a figure nobody measured.  A run that wants the preset of before #889
-or #896 gives its options without ``--device``, which then does not check
-the device's limits.  It still requires ``--levels``, as
+need a figure nobody measured.  **Why it sets ``σ_s``** (decided in #897):
+the datasheet gives the RMS detuning inhomogeneity over the user region,
+0.37 rad/µs, as a row of its own (§1.5), from the "imperfect holography of
+the Rydberg lasers" that also makes the Rabi frequency differ across the
+array (§1.4), so it is a documented value of the device, of the same kind
+as the 0.02 the preset already sets, and the preset sets it.  It adds no
+solver run: the pattern is static.  The row after it, the 0.63 rad/µs
+"Systematic error in global detuning from specified value", is not set: it
+is common to the atoms and a fixed error of unknown sign, not a spread
+(*Detuning spread* in ``docs/rydberg-model.md``).  A run that wants the
+preset of before #889, #896 or #897 gives its options without ``--device``,
+which then does not check the device's limits.  It still requires ``--levels``, as
 above, and ``--jitter-samples``: ``K`` is the number of Monte Carlo
 realisations, a numerical choice like ``levels`` is a resolution nobody
 verified, not a value of the device.  The pulse is the same at every grid
@@ -720,11 +747,29 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   the same count as with ``s_g = 0`` at every grid point of ``γ/Ω`` 0.1, 1
   and 10 and every ``random_state`` from 0 to 9, so the counts and ranges
   of the item above hold with it.
+* *The option of #897.*  The preset adds ``σ_s = 0.37`` rad/µs, drawn last,
+  so the other draws of a seed are those of the item above.  Re-measured
+  with and without it, every other option of the preset on, ``σ = 0.2`` µm
+  (``K = 2``) and ``--correlations``, on inputs of
+  ``np.random.default_rng(0)`` (other inputs than the items above): the
+  error of ``n`` segments at ``γ = 0`` over the default grid, on 64 random
+  inputs in ``(−π, π)``, was 1.36e-4 at 16 and 3.40e-5 at 32 (1.33e-4 and
+  3.34e-5 with ``σ_s = 0``), so 32 is still the first power of two within
+  ``tol``; on 14 random inputs and two at the bounds the features at 200
+  steps were off the Richardson value of 3200 and 6400 by at most 3.7e-7,
+  2.3e-6 and 5.07e-5 at ``γ/Ω`` 0.1, 1 and 10 over the whole grid (3.8e-7,
+  2.3e-6 and 5.07e-5 with ``σ_s = 0``; a third of ``|F_100 − F_200|`` gave
+  the same to three digits), and the two errors together stay below
+  ``1e-4`` (``3.40e-5 + 5.07e-5``).  ``step_count(X, tol=1e-4)`` in arm A
+  returned the same count with and without ``σ_s`` at every grid point of
+  ``γ/Ω`` 0.1, 1 and 10 and every ``random_state`` from 0 to 9 (210
+  counts, 512 to 768 at ``V/Ω = 10``, 1024 to 1536 at 30 and 3072 to 4608
+  at 100), so the counts and ranges above hold with it.
 
 **Cost.**  Position jitter evolves arm A ``K`` times (not arm B); detuning
 jitter and the global Rabi-frequency jitter evolve both arms ``K`` times,
 the same ``K`` realisations as the position jitter's when it is on, and the
-Rabi-frequency spread costs nothing.  The ramp evolves
+Rabi-frequency and detuning spreads cost nothing.  The ramp evolves
 each register through ``2n + 1`` segments, 65 instead of one for the preset,
 with ``n_steps`` steps on the plateau and fewer on each edge segment when
 ``γ > 0``: ``200 + 64 · 2 = 328`` steps for the preset instead of the square
@@ -733,9 +778,8 @@ pulse's 200, and 65 eigendecompositions instead of one.
 **Not pooled.**  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
 refuse a row whose lines differ in the detection error, the jitter
 (``σ`` or ``K``), the encoding, the detuning jitter, the Rabi-frequency
-spread or the global Rabi-frequency jitter (:func:`feature_realism`), as
-they refuse lines measured
-differently.
+spread, the global Rabi-frequency jitter or the detuning spread
+(:func:`feature_realism`), as they refuse lines measured differently.
 
 Readout times
 -------------
@@ -1852,6 +1896,9 @@ AQUILA_RABI_SPREAD: Final = 0.02
 #: Aquila's RMS relative shot-to-shot variance in the Rabi frequency (Wurtz et al. 2023, §1.5),
 #: a fluctuation of the global Ω: *Hardware realism* in ``docs/rydberg-model.md`` (#896).
 AQUILA_GLOBAL_RABI_JITTER: Final = 0.008
+#: Aquila's RMS detuning inhomogeneity over the user region, in rad/µs (Wurtz et al. 2023,
+#: §1.5), a static pattern: *Hardware realism* in ``docs/rydberg-model.md`` (#897).
+AQUILA_DETUNING_SPREAD: Final = 0.37
 #: Shots per sample of the Aquila preset: "about 100 shots are typical" (*Hardware realism*).
 AQUILA_SHOTS: Final = 100
 #: Segments per edge of the Aquila preset's ramp ("Device realism", *Step counts*): the
@@ -1952,6 +1999,10 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
       variance in the Rabi frequency" (§1.5; #896), a fluctuation of the
       global Ω; the map's ``global_detuning_jitter`` is not set, since no
       source splits the 0.18 rad/µs between the atoms and the laser;
+    * ``detuning_spread``: ``0.37`` rad/µs, its "RMS detuning inhomogeneity
+      over the user region" (§1.5; #897), a static pattern; the
+      "Systematic error in global detuning from specified value", 0.63
+      rad/µs, is not set, since it is neither a spread nor of known sign;
     * ``encoding``: ``"global-drive"`` with ``t_ramp`` the longer of the
       edge at the slew bound, :func:`ramp_at_slew_bound` of Ω and
       ``omega_slew_max`` = 400 rad/µs², and ``min_time_step``, the 0.05 µs
@@ -1986,6 +2037,7 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
         "detuning_jitter": AQUILA_DETUNING_JITTER,
         "rabi_spread": AQUILA_RABI_SPREAD,
         "global_rabi_jitter": AQUILA_GLOBAL_RABI_JITTER,
+        "detuning_spread": AQUILA_DETUNING_SPREAD,
         "encoding": "global-drive",
         "t_ramp": max(ramp_at_slew_bound(omega, limits.omega_slew_max), limits.min_time_step),
         "n_ramp_segments": AQUILA_RAMP_SEGMENTS,
@@ -2095,6 +2147,11 @@ class Settings:
         realisation ``k`` driven at ``Ω (1 + s u_i)(1 + s_g g_k)``, one
         ``g_k`` for the array, drawn from :func:`jitter_seed` and averaged
         over the same ``K`` realisations.
+    detuning_spread:
+        ``σ_s`` in rad/µs, a finite number ``>= 0`` (default ``0.0``: off),
+        the map's option of the same name (#897): one static pattern
+        ``Δ_i + σ_s v_i`` of the atoms' detunings, drawn from
+        :func:`jitter_seed` after every other draw, and not averaged.
     encoding:
         A value of :data:`ENCODINGS`: ``"square"`` (default,
         :class:`~hqnn_forge.rydberg.PulseEncoding`) or ``"global-drive"``
@@ -2213,6 +2270,7 @@ class Settings:
     detuning_jitter: float = 0.0
     rabi_spread: float = 0.0
     global_rabi_jitter: float = 0.0
+    detuning_spread: float = 0.0
     encoding: str = "square"
     levels: int | str | None = None
     t_ramp: float | None = None
@@ -2407,6 +2465,7 @@ class Settings:
             ("detuning_jitter", "rad/µs"),
             ("rabi_spread", "dimensionless"),
             ("global_rabi_jitter", "dimensionless"),
+            ("detuning_spread", "rad/µs"),
         ):
             value = getattr(self, name)
             if not (
@@ -3122,7 +3181,7 @@ def run_seeds(random_state: int) -> dict[str, int]:
 def jitter_seed(random_state: int) -> int:
     """
     The seed of the map's draws (displacements, detuning offsets, Rabi-frequency
-    pattern, global Rabi-frequency factors): a fourth seed of the run.
+    pattern, global Rabi-frequency factors, detuning pattern): a fourth seed of the run.
 
     The fourth child of the seed sequence ``[random_state, 2^16]`` whose first
     three children are :func:`run_seeds`: ``spawn`` numbers its children
@@ -3609,9 +3668,11 @@ def feature_map(
     same realisations), and with ``settings.rabi_spread`` it drives the atoms
     at one static pattern of Rabi frequencies, from the same seed (#889);
     with ``settings.global_rabi_jitter`` it scales the Ω of every atom of
-    each of the same realisations by ``1 + s_g g_k`` (#896); without them
-    the map is the one of every run before #775, argument for argument (a
-    map without the options of #889 and #896 is passed none of them).
+    each of the same realisations by ``1 + s_g g_k`` (#896); with
+    ``settings.detuning_spread`` it offsets the atoms' detunings by one static
+    pattern ``σ_s v_i``, from the same seed (#897); without them the map is
+    the one of every run before #775, argument for argument (a map without
+    the options of #889, #896 and #897 is passed none of them).
     With ``settings.readout_times`` it reads at each of them (#804); without,
     ``readout_times=None``, which its ``get_config()`` leaves out, is the map
     of before #805.  ``correlations`` is ``settings.correlations`` (#820),
@@ -3630,6 +3691,8 @@ def feature_map(
         jitter["rabi_spread"] = settings.rabi_spread
     if settings.global_rabi_jitter > 0:
         jitter["global_rabi_jitter"] = settings.global_rabi_jitter
+    if settings.detuning_spread > 0:
+        jitter["detuning_spread"] = settings.detuning_spread
     if jitter:
         jitter["jitter_samples"] = settings.jitter_samples
         jitter["jitter_seed"] = jitter_seed(settings.random_state)
@@ -5242,6 +5305,7 @@ def run_dataset(
         settings.detuning_jitter,
         settings.rabi_spread,
         settings.global_rabi_jitter,
+        settings.detuning_spread,
     )
     if any(value > 0 for value in drawing):
         run["jitter_seed"] = jitter_seed(settings.random_state)
@@ -5603,14 +5667,14 @@ def _check_one_measurement(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, 
 
 
 #: :func:`feature_realism`: ``(readout_error, position_jitter, jitter_samples, encoding,
-#: detuning_jitter, rabi_spread, global_rabi_jitter)``.
-Realism = tuple[Any, Any, Any, Any, Any, Any, Any]
+#: detuning_jitter, rabi_spread, global_rabi_jitter, detuning_spread)``.
+Realism = tuple[Any, Any, Any, Any, Any, Any, Any, Any]
 
 
 def feature_realism(record: Mapping[str, Any]) -> Realism:
     """
     The device model of a line's features: ``(readout_error, position_jitter, jitter_samples,
-    encoding, detuning_jitter, rabi_spread, global_rabi_jitter)``.
+    encoding, detuning_jitter, rabi_spread, global_rabi_jitter, detuning_spread)``.
 
     Read from the map's settings in the line's ``feature_map``
     (``feature_map["config"]``, the map's ``get_config()`` or arm D's
@@ -5627,16 +5691,18 @@ def feature_realism(record: Mapping[str, Any]) -> Realism:
     * ``detuning_jitter``, ``rabi_spread``: ``σ_Δ`` in rad/µs and ``s``, or
       ``0.0`` each without them (#889); appended after the first four, so
       those are the entries of before;
-    * ``global_rabi_jitter``: ``s_g``, or ``0.0`` without it (#896),
+    * ``global_rabi_jitter``: ``s_g``, or ``0.0`` without it (#896);
+    * ``detuning_spread``: ``σ_s`` in rad/µs, or ``0.0`` without it (#897),
       appended last.
 
     **A key the line does not have is the model without the option**, unlike
     the ``not recorded`` of :func:`feature_measurement`: a line written
     before the map had the option (``readout_error`` #730, the jitter #731,
     the global drive #732, the detuning jitter and Rabi-frequency spread
-    #889, the global Rabi-frequency jitter #896) was computed without it,
-    arm D records ``readout_error`` only with one, and the map records the
-    options of #889 and #896 only when they are on.
+    #889, the global Rabi-frequency jitter #896, the detuning spread #897)
+    was computed without it, arm D records ``readout_error`` only with one,
+    and the map records the options of #889, #896 and #897 only when they
+    are on.
     So a line without the keys and a line with their defaults have the same
     value.  The jitter's seed is left out:
     another ``--seed`` draws other displacements of the same model, as it
@@ -5665,6 +5731,7 @@ def feature_realism(record: Mapping[str, Any]) -> Realism:
         config.get("detuning_jitter", 0.0),
         config.get("rabi_spread", 0.0),
         config.get("global_rabi_jitter", 0.0),
+        config.get("detuning_spread", 0.0),
     )
 
 
@@ -5674,10 +5741,10 @@ def realism_text(value: Realism) -> str:
 
     ``readout_error [0.01, 0.08], position_jitter 0.2, jitter_samples 8,
     encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32,
-    detuning_jitter 0.18, rabi_spread 0.02, global_rabi_jitter 0.008``; ``none`` for a
-    readout without error, a ``K`` not given or no pulse.
+    detuning_jitter 0.18, rabi_spread 0.02, global_rabi_jitter 0.008, detuning_spread
+    0.37``; ``none`` for a readout without error, a ``K`` not given or no pulse.
     """
-    error, sigma, count, pulse, delta_sigma, spread, fluctuation = value
+    error, sigma, count, pulse, delta_sigma, spread, fluctuation, offsets = value
     if isinstance(pulse, tuple):
         kind, levels, t_ramp, segments = pulse
         levels_text = CONTINUOUS if levels is None else levels
@@ -5691,7 +5758,7 @@ def realism_text(value: Realism) -> str:
         f"readout_error {'none' if error is None else list(error)}, position_jitter "
         f"{sigma:g}, jitter_samples {'none' if count is None else count}, encoding {pulse_text}, "
         f"detuning_jitter {delta_sigma:g}, rabi_spread {spread:g}, "
-        f"global_rabi_jitter {fluctuation:g}"
+        f"global_rabi_jitter {fluctuation:g}, detuning_spread {offsets:g}"
     )
 
 
@@ -5729,7 +5796,8 @@ def _check_one_realism(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]
     raise ValueError(
         f"dataset {dataset!r}{label} has lines of {len(first)} device models (readout_error, "
         f"position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
-        f"global_rabi_jitter) in row {row}: {found_text} (rows with more than one: "
+        f"global_rabi_jitter, detuning_spread) in row {row}: {found_text} (rows with more "
+        "than one: "
         f"{len(mixed)} of {len(per_row)}).  "
         "Its mean and spread would pool lines whose features come from different models; "
         "summarise each run's lines on their own."
@@ -6009,7 +6077,7 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
         ``(measurement, shots, shot_stream)`` (:func:`_check_one_measurement`),
         in :func:`feature_realism`, ``(readout_error, position_jitter,
         jitter_samples, encoding, detuning_jitter, rabi_spread,
-        global_rabi_jitter)``
+        global_rabi_jitter, detuning_spread)``
         (:func:`_check_one_realism`), in
         :func:`feature_readout`, ``readout_times`` (:func:`_check_one_readout`),
         in :func:`feature_pulse`, ``(omega_t, T)`` (:func:`_check_one_pulse`),
@@ -6296,6 +6364,7 @@ def _realism(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict[
         "global_rabi_jitter": (
             0.0 if args.global_rabi_jitter is None else args.global_rabi_jitter
         ),
+        "detuning_spread": 0.0 if args.detuning_spread is None else args.detuning_spread,
         "encoding": "square" if args.encoding is None else args.encoding,
         "levels": args.levels,
         "t_ramp": args.t_ramp,
@@ -6310,6 +6379,7 @@ def _realism(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict[
         "detuning_jitter": args.detuning_jitter,
         "rabi_spread": args.rabi_spread,
         "global_rabi_jitter": args.global_rabi_jitter,
+        "detuning_spread": args.detuning_spread,
         "encoding": args.encoding,
         "t_ramp": args.t_ramp,
         "n_ramp_segments": args.n_ramp_segments,
@@ -6349,7 +6419,8 @@ def _parser() -> argparse.ArgumentParser:
             "only --out, --cache-dir, --no-cache, --seed, --standardise/--no-standardise, "
             "--max-separation-rows, --separation-seed, --geometry, --grid-cols, the device "
             "options (--readout-error, --position-jitter, --jitter-samples, "
-            "--detuning-jitter, --rabi-spread, --global-rabi-jitter, --encoding, "
+            "--detuning-jitter, --rabi-spread, --global-rabi-jitter, --detuning-spread, "
+            "--encoding, "
             "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t, --readout-times, "
             "--correlations and --arms (to add A-hybrid and B-hybrid) still apply"
         ),
@@ -6513,6 +6584,17 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--detuning-spread",
+        type=float,
+        default=None,
+        metavar="SIGMA_S",
+        help=(
+            "standard deviation in rad/µs of the atoms' detuning offsets, one static pattern "
+            "Delta_i + SIGMA_S v_i drawn from the run's seed after its other draws and the same "
+            "in every shot; omit for none (0)"
+        ),
+    )
+    parser.add_argument(
         "--encoding",
         choices=ENCODINGS,
         default=None,
@@ -6553,7 +6635,7 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "preset of a device's documented values: aquila sets --readout-error 0.01 0.08, "
             "--position-jitter 0.2, --detuning-jitter 0.18, --rabi-spread 0.02, "
-            "--global-rabi-jitter 0.008, --encoding "
+            "--global-rabi-jitter 0.008, --detuning-spread 0.37, --encoding "
             "global-drive with --t-ramp the longer of the "
             "slew bound (Omega/400, rounded up to 1e-4 µs) and the 0.05 µs between two "
             "waveform points, which is 0.05 µs at every Omega <= 15.8 (Omega/250 before "

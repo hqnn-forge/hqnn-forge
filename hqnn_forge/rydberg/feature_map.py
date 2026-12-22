@@ -24,8 +24,9 @@ adds a random offset to each ``Δ_i`` in each of the same ``K`` realisations,
 and ``rabi_spread`` gives each atom its own, fixed ``Ω_i`` (see *Shot-to-shot
 detuning and the Rabi-frequency spread*); ``global_rabi_jitter`` and
 ``global_detuning_jitter`` scale Ω and offset Δ of the whole array in each
-realisation (see *Global shot-to-shot fluctuations*), and *The draws* gives
-the order in which all of them are drawn.  With a
+realisation (see *Global shot-to-shot fluctuations*); ``detuning_spread``
+gives each atom its own, fixed offset of Δ (see *The detuning spread*), and
+*The draws* gives the order in which all of them are drawn.  With a
 :class:`GlobalDrivePulseEncoding` the first step quantises the pattern,
 ``Δ_i = Δ_local · h_i``, and Ω ramps up and down over ``T + t_ramp`` with
 the pulse area ``ΩT`` kept (see *A device-compatible pulse*).  With
@@ -473,6 +474,83 @@ terms, so feature ``i`` depends on ``x_i``, ``u_i``, ``w[:, i]``, ``g`` and
 inputs.  :meth:`RydbergFeatureMap.step_count` takes its spreads ``W`` from
 every realisation's Hamiltonian, with these factors and offsets.
 
+The detuning spread
+-------------------
+A static pattern of detuning offsets over the array (#897), off by default:
+the detuning's counterpart of ``rabi_spread``.  With
+``detuning_spread=σ_s`` (rad/µs, ``>= 0``) atom ``i`` of realisation ``k``
+has the detuning::
+
+    Δ_i^(k) = Δ_i(x_i) + σ_Δ w_ki + σ_c c_k + σ_s v_i,        v_i ~ N(0, 1)
+
+with one ``v_i`` per atom, drawn once, the same in every shot, realisation,
+segment of the drive (ramps included) and readout time, computed as
+``((Δ_i(x_i) + σ_Δ w_ki) + σ_c c_k) + σ_s v_i`` with each term left out when
+its option is off.  ``Δ_i(x_i)`` is the encoding's, ``Δ_max σ(x_i)`` or the
+quantised ``Δ_local h_i``, and the offset enters ``H`` as Δ does,
+``−Δ_i^(k) n_i``: atom ``i`` is ``σ_s v_i`` farther from the laser's
+resonance than programmed (closer for ``v_i < 0``), and the offset may leave
+``[0, Δ_max]``, as the device's error, not a setting of the program.  The
+units are those of the datasheet's figure, an RMS of Δ in rad/µs, so ``σ_s``
+is the standard deviation of the offsets over the array with no factor of
+``2π``.
+
+**The pattern is static** (the issue's model, and that of the source).
+Wurtz et al. (2023), §1.4 (*Inhomogeneity*): "Due to imperfect holography
+of the Rydberg lasers, the Rabi frequency and detuning may be slightly
+different across the 2D array", one sentence for both, and the datasheet
+(§1.5) gives the detuning's as a row of its own, ``⟨δΔ²⟩^(1/2) = 0.37``
+rad/µs, the "RMS detuning inhomogeneity over the user region", apart from
+the "RMS shot-to-shot variance in the detuning", 0.18 rad/µs
+(``detuning_jitter``), as the "RMS relative Rabi frequency inhomogeneity
+over the user region", 0.02 (``rabi_spread``), stands apart from the
+"RMS relative shot-to-shot variance in the Rabi frequency", 0.008
+(``global_rabi_jitter``).  So ``σ_s`` is the inhomogeneity, 0.37 rad/µs on
+Aquila, modelled as ``rabi_spread`` models its twin: one map is one device,
+``ρ̄`` averages over the other effects only, and another ``jitter_seed``
+draws another device; the source gives an RMS and no correlation length,
+so the ``v_i`` are independent per atom.
+
+**The systematic error of the global detuning is not part of it** (decided
+in #897).  The datasheet's next row, ``δΔ = 0.63`` rad/µs, is the
+"Systematic error in global detuning from specified value" (§1.5):
+
+* it is *global*, an error of the one detuning the laser applies to the
+  whole array (§1.3: Δ "sets how off resonant the global Rabi drive is"),
+  so it is the same for every atom and is no difference between atoms; a
+  share of it in ``v_i`` would make the atoms' shares independent, as an
+  inhomogeneity is and a common offset is not;
+* it is *systematic*: a fixed deviation from the value programmed, written
+  ``δΔ`` where the rows of a spread write ``⟨δ…²⟩^(1/2)`` and name an RMS,
+  so the datasheet gives its size and neither its sign nor a distribution,
+  and a normal draw of it would add both.
+
+A fixed error common to all atoms is ``Δ_i(x_i) + δ`` for one ``δ`` of
+unknown sign; it is not modelled.
+
+For one atom without dephasing and without the averaged options the
+feature is ``f(Ω (1 + s u), Δ + σ_s v)`` exactly, ``f`` the detuned Rabi
+formula above, with no Monte Carlo error; its average over devices (over
+seeds) is ``E[f(Ω (1 + s u), Δ + σ_s W)]``, ``W`` standard normal.
+
+**Drawn last.**  ``v`` is the last block of *The draws*, so turning
+``σ_s`` on leaves every other draw of a seed as it was: the same pattern
+``u``, displacements, offsets and global fluctuations, with and without
+it.  Unlike ``u``, ``v`` therefore depends on ``K`` and on which averaged
+options are on, which draw before it: another ``K``, or another set of
+averaged options, draws another detuning pattern from the same seed.  The
+pattern is the same in every realisation and adds no solver run: with
+``σ_s`` alone the map evolves one Hamiltonian per chunk, as without any
+option, and ``jitter_samples`` is refused, as for ``rabi_spread`` alone.
+The seed is required.  ``σ_s = 0`` draws nothing and leaves every
+Hamiltonian as it was, so the map is the one without the option bit for
+bit, with and without the options above, and
+:meth:`RydbergFeatureMap.get_config` records ``detuning_spread`` only when
+it is above 0.  **Without interactions** feature ``i`` depends on ``x_i``,
+``u_i``, ``w[:, i]``, ``g``, ``c`` and ``v_i`` only, so not on the
+positions.  :meth:`RydbergFeatureMap.step_count` takes its spreads ``W``
+from every realisation's Hamiltonian, with the static offsets.
+
 The draws
 ---------
 **The one statement of the order.**  Everything random of the map is drawn
@@ -490,15 +568,18 @@ all ``float64``:
 4. ``g = randn((K,))``: ``g[k]`` the global Rabi-frequency fluctuation of
    realisation ``k`` (``global_rabi_jitter``);
 5. ``c = randn((K,))``: ``c[k]`` the global detuning offset of realisation
-   ``k`` (``global_detuning_jitter``).
+   ``k`` (``global_detuning_jitter``);
+6. ``v = randn((N,))``: ``v[i]`` the static detuning offset of atom ``i``
+   (``detuning_spread``).
 
 Realisation ``k`` takes row ``k`` of every block drawn: the register
 ``positions + σ z[k]`` (the register itself without position jitter or
 interactions), the offsets ``σ_Δ w[k]``, the factor ``1 + s_g g[k]`` and the
-offset ``σ_c c[k]``; every realisation has the factors ``1 + s u``.  So the
+offset ``σ_c c[k]``; every realisation has the factors ``1 + s u`` and the
+offsets ``σ_s v``.  So the
 map evolves ``K`` realisations per chunk with any options on, not a product
 of counts.  **A new option appends its block after the last one**, so a
-config without it draws what it drew before.  The order keeps four things:
+config without it draws what it drew before.  The order keeps five things:
 
 * the displacements are the first block whenever ``s = 0``, so a config from
   before #889 draws the displacements it drew then;
@@ -509,7 +590,12 @@ config without it draws what it drew before.  The order keeps four things:
   them, as the benchmark's arms A and B need;
 * ``g`` and ``c`` (#896) come after the blocks of #889, so a config with
   ``s_g = σ_c = 0``, every config from before #896 among them, draws the
-  ``u``, ``z`` and ``w`` it drew then.
+  ``u``, ``z`` and ``w`` it drew then;
+* ``v`` (#897) comes after ``g`` and ``c``, so a config with ``σ_s = 0``,
+  every config from before #897 among them, draws the ``u``, ``z``, ``w``,
+  ``g`` and ``c`` it drew then, and turning ``σ_s`` on changes none of them.
+  The price is that ``v``, unlike ``u``, depends on ``K`` and on the
+  averaged options on (*The detuning spread*).
 
 A device-compatible pulse
 -------------------------
@@ -1799,11 +1885,12 @@ class RydbergFeatureMap:
     jitter_seed:
         The seed everything random of the map is drawn from, once, at
         construction (the Rabi-frequency pattern, the displacements, the
-        detuning offsets and the global fluctuations, in the order of *The
-        draws* in the module docstring), an integer in ``[0, 2^64)``.
-        Required when ``position_jitter``, ``detuning_jitter``,
-        ``rabi_spread``, ``global_rabi_jitter`` or ``global_detuning_jitter``
-        is above 0 and refused when all five are 0: there is no unseeded
+        detuning offsets, the global fluctuations and the detuning pattern,
+        in the order of *The draws* in the module docstring), an integer in
+        ``[0, 2^64)``.  Required when ``position_jitter``,
+        ``detuning_jitter``, ``rabi_spread``, ``global_rabi_jitter``,
+        ``global_detuning_jitter`` or ``detuning_spread`` is above 0 and
+        refused when all six are 0: there is no unseeded
         draw, so ``get_config()`` fixes the draws, a map rebuilt from it
         draws the same ones, and building the map takes nothing from torch's
         global generator.
@@ -1854,6 +1941,15 @@ class RydbergFeatureMap:
         ``detuning_jitter``'s own offsets (the laser's share of the
         shot-to-shot detuning, which no source gives a figure for: see
         *Global shot-to-shot fluctuations*).
+    detuning_spread:
+        ``σ_s`` in rad/µs, a finite number ``>= 0``.  ``0.0`` (default): the
+        detunings are the encoding's.  ``σ_s > 0``: atom ``i`` has
+        ``Δ_i + σ_s v_i`` with a standard normal ``v_i`` drawn once from
+        ``jitter_seed``, after every other draw, a **static** pattern, the
+        same in every shot and realisation and not averaged (the detuning
+        inhomogeneity over the array; Aquila: ``σ_s = 0.37`` rad/µs, Wurtz
+        et al. 2023, §1.5; see *The detuning spread* in the module
+        docstring).  It takes no ``jitter_samples``.
 
     Attributes
     ----------
@@ -1880,6 +1976,8 @@ class RydbergFeatureMap:
         ``register`` stays the undisplaced one.
     global_rabi_jitter, global_detuning_jitter
         ``s_g`` and ``σ_c`` in rad/µs, read-only, each a ``float``.
+    detuning_spread : float
+        ``σ_s`` in rad/µs, read-only.
 
     Raises
     ------
@@ -1900,14 +1998,14 @@ class RydbergFeatureMap:
         ``gamma > 0``; if
         ``readout_error`` is neither ``None`` nor a pair of numbers in
         ``[0, 1]``; if ``position_jitter``, ``detuning_jitter``,
-        ``rabi_spread``, ``global_rabi_jitter`` or ``global_detuning_jitter``
-        is not a finite number ``>= 0``, ``jitter_samples``
-        not an integer ``>= 1`` or above its bound (see ``jitter_samples``)
-        or ``jitter_seed`` not an integer in
+        ``rabi_spread``, ``global_rabi_jitter``, ``global_detuning_jitter``
+        or ``detuning_spread`` is not a finite number ``>= 0``,
+        ``jitter_samples`` not an integer ``>= 1`` or above its bound (see
+        ``jitter_samples``) or ``jitter_seed`` not an integer in
         ``[0, 2^64)``, or either of the two is missing where an option
         requires it or given where none does (``jitter_samples`` with
         ``position_jitter``, ``detuning_jitter``, ``global_rabi_jitter`` or
-        ``global_detuning_jitter``, ``jitter_seed`` with any of the five); if
+        ``global_detuning_jitter``, ``jitter_seed`` with any of the six); if
         a displaced register has a coupling that is not finite (the message
         names the realisation), the Rabi-frequency pattern draws a factor
         ``1 + s u_i <= 0`` (the message names the atom) or the global
@@ -1986,6 +2084,7 @@ class RydbergFeatureMap:
         rabi_spread: float = 0.0,
         global_rabi_jitter: float = 0.0,
         global_detuning_jitter: float = 0.0,
+        detuning_spread: float = 0.0,
     ) -> None:
         # Imported here: hqnn_forge.noise imports PennyLane, which the rest of
         # hqnn_forge.rydberg does not need.
@@ -2035,10 +2134,11 @@ class RydbergFeatureMap:
         self._global_detuning_jitter = _non_negative_number(
             global_detuning_jitter, "global_detuning_jitter"
         )
+        self._detuning_spread = _non_negative_number(detuning_spread, "detuning_spread")
         self._jitter_samples, self._jitter_seed = self._draw_settings(jitter_samples, jitter_seed)
         drawn = self._draw()
         self._rabi_factors, self._jitter_registers, self._detuning_offsets = drawn[:3]
-        self._global_rabi_factors, self._global_offsets = drawn[3:]
+        self._global_rabi_factors, self._global_offsets, self._detuning_pattern = drawn[3:]
         t_ramp = encoding.t_ramp if isinstance(encoding, GlobalDrivePulseEncoding) else 0.0
         self._readout_times = _readout_times(readout_times, self.evolution_time, t_ramp)
         self._programs = tuple(self._program(t) for t in self._times())
@@ -2050,10 +2150,12 @@ class RydbergFeatureMap:
         ``K`` with an option averaged over realisations (``position_jitter``,
         ``detuning_jitter``, ``global_rabi_jitter``,
         ``global_detuning_jitter``) and only then; the seed with any option
-        that draws (those four and ``rabi_spread``) and only then (*The
-        draws* in the module docstring).  A missing value names the first
-        option on, in that order.  ``K`` is bounded by the largest tensor
-        :meth:`_draw` draws with ``K`` rows (#884).
+        that draws (those four and the static ``rabi_spread`` and
+        ``detuning_spread``) and only then (*The draws* in the module
+        docstring).  A missing value names the first option on, in that
+        order.  ``K`` is bounded by the largest tensor :meth:`_draw` draws
+        with ``K`` rows (#884); the static patterns have ``N`` rows and no
+        ``K``.
         """
         averaged_options = (
             ("position_jitter", self._position_jitter),
@@ -2061,15 +2163,26 @@ class RydbergFeatureMap:
             ("global_rabi_jitter", self._global_rabi_jitter),
             ("global_detuning_jitter", self._global_detuning_jitter),
         )
+        static_options = (
+            ("rabi_spread", self._rabi_spread),
+            ("detuning_spread", self._detuning_spread),
+        )
         averaged = [name for name, value in averaged_options if value > 0]
-        drawn = averaged + (["rabi_spread"] if self._rabi_spread > 0 else [])
+        patterns = [name for name, value in static_options if value > 0]
+        drawn = averaged + patterns
         if not averaged and samples is not None:
-            static = (
-                "  rabi_spread is one static pattern, the same in every realisation, and is not "
-                "averaged."
-                if self._rabi_spread > 0
-                else ""
-            )
+            if len(patterns) == 2:
+                static = (
+                    "  rabi_spread and detuning_spread are static patterns, the same in every "
+                    "realisation, and are not averaged."
+                )
+            elif patterns:
+                static = (
+                    f"  {patterns[0]} is one static pattern, the same in every realisation, and "
+                    "is not averaged."
+                )
+            else:
+                static = ""
             raise ValueError(
                 "jitter_samples is used only with position_jitter > 0, detuning_jitter > 0, "
                 "global_rabi_jitter > 0 or global_detuning_jitter > 0, the options averaged "
@@ -2077,12 +2190,16 @@ class RydbergFeatureMap:
                 f"{_listed(averaged_options)}.{static}"
             )
         if not drawn and seed is not None:
-            spread = ("rabi_spread", self._rabi_spread)
-            every = (*averaged_options[:2], spread, *averaged_options[2:])
+            every = (
+                *averaged_options[:2],
+                static_options[0],
+                *averaged_options[2:],
+                static_options[1],
+            )
             raise ValueError(
                 "jitter_seed is used only with position_jitter > 0, detuning_jitter > 0, "
-                "rabi_spread > 0, global_rabi_jitter > 0 or global_detuning_jitter > 0; got "
-                f"jitter_seed={_shown(seed)} with {_listed(every)}."
+                "rabi_spread > 0, global_rabi_jitter > 0, global_detuning_jitter > 0 or "
+                f"detuning_spread > 0; got jitter_seed={_shown(seed)} with {_listed(every)}."
             )
         for name, value in (("jitter_samples", samples), ("jitter_seed", seed)):
             if value is None and averaged:
@@ -2093,9 +2210,10 @@ class RydbergFeatureMap:
                     "jitter_seed=0."
                 )
         if seed is None and drawn:
+            what = "Rabi frequencies" if patterns[0] == "rabi_spread" else "detuning offsets"
             raise ValueError(
-                "jitter_seed is required when rabi_spread > 0: the pattern of the atoms' Rabi "
-                "frequencies is drawn once, at construction, from jitter_seed, so that "
+                f"jitter_seed is required when {patterns[0]} > 0: the pattern of the atoms' "
+                f"{what} is drawn once, at construction, from jitter_seed, so that "
                 "get_config() fixes it; pass an integer, e.g. jitter_seed=0."
             )
         count = None if samples is None else _positive_integer(samples, "jitter_samples")
@@ -2130,17 +2248,19 @@ class RydbergFeatureMap:
         torch.Tensor | None,
         torch.Tensor | None,
         torch.Tensor | None,
+        torch.Tensor | None,
     ]:
         """
-        ``(1 + s u, registers, σ_Δ w, 1 + s_g g, σ_c c)``: every draw from ``jitter_seed``, once.
+        ``(1 + s u, registers, σ_Δ w, 1 + s_g g, σ_c c, σ_s v)``: every draw from the seed, once.
 
         One CPU generator seeded with ``jitter_seed``, and from it the blocks
-        ``u``, ``z``, ``w``, ``g``, ``c`` in the order, shapes and indexing of
-        *The draws* in the module docstring, each only when its option is on,
-        returned as: the factors ``1 + s u``, each checked ``> 0``; the
-        registers ``AtomRegister(positions + σ · z[k])``; the offsets
-        ``σ_Δ w`` in rad/µs; the factors ``1 + s_g g``, each checked ``> 0``;
-        and the offsets ``σ_c c`` in rad/µs.  ``None`` (no register) for an
+        ``u``, ``z``, ``w``, ``g``, ``c``, ``v`` in the order, shapes and
+        indexing of *The draws* in the module docstring, each only when its
+        option is on, returned as: the factors ``1 + s u``, each checked
+        ``> 0``; the registers ``AtomRegister(positions + σ · z[k])``; the
+        offsets ``σ_Δ w`` in rad/µs; the factors ``1 + s_g g``, each checked
+        ``> 0``; the offsets ``σ_c c`` in rad/µs; and the static offsets
+        ``σ_s v`` in rad/µs, shape ``(N,)``.  ``None`` (no register) for an
         option that is off.
 
         ``z`` is drawn with ``σ > 0`` also without interactions, so that the
@@ -2151,7 +2271,7 @@ class RydbergFeatureMap:
         """
         seed = self._jitter_seed
         if seed is None:
-            return None, (), None, None, None
+            return None, (), None, None, None, None
         n = self._register.n_atoms
         samples = 0 if self._jitter_samples is None else self._jitter_samples
         generator = torch.Generator(device="cpu").manual_seed(seed)
@@ -2202,7 +2322,11 @@ class RydbergFeatureMap:
         if self._global_detuning_jitter > 0:
             c = torch.randn((samples,), generator=generator, dtype=torch.float64)
             global_offsets = self._global_detuning_jitter * c
-        return factors, tuple(registers), offsets, global_factors, global_offsets
+        pattern = None
+        if self._detuning_spread > 0:
+            v = torch.randn((n,), generator=generator, dtype=torch.float64)
+            pattern = self._detuning_spread * v
+        return factors, tuple(registers), offsets, global_factors, global_offsets, pattern
 
     @property
     def register(self) -> AtomRegister:
@@ -2277,7 +2401,7 @@ class RydbergFeatureMap:
 
     @property
     def jitter_seed(self) -> int | None:
-        """The seed of every draw (pattern, displacements, offsets, global), or ``None``."""
+        """The seed of every draw (patterns, displacements, offsets, global), or ``None``."""
         return self._jitter_seed
 
     @property
@@ -2299,6 +2423,11 @@ class RydbergFeatureMap:
     def global_detuning_jitter(self) -> float:
         """``σ_c`` in rad/µs, the standard deviation of the global detuning offset; 0 without."""
         return self._global_detuning_jitter
+
+    @property
+    def detuning_spread(self) -> float:
+        """``σ_s`` in rad/µs, the standard deviation of the atoms' static offsets; 0 without."""
+        return self._detuning_spread
 
     @property
     def n_features_in(self) -> int:
@@ -2431,8 +2560,9 @@ class RydbergFeatureMap:
         ``1 + s_g g_k`` and the global offset ``σ_c c_k`` in rad/µs, each
         ``None`` when its option is off.  Otherwise the map's own register
         alone, with nothing else, as without any option.  The Rabi-frequency
-        factors ``1 + s u`` are one static pattern and are the same in every
-        realisation.
+        factors ``1 + s u`` and the detuning offsets ``σ_s v`` are static
+        patterns and are the same in every realisation (:meth:`_hamiltonian`
+        applies them).
         """
         registers = self._jitter_registers if self._interactions else ()
         offsets = self._detuning_offsets
@@ -2461,11 +2591,12 @@ class RydbergFeatureMap:
         ``H`` of one realisation for the detunings ``delta`` of a chunk, at the drive's ``omega``.
 
         ``Ω_i = (omega · (1 + s_g g_k)) · (1 + s u_i)`` and
-        ``Δ_i = (delta_i + σ_Δ w_ki) + σ_c c_k``, term by term and in this
-        order, as in *Global shot-to-shot fluctuations* of the module
-        docstring; without an option its term is left out, so the call is the
-        one of the map without it, argument for argument.  The drawn tensors
-        live on the CPU and are moved to the device of ``delta``.
+        ``Δ_i = ((delta_i + σ_Δ w_ki) + σ_c c_k) + σ_s v_i``, term by term and
+        in this order, as in *Global shot-to-shot fluctuations* and *The
+        detuning spread* of the module docstring; without an option its term
+        is left out, so the call is the one of the map without it, argument
+        for argument.  The drawn tensors live on the CPU and are moved to the
+        device of ``delta``.
         """
         if realisation.rabi_factor is not None:
             omega = omega * realisation.rabi_factor
@@ -2475,6 +2606,9 @@ class RydbergFeatureMap:
         detunings = delta if offset is None else delta + offset.to(delta.device)
         if realisation.offset is not None:
             detunings = detunings + realisation.offset
+        pattern = self._detuning_pattern
+        if pattern is not None:
+            detunings = detunings + pattern.to(delta.device)
         return rydberg_hamiltonian(
             realisation.register, omegas, detunings, c6=self._c6, interactions=self._interactions
         )
@@ -3478,8 +3612,9 @@ class RydbergFeatureMap:
         ``position_jitter``, ``jitter_samples``, ``jitter_seed``
             ``σ`` in µm, ``K`` and the seed, or ``0.0``, ``None`` and
             ``None`` without jitter (``K`` is ``None`` also with
-            ``rabi_spread`` alone).  The seed fixes every draw, so the
-            rebuilt map draws the same registers, offsets and pattern.
+            ``rabi_spread`` or ``detuning_spread`` alone).  The seed fixes
+            every draw, so the rebuilt map draws the same registers, offsets
+            and patterns.
         ``detuning_jitter``, ``rabi_spread``
             ``σ_Δ`` in rad/µs and ``s``, **only when above 0**: without them
             the keys are left out, so the config of a map without them is the
@@ -3490,6 +3625,9 @@ class RydbergFeatureMap:
             ``s_g`` and ``σ_c`` in rad/µs, **only when above 0**, for the
             same reason: the config of a map without them is the one from
             before #896.
+        ``detuning_spread``
+            ``σ_s`` in rad/µs, **only when above 0**: the config of a map
+            without it is the one from before #897.
         ``readout_times``
             The times in µs as a list, **only when given**: without them the
             key is left out, so the config of a map without readout times is
@@ -3524,6 +3662,8 @@ class RydbergFeatureMap:
             config["global_rabi_jitter"] = self._global_rabi_jitter
         if self._global_detuning_jitter > 0:
             config["global_detuning_jitter"] = self._global_detuning_jitter
+        if self._detuning_spread > 0:
+            config["detuning_spread"] = self._detuning_spread
         return config
 
     def __repr__(self) -> str:
@@ -3537,5 +3677,6 @@ class RydbergFeatureMap:
             f"rabi_spread={self._rabi_spread!r}, "
             f"global_rabi_jitter={self._global_rabi_jitter!r}, "
             f"global_detuning_jitter={self._global_detuning_jitter!r}, "
+            f"detuning_spread={self._detuning_spread!r}, "
             f"readout_times={self._readout_times!r})"
         )

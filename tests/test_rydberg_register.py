@@ -789,10 +789,10 @@ class TestIntegersTooLongToWriteOut:
                     jitter_seed=TOO_LONG,
                 ),
                 "jitter_seed is used only with position_jitter > 0, detuning_jitter > 0, "
-                "rabi_spread > 0, global_rabi_jitter > 0 or global_detuning_jitter > 0; got "
-                "jitter_seed=an int of 5001 digits with position_jitter=0.0, "
-                "detuning_jitter=0.0, rabi_spread=0.0, global_rabi_jitter=0.0 and "
-                "global_detuning_jitter=0.0.",
+                "rabi_spread > 0, global_rabi_jitter > 0, global_detuning_jitter > 0 or "
+                "detuning_spread > 0; got jitter_seed=an int of 5001 digits with "
+                "position_jitter=0.0, detuning_jitter=0.0, rabi_spread=0.0, "
+                "global_rabi_jitter=0.0, global_detuning_jitter=0.0 and detuning_spread=0.0.",
                 id="jitter_seed without jitter",
             ),
             pytest.param(
