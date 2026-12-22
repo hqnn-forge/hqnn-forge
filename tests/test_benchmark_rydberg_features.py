@@ -25,7 +25,8 @@ What the numbers are checked against:
   distributions in the key (#542), and of ones the test writes ahead of
   site-packages and replaces after the script's import, for the versions read
   at that import (#874), and while it imports its dependencies or before a
-  feature map imports a module the test installs, for the refusals of #887;
+  feature map imports a module the test installs, for the refusals of #887
+  and #892;
 * a matrix standardised by hand, scikit-learn's ``StandardScaler`` and the
   standardisation of ``g`` for features ``½ + ε g``, for
   ``standardise_features`` (#518).
@@ -2669,8 +2670,10 @@ def _install(site: Path, name: str, version: str, *modules: str) -> None:
     Install distribution ``name`` at ``version`` in ``site`` as an installer
     leaves it, metadata only: a ``<name>-<version>.dist-info`` holding the
     ``METADATA`` that names both, after removing the one of another version.
-    With ``modules``, the distribution also holds each ``<module>.py``, which
-    sets ``VERSION = "<version>"``, and declares them in ``top_level.txt``.
+    With ``modules``, the distribution also holds each module, which sets
+    ``VERSION = "<version>"``, and declares their top-level names in
+    ``top_level.txt``.  A module ``a.b`` is the file ``a/b.py``, and a module
+    ``a`` with such a submodule the package ``a/__init__.py`` (#892).
     """
     for old in site.glob(f"{name}-*.dist-info"):
         for file in old.iterdir():
@@ -2682,9 +2685,16 @@ def _install(site: Path, name: str, version: str, *modules: str) -> None:
         f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
     )
     if modules:
-        (info / "top_level.txt").write_text("".join(f"{m}\n" for m in modules), encoding="utf-8")
+        tops = dict.fromkeys(m.partition(".")[0] for m in modules)
+        (info / "top_level.txt").write_text("".join(f"{t}\n" for t in tops), encoding="utf-8")
     for module in modules:
-        (site / f"{module}.py").write_text(f"VERSION = {version!r}\n", encoding="utf-8")
+        parts = module.split(".")
+        if any(other.startswith(f"{module}.") for other in modules):
+            file = site.joinpath(*parts, "__init__.py")
+        else:
+            file = site.joinpath(*parts[:-1], f"{parts[-1]}.py")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"VERSION = {version!r}\n", encoding="utf-8")
 
 
 #: :class:`FeatureCache`'s refusal of versions that changed between the two readings (#887).
@@ -2694,9 +2704,10 @@ VERSIONS_CHANGED_DURING_THE_IMPORTS = (
     "with; run again, or with --no-cache (cache_dir=None)."
 )
 
-#: :meth:`FeatureCache.fetch`'s refusal of a distribution imported and changed since (#887).
+#: :meth:`FeatureCache.fetch`'s refusal of a distribution changed since the script's
+#: import, a module of which was imported after it (#887, #892).
 IMPORTED_AND_CHANGED_SINCE = (
-    "distributions that this process imported only after the script's import changed "
+    "this process imported modules after the script's import whose distributions changed "
     "since then ({changes}), so the feature cache cannot tell which versions computed "
     "these features, and nothing was stored; run again, or with --no-cache (cache_dir=None)."
 )
@@ -3810,13 +3821,13 @@ class TestCache:
         """
         #887: a distribution whose modules are imported only during the run
         is computed with the version installed when they are imported.  After
-        the script's import, torch (imported with the script, #874), ``split``
-        (one of whose two top-level modules was imported with the script) and
-        ``idle`` (never imported, as ruff) are upgraded, and the other module of
-        ``split`` and a module that belongs to no distribution are imported:
-        a distribution counts as imported by any of its top-level modules, so
-        the entry is stored under the import's key.  Then ``lazy`` is upgraded
-        (or installed) and its module
+        the script's import, torch (imported with the script, #874) and
+        ``idle`` (never imported, as ruff) are upgraded, and a module that
+        belongs to no distribution is imported: no module of a changed
+        distribution was imported since, so the entry is stored under the
+        import's key (a module of torch imported then is refused, #892, in
+        ``test_a_module_imported_after_an_upgrade_of_its_distribution_is_refused``).
+        Then ``lazy`` is upgraded (or installed) and its module
         imported by the feature map, which so computes with the new version:
         the features are refused with a message naming ``lazy`` alone, and
         nothing is stored.  The next process, which imports ``lazy`` at its
@@ -3826,31 +3837,23 @@ class TestCache:
         site.mkdir()
         lazy, idle = f"hqnn-forge-test-lazy-{change}", "hqnn-forge-test-idle"
         module = f"hqnn_forge_test_lazy_{change}"
-        split, early, late = (
-            "hqnn-forge-test-split",
-            "hqnn_forge_test_split_early",
-            "hqnn_forge_test_split_late",
-        )
         installed = importlib.metadata.version("torch")
         _install(site, "torch", installed)
         _install(site, idle, "1.0")
-        _install(site, split, "1.0", early, late)
         if change == "upgraded":
             _install(site, lazy, "1.0", module)
         (site / "hqnn_forge_test_plain.py").write_text("PLAIN = 1\n", encoding="utf-8")
         monkeypatch.syspath_prepend(str(site))
         monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
-        for name in (module, "hqnn_forge_test_plain", early, late):
+        for name in (module, "hqnn_forge_test_plain"):
             assert name not in sys.modules
             monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
             del sys.modules[name]
-        importlib.import_module(early)  # imported with the script
         at_import, env_at_import = _distributions_by_hand(), environment()
         fresh = _script()
         assert (fresh.DISTRIBUTIONS, fresh.ENVIRONMENT) == (at_import, env_at_import)
         assert at_import.get(lazy) == ("1.0" if change == "upgraded" else None)
         assert module not in fresh.MODULES_AT_IMPORT
-        assert early in fresh.MODULES_AT_IMPORT and late not in fresh.MODULES_AT_IMPORT
         reads: list[tuple[str, ...]] = []
         reading = fresh.installed_distributions
 
@@ -3864,14 +3867,12 @@ class TestCache:
         cache = fresh.FeatureCache(directory)
         _install(site, "torch", "99.0")
         _install(site, idle, "2.0")
-        _install(site, split, "2.0", early, late)
         importlib.invalidate_caches()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         compute, calls = self._counting()
 
         def plain(x: np.ndarray) -> np.ndarray:
             importlib.import_module("hqnn_forge_test_plain")
-            assert importlib.import_module(late).VERSION == "2.0"
             return compute(x)
 
         first = cache.fetch(self.inputs, self.labels, config, plain)
@@ -3936,29 +3937,142 @@ class TestCache:
         assert (directory / f"{key_now}.npz").is_file()
         assert len(list(directory.iterdir())) == 3
 
-    def test_a_distribution_imported_during_the_run_unchanged_gives_one_key_and_a_working_cache(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("case", ["submodule", "top-level", "after-check"])
+    def test_a_module_imported_after_an_upgrade_of_its_distribution_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
     ) -> None:
         """
-        #887 without an upgrade: a distribution first imported by the feature
-        map has the version read at the import, so its features are stored
-        under the key of the ``METADATA`` scan, the only file, and a second
-        cache reads them back as a hit without computing.
+        #892: a distribution counts as imported module by module, not by its
+        top-level names.  ``submodule`` is a package imported with the script
+        whose submodule ``late`` the feature map imports, as the first
+        optimiser of a head imports ``torch._dynamo``; ``top-level`` a
+        distribution with two top-level modules, one imported with the script;
+        ``after-check`` a package that the feature map imports first, whose
+        features are stored (its version is the one read at the import), and
+        whose submodule a later feature map imports, as with sympy.  The
+        distribution is upgraded after the script's import (in ``after-check``
+        after the first entry), so ``late`` is the new version's, on top of
+        the old version's modules: the features are refused with a message
+        naming the distribution, and nothing is stored.  The next process,
+        which imports the new version, stores under its own key.
         """
         site = tmp_path / "site"
-        lazy, module = "hqnn-forge-test-lazy-unchanged", "hqnn_forge_test_lazy_unchanged"
-        _install(site, lazy, "1.0", module)
+        dist = f"hqnn-forge-test-sub-{case}"
+        top = f"hqnn_forge_test_sub_{case.replace('-', '_')}"
+        first, late = (
+            (f"{top}_early", f"{top}_late") if case == "top-level" else (top, f"{top}.late")
+        )
+        _install(site, dist, "1.0", first, late)
         monkeypatch.syspath_prepend(str(site))
         monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
-        assert module not in sys.modules
-        monkeypatch.setitem(sys.modules, module, ModuleType(module))  # removed again afterwards
-        del sys.modules[module]
+        for name in (first, late):
+            assert name not in sys.modules
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
+            del sys.modules[name]
+        if case != "after-check":
+            assert importlib.import_module(first).VERSION == "1.0"  # imported with the script
+        at_import, env_at_import = _distributions_by_hand(), environment()
+        fresh = _script()
+        assert (fresh.DISTRIBUTIONS, fresh.ENVIRONMENT) == (at_import, env_at_import)
+        assert at_import[dist] == "1.0"
+        assert (first in fresh.MODULES_AT_IMPORT) is (case != "after-check")
+        assert late not in fresh.MODULES_AT_IMPORT
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        compute, calls = self._counting()
+        stored: list[Path] = []
+        if case == "after-check":
+
+            def early(x: np.ndarray) -> np.ndarray:
+                assert importlib.import_module(first).VERSION == "1.0"
+                return compute(x)
+
+            assert cache.fetch(self.inputs, self.labels, config, early).hit is False
+            key = fresh.cache_key(
+                fingerprint(self.inputs, self.labels),
+                config,
+                env_at_import,
+                _code_by_hand(),
+                at_import,
+            )
+            stored.append(directory / f"{key}.npz")
+            assert sorted(directory.iterdir()) == stored
+
+        _install(site, dist, "2.0", first, late)
+        importlib.invalidate_caches()
+        imported: list[str] = []
+
+        def lately(x: np.ndarray) -> np.ndarray:
+            imported.append(importlib.import_module(late).VERSION)
+            return compute(x)
+
+        other = self.inputs[::-1].copy()
+        with pytest.raises(RuntimeError) as raised:
+            cache.fetch(other, self.labels, config, lately)
+        # the process computes with the new version's late on top of the old version's first
+        assert (imported, sys.modules[first].VERSION) == (["2.0"], "1.0")
+        assert str(raised.value) == IMPORTED_AND_CHANGED_SINCE.format(
+            changes=f"{dist}: 1.0 at the script's import, 2.0 now"
+        )
+        assert calls == [12] * (1 + len(stored))
+        assert sorted(directory.iterdir()) == stored  # neither an entry nor a .part file
+
+        # the next process reads the version it imports with, and stores
+        later = _script()
+        assert later.DISTRIBUTIONS == _distributions_by_hand()
+        assert later.DISTRIBUTIONS[dist] == "2.0"
+        assert later.FeatureCache(directory).fetch(other, self.labels, config, lately).hit is False
+        key_now = later.cache_key(
+            fingerprint(other, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        assert sorted(directory.iterdir()) == sorted([*stored, directory / f"{key_now}.npz"])
+
+    @pytest.mark.parametrize("case", ["top-level", "submodule"])
+    def test_a_module_imported_during_the_run_unchanged_gives_one_key_and_a_working_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        """
+        #887 and #892 without an upgrade: a module first imported by the
+        feature map, of a distribution not imported before (``top-level``) or
+        of a package imported with the script (``submodule``), has the version
+        read at the import.  The distributions are read again once, before the
+        store, and the features are stored under the key of the ``METADATA``
+        scan, the only file; a second cache reads them back as a hit without
+        computing.
+        """
+        site = tmp_path / "site"
+        lazy = f"hqnn-forge-test-lazy-unchanged-{case}"
+        top = f"hqnn_forge_test_lazy_unchanged_{case.replace('-', '_')}"
+        module = top if case == "top-level" else f"{top}.late"
+        _install(site, lazy, "1.0", *dict.fromkeys([top, module]))
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        for name in dict.fromkeys([top, module]):
+            assert name not in sys.modules
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
+            del sys.modules[name]
+        if case == "submodule":
+            importlib.import_module(top)  # imported with the script
         fresh = _script()
         assert (
             fresh.DISTRIBUTIONS_BEFORE_IMPORTS == fresh.DISTRIBUTIONS == _distributions_by_hand()
         )
         assert module not in fresh.MODULES_AT_IMPORT
+        assert (top in fresh.MODULES_AT_IMPORT) is (case == "submodule")
+        reads: list[tuple[str, ...]] = []
+        reading = fresh.installed_distributions
 
+        def counted(path: Sequence[str] | None = None) -> dict[str, str]:
+            reads.append(tuple(path or ()))
+            return reading(path)
+
+        monkeypatch.setattr(fresh, "installed_distributions", counted)
         compute, calls = self._counting()
 
         def lazily(x: np.ndarray) -> np.ndarray:
@@ -3968,7 +4082,7 @@ class TestCache:
         directory = tmp_path / "cache"
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         first = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, lazily)
-        assert (first.hit, calls) == (False, [12])
+        assert (first.hit, calls, reads) == (False, [12], [fresh.DISTRIBUTIONS_PATH])
         assert module in sys.modules
         np.testing.assert_array_equal(
             first.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)

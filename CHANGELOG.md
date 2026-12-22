@@ -1388,6 +1388,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before an entry is stored they are read again where a module was imported since, and a
   distribution imported only since the script's import that has changed stops the run
   without storing. Both messages name the distributions and `--no-cache` (#887, #893)
+- `examples/benchmark_rydberg_features.py` counted a distribution as imported by its top-level
+  modules when its feature cache checked, before storing an entry, for a distribution changed
+  since the script's import. A torch upgrade installed after the import and before the first
+  optimiser of a head (which imports `torch._dynamo` and 330 more modules of torch) was not
+  refused, and the features computed with the new modules on top of the old torch were stored
+  under the old version's name; so was a later module of sympy after the check had seen sympy.
+  The check now compares modules by their full names, and stops the run without storing where
+  the distribution of a module imported since its last check (the first time, since the
+  script's import) has changed since the import (#892, #901)
 - `run_benchmark` standardises every fold and every tuning trial with
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
