@@ -24,7 +24,8 @@ What the numbers are checked against:
 * a scan of the ``*.dist-info/METADATA`` files on the path, for the
   distributions in the key (#542), and of ones the test writes ahead of
   site-packages and replaces after the script's import, for the versions read
-  at that import (#874);
+  at that import (#874), and while it imports its dependencies or before a
+  feature map imports a module the test installs, for the refusals of #887;
 * a matrix standardised by hand, scikit-learn's ``StandardScaler`` and the
   standardisation of ``g`` for features ``½ + ε g``, for
   ``standardise_features`` (#518).
@@ -2638,20 +2639,42 @@ def _distributions_by_hand(path: Sequence[str] | None = None) -> dict[str, str]:
     return dict(sorted(found.items()))
 
 
-def _install(site: Path, name: str, version: str) -> None:
+def _install(site: Path, name: str, version: str, *modules: str) -> None:
     """
     Install distribution ``name`` at ``version`` in ``site`` as an installer
     leaves it, metadata only: a ``<name>-<version>.dist-info`` holding the
     ``METADATA`` that names both, after removing the one of another version.
+    With ``modules``, the distribution also holds each ``<module>.py``, which
+    sets ``VERSION = "<version>"``, and declares them in ``top_level.txt``.
     """
     for old in site.glob(f"{name}-*.dist-info"):
-        (old / "METADATA").unlink()
+        for file in old.iterdir():
+            file.unlink()
         old.rmdir()
     info = site / f"{name}-{version}.dist-info"
     info.mkdir(parents=True)
     (info / "METADATA").write_text(
         f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
     )
+    if modules:
+        (info / "top_level.txt").write_text("".join(f"{m}\n" for m in modules), encoding="utf-8")
+    for module in modules:
+        (site / f"{module}.py").write_text(f"VERSION = {version!r}\n", encoding="utf-8")
+
+
+#: :class:`FeatureCache`'s refusal of versions that changed between the two readings (#887).
+VERSIONS_CHANGED_DURING_THE_IMPORTS = (
+    "the installed distributions changed while the script imported its dependencies "
+    "({changes}), so the feature cache cannot tell which versions this process computes "
+    "with; run again, or with --no-cache (cache_dir=None)."
+)
+
+#: :meth:`FeatureCache.fetch`'s refusal of a distribution imported and changed since (#887).
+IMPORTED_AND_CHANGED_SINCE = (
+    "distributions that this process imported only after the script's import changed "
+    "since then ({changes}), so the feature cache cannot tell which versions computed "
+    "these features, and nothing was stored; run again, or with --no-cache (cache_dir=None)."
+)
 
 
 def _change_id(change: dict[str, Any]) -> str:
@@ -3660,6 +3683,8 @@ class TestCache:
         fresh = _script()
         assert fresh.ENVIRONMENT == fresh.environment() == environment()
         assert fresh.DISTRIBUTIONS == fresh.installed_distributions() == _distributions_by_hand()
+        # and the reading before the imports (#887): one key, no refusal
+        assert fresh.DISTRIBUTIONS_BEFORE_IMPORTS == _distributions_by_hand()
 
         directory = tmp_path / "cache"
         cache = fresh.FeatureCache(directory)
@@ -3683,6 +3708,255 @@ class TestCache:
         )
         assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
         second = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, compute)
+        assert (second.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(second.features, first.features)
+
+    @pytest.mark.parametrize("name", ["torch", "autoray", "added"])
+    def test_an_upgrade_during_the_imports_is_refused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        name: str,
+    ) -> None:
+        """
+        #887: an upgrade installed while the third-party modules import (here
+        when the script's ``import torch`` starts) may leave the process with
+        the modules of either version, so neither reading names its entries:
+        a directory is refused, and so is ``--prune-cache``.  torch is in the
+        key's environment and among its distributions, autoray among the
+        distributions only, and ``added`` is a distribution installed then.
+        The readings are compared with a scan of the ``METADATA`` files.
+        """
+        site = tmp_path / "site"
+        site.mkdir()
+        dist = "hqnn-forge-test-added" if name == "added" else name
+        installed = None if name == "added" else importlib.metadata.version(name)
+        if installed is not None:
+            _install(site, dist, installed)  # the same version, first on the path
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        before = _distributions_by_hand()
+        assert before.get(dist) == installed
+
+        def upgrade() -> None:
+            _install(site, dist, "99.0")
+            importlib.invalidate_caches()
+
+        fresh = _script_edited_during_its_imports(monkeypatch, upgrade)
+        after = _distributions_by_hand()
+        assert after == {**before, dist: "99.0"}
+        assert fresh.DISTRIBUTIONS_BEFORE_IMPORTS == before
+        assert fresh.DISTRIBUTIONS == after
+        # the environment, read after the imports, has the upgrade too: it is among them
+        assert fresh.ENVIRONMENT["packages"].get(name) == ("99.0" if name == "torch" else None)
+
+        was = "not installed" if installed is None else installed
+        changes = f"{dist}: {was} before the imports, 99.0 after them"
+        with pytest.raises(RuntimeError) as raised:
+            fresh.FeatureCache(tmp_path / "cache")
+        assert str(raised.value) == VERSIONS_CHANGED_DURING_THE_IMPORTS.format(changes=changes)
+        assert not (tmp_path / "cache").exists()
+
+        old = tmp_path / "old"
+        old.mkdir()
+        (old / "entry.npz").write_bytes(b"left alone")
+        with pytest.raises(SystemExit):
+            fresh.main(["--prune-cache", "--cache-dir", str(old)])
+        error_line = capsys.readouterr().err.strip().splitlines()[-1]
+        assert error_line.endswith(
+            "error: --prune-cache cannot tell stale entries from current ones: the installed "
+            f"distributions changed while the script imported its dependencies ({changes}); "
+            "run it again"
+        )
+        assert sorted(p.name for p in old.iterdir()) == ["entry.npz"]
+
+        # without a directory it runs; versions given by the caller are the caller's
+        compute, calls = self._counting()
+        assert fresh.FeatureCache(None).fetch(self.inputs, self.labels, {}, compute).hit is False
+        assert calls == [12]
+        given = fresh.FeatureCache(tmp_path / "given", env=environment(), distributions=after)
+        assert given.distributions == after
+
+    @pytest.mark.parametrize("change", ["upgraded", "installed"])
+    def test_a_distribution_imported_during_the_run_and_changed_since_the_import_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        """
+        #887: a distribution whose modules are imported only during the run
+        is computed with the version installed when they are imported.  After
+        the script's import, torch (imported with the script, #874), ``split``
+        (one of whose two top-level modules was imported with the script) and
+        ``idle`` (never imported, as ruff) are upgraded, and the other module of
+        ``split`` and a module that belongs to no distribution are imported:
+        a distribution counts as imported by any of its top-level modules, so
+        the entry is stored under the import's key.  Then ``lazy`` is upgraded
+        (or installed) and its module
+        imported by the feature map, which so computes with the new version:
+        the features are refused with a message naming ``lazy`` alone, and
+        nothing is stored.  The next process, which imports ``lazy`` at its
+        version now, stores under its own key.
+        """
+        site = tmp_path / "site"
+        site.mkdir()
+        lazy, idle = f"hqnn-forge-test-lazy-{change}", "hqnn-forge-test-idle"
+        module = f"hqnn_forge_test_lazy_{change}"
+        split, early, late = (
+            "hqnn-forge-test-split",
+            "hqnn_forge_test_split_early",
+            "hqnn_forge_test_split_late",
+        )
+        installed = importlib.metadata.version("torch")
+        _install(site, "torch", installed)
+        _install(site, idle, "1.0")
+        _install(site, split, "1.0", early, late)
+        if change == "upgraded":
+            _install(site, lazy, "1.0", module)
+        (site / "hqnn_forge_test_plain.py").write_text("PLAIN = 1\n", encoding="utf-8")
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        for name in (module, "hqnn_forge_test_plain", early, late):
+            assert name not in sys.modules
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
+            del sys.modules[name]
+        importlib.import_module(early)  # imported with the script
+        at_import, env_at_import = _distributions_by_hand(), environment()
+        fresh = _script()
+        assert (fresh.DISTRIBUTIONS, fresh.ENVIRONMENT) == (at_import, env_at_import)
+        assert at_import.get(lazy) == ("1.0" if change == "upgraded" else None)
+        assert module not in fresh.MODULES_AT_IMPORT
+        assert early in fresh.MODULES_AT_IMPORT and late not in fresh.MODULES_AT_IMPORT
+        reads: list[tuple[str, ...]] = []
+        reading = fresh.installed_distributions
+
+        def counted(path: Sequence[str] | None = None) -> dict[str, str]:
+            reads.append(tuple(path or ()))
+            return reading(path)
+
+        monkeypatch.setattr(fresh, "installed_distributions", counted)
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        _install(site, "torch", "99.0")
+        _install(site, idle, "2.0")
+        _install(site, split, "2.0", early, late)
+        importlib.invalidate_caches()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        compute, calls = self._counting()
+
+        def plain(x: np.ndarray) -> np.ndarray:
+            importlib.import_module("hqnn_forge_test_plain")
+            assert importlib.import_module(late).VERSION == "2.0"
+            return compute(x)
+
+        first = cache.fetch(self.inputs, self.labels, config, plain)
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            env_at_import,
+            _code_by_hand(),
+            at_import,
+        )
+        assert (first.hit, calls, reads) == (False, [12], [fresh.DISTRIBUTIONS_PATH])
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        # no module imported since: the distributions are not read again
+        other = self.inputs[::-1].copy()
+        cache.fetch(other, self.labels, config, compute)
+        assert (calls, len(reads), len(list(directory.iterdir()))) == ([12, 12], 1, 2)
+
+        _install(site, lazy, "2.0", module)
+        importlib.invalidate_caches()
+        imported: list[str] = []
+
+        def lazily(x: np.ndarray) -> np.ndarray:
+            imported.append(importlib.import_module(module).VERSION)
+            return compute(x)
+
+        third = self.inputs[:, ::-1].copy()
+        with pytest.raises(RuntimeError) as raised:
+            cache.fetch(third, self.labels, config, lazily)
+        assert imported == ["2.0"]  # the process computes with the version installed now
+        was = "1.0" if change == "upgraded" else "not installed"
+        assert str(raised.value) == IMPORTED_AND_CHANGED_SINCE.format(
+            changes=f"{lazy}: {was} at the script's import, 2.0 now"
+        )
+        assert calls == [12, 12, 12]
+        assert len(list(directory.iterdir())) == 2  # neither an entry nor a .part file
+        # without a directory it runs
+        assert fresh.FeatureCache(None).fetch(third, self.labels, config, lazily).hit is False
+        # versions given by the caller are the caller's: nothing is read again or refused
+        given = tmp_path / "given"
+        reads.clear()
+        fresh.FeatureCache(given, env=env_at_import, distributions=at_import).fetch(
+            third, self.labels, config, lazily
+        )
+        key_given = fresh.cache_key(
+            fingerprint(third, self.labels), config, env_at_import, _code_by_hand(), at_import
+        )
+        assert (reads, sorted(given.iterdir())) == ([], [given / f"{key_given}.npz"])
+
+        # the next process reads the versions it imports with, and stores
+        later = _script()
+        assert later.DISTRIBUTIONS == _distributions_by_hand()
+        assert later.DISTRIBUTIONS[lazy] == "2.0"
+        stored = later.FeatureCache(directory).fetch(third, self.labels, config, lazily)
+        assert stored.hit is False
+        key_now = later.cache_key(
+            fingerprint(third, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        assert (directory / f"{key_now}.npz").is_file()
+        assert len(list(directory.iterdir())) == 3
+
+    def test_a_distribution_imported_during_the_run_unchanged_gives_one_key_and_a_working_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #887 without an upgrade: a distribution first imported by the feature
+        map has the version read at the import, so its features are stored
+        under the key of the ``METADATA`` scan, the only file, and a second
+        cache reads them back as a hit without computing.
+        """
+        site = tmp_path / "site"
+        lazy, module = "hqnn-forge-test-lazy-unchanged", "hqnn_forge_test_lazy_unchanged"
+        _install(site, lazy, "1.0", module)
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        assert module not in sys.modules
+        monkeypatch.setitem(sys.modules, module, ModuleType(module))  # removed again afterwards
+        del sys.modules[module]
+        fresh = _script()
+        assert (
+            fresh.DISTRIBUTIONS_BEFORE_IMPORTS == fresh.DISTRIBUTIONS == _distributions_by_hand()
+        )
+        assert module not in fresh.MODULES_AT_IMPORT
+
+        compute, calls = self._counting()
+
+        def lazily(x: np.ndarray) -> np.ndarray:
+            assert importlib.import_module(module).VERSION == "1.0"
+            return compute(x)
+
+        directory = tmp_path / "cache"
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        first = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, lazily)
+        assert (first.hit, calls) == (False, [12])
+        assert module in sys.modules
+        np.testing.assert_array_equal(
+            first.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        second = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, lazily)
         assert (second.hit, calls) == (True, [12])
         np.testing.assert_array_equal(second.features, first.features)
 
@@ -3830,12 +4104,16 @@ class TestCache:
         assert (second.hit, calls) == (True, [12])
         np.testing.assert_array_equal(second.features, first.features)
 
+    @pytest.mark.parametrize(
+        "name", ["CODE_SHA256_BEFORE_IMPORTS", "DISTRIBUTIONS_BEFORE_IMPORTS"]
+    )
     def test_the_digest_before_the_imports_precedes_every_import_outside_the_stdlib(
-        self,
+        self, name: str
     ) -> None:
         """
-        In the script's statements, ``CODE_SHA256_BEFORE_IMPORTS`` is assigned
-        after every standard-library import and before every other one.
+        In the script's statements, ``CODE_SHA256_BEFORE_IMPORTS`` (#574) and
+        ``DISTRIBUTIONS_BEFORE_IMPORTS`` (#887) are assigned after every
+        standard-library import and before every other one.
         """
         body = ast.parse(SCRIPT.read_text(encoding="utf-8")).body
         [position] = [
@@ -3843,7 +4121,7 @@ class TestCache:
             for i, stmt in enumerate(body)
             if isinstance(stmt, ast.AnnAssign)
             and isinstance(stmt.target, ast.Name)
-            and stmt.target.id == "CODE_SHA256_BEFORE_IMPORTS"
+            and stmt.target.id == name
         ]
         stdlib: list[int] = []
         outside: dict[int, set[str]] = {}
@@ -3867,11 +4145,17 @@ class TestCache:
         In a fresh process: when the script asks ``find_spec`` for ``hqnn_forge``,
         neither it nor numpy, torch or PennyLane is imported, and ``find_spec``
         does not import it; once the script is imported all four are.  Both
-        digests are the real package's and script's, by hand.
+        digests are the real package's and script's, by hand.  The same holds
+        for the first reading of the distributions (#887): none of the four is
+        imported then, the imports leave ``sys.path`` as it was, so both
+        readings are equal and look in the same places, and sympy, mpmath and
+        triton are not among the modules imported when the second is taken,
+        except below torch 2.4, where ``hqnn_forge.rydberg.lindblad`` imports
+        ``torch._dynamo`` with the package and that imports sympy and mpmath.
         """
         code = textwrap.dedent(
             f"""
-            import importlib.util, json, sys
+            import importlib.metadata, importlib.util, json, sys
             watched = ("numpy", "torch", "pennylane", "hqnn_forge")
             asked = []
             find_spec = importlib.util.find_spec
@@ -3884,6 +4168,15 @@ class TestCache:
                 return spec
 
             importlib.util.find_spec = spy
+            listed = []
+            distributions = importlib.metadata.distributions
+
+            def listing(**kwargs):
+                listed.append([m for m in watched if m in sys.modules])
+                return distributions(**kwargs)
+
+            importlib.metadata.distributions = listing
+            path = list(sys.path)
             spec = importlib.util.spec_from_file_location(
                 "benchmark_rydberg_features", {str(SCRIPT)!r}
             )
@@ -3895,6 +4188,11 @@ class TestCache:
                 "loaded": [m for m in watched if m in sys.modules],
                 "before": module.CODE_SHA256_BEFORE_IMPORTS,
                 "after": module.CODE_SHA256,
+                "listed": listed,
+                "same": module.DISTRIBUTIONS_BEFORE_IMPORTS == module.DISTRIBUTIONS,
+                "path": [path, list(module.DISTRIBUTIONS_PATH), sys.path],
+                "lazy": sorted({{"sympy", "mpmath", "triton"}} & module.MODULES_AT_IMPORT),
+                "dynamo": "torch._dynamo" in sys.modules,
             }}))
             """
         )
@@ -3910,6 +4208,19 @@ class TestCache:
         assert report["asked"] == [{"loaded": [], "imported": False}]
         assert report["loaded"] == ["numpy", "torch", "pennylane", "hqnn_forge"]
         assert report["before"] == report["after"] == _code_by_hand()
+        # the script's first listing, before the imports, and its last, after them
+        # (torch's and PennyLane's imports list them too, for their entry points)
+        assert report["listed"][0] == []
+        assert report["listed"][-1] == ["numpy", "torch", "pennylane", "hqnn_forge"]
+        assert report["same"] is True
+        before, at_reading, now = report["path"]
+        assert before == at_reading == now
+        # below torch 2.4 hqnn_forge.rydberg.lindblad imports torch._dynamo (for a
+        # circular import there), which imports sympy, which imports mpmath: the two
+        # come in with the script and are keyed by the versions read then (#874)
+        old_torch = tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 4)
+        assert report["dynamo"] is old_torch
+        assert report["lazy"] == (["mpmath", "sympy"] if old_torch else [])
 
     def test_without_a_directory_every_request_computes(self) -> None:
         compute, calls = self._counting()
@@ -3998,6 +4309,8 @@ class TestCache:
         assert len(list(cache.iterdir())) == 2  # arms A and B, no tuning folds
 
         upgraded = {**here, "autoray": "0.0.0+other"}
+        # a process that had the upgrade before and after its imports (#887)
+        monkeypatch.setattr(bench, "DISTRIBUTIONS_BEFORE_IMPORTS", upgraded)
         monkeypatch.setattr(bench, "DISTRIBUTIONS", upgraded)
         second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
@@ -4009,6 +4322,7 @@ class TestCache:
             assert line["feature_environment"] == record["feature_environment"]
             assert set(line) == set(record) == set(before)
 
+        monkeypatch.setattr(bench, "DISTRIBUTIONS_BEFORE_IMPORTS", here)
         monkeypatch.setattr(bench, "DISTRIBUTIONS", here)
         third = bench.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
