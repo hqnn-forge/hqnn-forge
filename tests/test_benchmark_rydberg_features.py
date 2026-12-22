@@ -12013,8 +12013,9 @@ class TestTrainedPulse:
         """
         #902: the model of a trained arm is ``HybridBinaryClassifier`` with the arguments the
         issue lists, from :func:`trained_pulse`, and every other argument at its default.
+        ``C6`` is twice the default, so that a ``c6`` left out of the call is seen.
         """
-        settings = _paired_settings(geometry, v, gamma)
+        settings = _paired_settings(geometry, v, gamma, c6=2 * DEFAULT_C6)
         layer = bench.trained_pulse(
             settings, v, gamma, interactions=interactions, geometry=geometry
         )
@@ -12034,6 +12035,7 @@ class TestTrainedPulse:
         assert expected["atom_register"] != rydberg_chain(4).positions.tolist()
         assert expected["omega_max"] == 2 * OMEGA != defaults["omega_max"]
         assert expected["local_detuning_max"] != defaults["local_detuning_max"]
+        assert expected["c6"] == 2 * DEFAULT_C6 != defaults["c6"]
         # The layer it builds is the one of the grid point.
         quantum = model.quantum_layer
         assert isinstance(quantum, AnalogRydbergLayer)
@@ -12050,9 +12052,9 @@ class TestTrainedPulse:
         """
         The classifier against the layer and a head built by hand (:class:`_LayerAndHead`):
         weight for weight, output for output and after an Adam step, away from the
-        classifier's default chain and bounds, and the global RNG left where it was.
+        classifier's default chain, ``C6`` and bounds, and the global RNG left where it was.
         """
-        settings = _paired_settings(geometry, v, gamma)
+        settings = _paired_settings(geometry, v, gamma, c6=2 * DEFAULT_C6)
         layer = bench.trained_pulse(
             settings, v, gamma, interactions=interactions, geometry=geometry
         )
