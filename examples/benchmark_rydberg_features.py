@@ -1351,6 +1351,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import dataclasses
 import errno
 import hashlib
@@ -3599,7 +3600,9 @@ class AnalogHybridClassifier(BinaryClassifierBase):
     Parameters
     ----------
     layer:
-        The keyword arguments of :func:`trained_pulse`.
+        The keyword arguments of :func:`trained_pulse`, or their
+        :func:`pulse_config` (the register as its positions, as
+        :meth:`get_config` records it).
     init_seed:
         Seed of the head's initialisation, an integer, as the line's
         ``seeds["init_seed"]``.
@@ -3609,9 +3612,16 @@ class AnalogHybridClassifier(BinaryClassifierBase):
         super().__init__()
         if not _integer(init_seed):
             raise TypeError(f"init_seed must be an int; got {init_seed!r}.")
+        register = layer["register"]
+        # A register given as its positions, as get_config() records it, is rebuilt from them,
+        # so that type(model)(**model.get_config()) builds the same model (ClassifierBase).
+        options = {
+            **layer,
+            "register": register if isinstance(register, AtomRegister) else AtomRegister(register),
+        }
         with torch.random.fork_rng(devices=[]):
-            self._config = {"layer": pulse_config(layer), "init_seed": int(init_seed)}
-            self.quantum_layer = AnalogRydbergLayer(**layer)
+            self._config = {"layer": pulse_config(options), "init_seed": int(init_seed)}
+            self.quantum_layer = AnalogRydbergLayer(**options)
             self.head = nn.Linear(self.quantum_layer.n_outputs, 1)
             # Reseeded after the build, whose own draws are overwritten, as the classifiers do.
             torch.random.default_generator.manual_seed(int(init_seed))
@@ -3619,6 +3629,20 @@ class AnalogHybridClassifier(BinaryClassifierBase):
             nn.init.zeros_(self.head.bias)
             with torch.no_grad():
                 self.quantum_layer.qlayer.weights.zero_()
+
+    def get_config(self) -> dict[str, Any]:
+        """
+        ``{"layer": pulse_config(layer), "init_seed": init_seed}``, a fresh copy.
+
+        ``AnalogHybridClassifier(**model.get_config())`` builds the same model
+        (the register taken from its positions), as for the library's
+        classifiers; the layer's settings, the register's positions included,
+        are deep-copied, so editing the returned config leaves the model's own
+        untouched.
+        """
+        config = super().get_config()
+        config["layer"] = copy.deepcopy(config["layer"])
+        return config
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Raw logits ``w · ⟨Z⟩(x) + b``, shape ``(batch_size, 1)``."""

@@ -11208,6 +11208,30 @@ class TestTrainedPulse:
         assert model.parameter_split() == counted
         assert model.count_parameters() == 3 * layers + n_atoms + 1
 
+    def test_the_recorded_config_rebuilds_the_same_model(self) -> None:
+        """
+        ``type(model)(**model.get_config())`` (``ClassifierBase.get_config``'s contract): the
+        line's ``model["config"]`` rebuilds the register, the initial weights and the outputs,
+        and editing the returned config leaves the model's own untouched.
+        """
+        settings = _replace(QUICK, arms=TRAINED, geometries=("ring",))
+        layer = bench.trained_pulse(settings, 3.0, 0.1, interactions=True, geometry="ring")
+        model = bench.AnalogHybridClassifier(layer, init_seed=7)
+        config = model.get_config()
+        assert config == json.loads(json.dumps(config))  # plain data, as a line records it
+        rebuilt = type(model)(**config)
+        assert rebuilt.get_config() == config
+        np.testing.assert_array_equal(
+            rebuilt.quantum_layer.register.positions, layer["register"].positions
+        )
+        for ours, theirs in zip(model.state_dict().values(), rebuilt.state_dict().values()):
+            assert torch.equal(ours, theirs)
+        x = torch.from_numpy(_inputs(4)).float()  # as fit_and_predict hands them over
+        with torch.no_grad():
+            assert torch.equal(model(x), rebuilt(x))
+        config["layer"]["register"][0][0] += 1.0
+        assert model.get_config()["layer"]["register"] == layer["register"].positions.tolist()
+
     def test_a_layer_is_the_model_of_the_hybrid_head_on_its_inputs_only(self) -> None:
         settings = _replace(QUICK, arms=TRAINED)
         layer = bench.trained_pulse(settings, 1.0, 0.0, interactions=True)
