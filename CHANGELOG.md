@@ -715,7 +715,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--global-rabi-jitter`, records it in every line's settings and in the summaries' device
   model, and the Aquila preset sets it to the datasheet's 0.008; no preset sets
   `global_detuning_jitter`, since no source splits the 0.18 rad/µs between the laser and the
-  atoms (#896, #000)
+  atoms (#896, #904)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
