@@ -9590,9 +9590,10 @@ class TestPresetStepCounts:
             # The paragraph's row at V/Ω = 100 for the default seed: 3328 at γ/Ω 0.1, 3584 at 10.
             (0, 0.1, 3328),
             (0, 10.0, 3584),
-            # The ends of its range over random_state 0 to 9 at V/Ω = 100 with the options of
-            # #889 (3072 to 5120 before them, at seeds 6 and 2), unchanged by #896's and #897's.
-            (2, 0.1, 3072),
+            # The ends of its range over random_state 0 to 9 at V/Ω = 100 with every option of
+            # the preset: 3328 to 4608 since #897 draws v right after u (#907); 3072 to 4608
+            # with the options of #889 and #896, 3072 to 5120 before them.
+            (4, 0.1, 3328),
             (1, 10.0, 4608),
         ],
     )
@@ -9607,7 +9608,8 @@ class TestPresetStepCounts:
         the plateau lasts ``T − t_ramp = 0.2`` µs, in the band ``p = 0``, at Ω and
         ``Δ_i = √3 Ω σ(x_i)`` plus the realisation's offset and the static ``σ_s v_i``
         (#897), and ``Ω_i = Ω (1 + s_g g_k)(1 + s u_i)``, ``u``, the displacements, the
-        offsets, ``g`` (#896) and ``v`` drawn by hand in the order the map documents.
+        offsets and ``g`` (#896) drawn by hand in the order the map documents, ``v``
+        right after ``u`` (#907).
         ``W`` is its spread over the two realisations and the inputs.  An edge segment's
         ``2^7 τ_k`` is 0.2 µs too, so it sets ``n₀`` only with a larger spread, and the
         equality below shows that none does: the count is ``2n₀`` from the plateau, set by
@@ -9627,12 +9629,12 @@ class TestPresetStepCounts:
 
         generator = torch.Generator().manual_seed(bench.jitter_seed(random_state))
         u = torch.randn((4,), generator=generator, dtype=torch.float64).numpy()
+        v = torch.randn((4,), generator=generator, dtype=torch.float64).numpy()
         z = torch.randn((2, 4, 2), generator=generator, dtype=torch.float64).numpy()
         offsets = torch.randn((2, 4), generator=generator, dtype=torch.float64).numpy()
         g = torch.randn((2,), generator=generator, dtype=torch.float64).numpy()
-        v = torch.randn((4,), generator=generator, dtype=torch.float64).numpy()
         assert settings.global_rabi_jitter == 0.008
-        # No c between g and v: the preset sets no global_detuning_jitter (#896).
+        # No c after g: the preset sets no global_detuning_jitter (#896).
         assert settings.detuning_spread == 0.37
         nominal = np.asarray(fmap.register.positions)
         deltas = math.sqrt(3) * OMEGA / (1.0 + np.exp(-inputs))

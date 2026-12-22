@@ -533,16 +533,19 @@ feature is ``f(Ω (1 + s u), Δ + σ_s v)`` exactly, ``f`` the detuned Rabi
 formula above, with no Monte Carlo error; its average over devices (over
 seeds) is ``E[f(Ω (1 + s u), Δ + σ_s W)]``, ``W`` standard normal.
 
-**Drawn last.**  ``v`` is the last block of *The draws*, so turning
-``σ_s`` on leaves every other draw of a seed as it was: the same pattern
-``u``, displacements, offsets and global fluctuations, with and without
-it.  Unlike ``u``, ``v`` therefore depends on ``K`` and on which other
-options are on, the averaged ones and ``rabi_spread``, which draw before
-it: another ``K``, or another set of those options, draws another
-detuning pattern from the same seed.  The
-pattern is the same in every realisation and adds no solver run: with
-``σ_s`` alone the map evolves one Hamiltonian per chunk, as without any
-option, and ``jitter_samples`` is refused, as for ``rabi_spread`` alone.
+**Drawn second, after ``u``** (decided in #907).  ``v`` is block 2 of
+*The draws*, and with ``σ_s > 0`` block 1, ``u``, is drawn also when
+``rabi_spread`` is off, so ``v`` is the second ``N`` normals of the seed
+and depends on the seed and ``N`` alone, as ``u`` does: the device, both
+of its patterns, does not change with ``K`` (a Monte Carlo choice, not a
+device value) or with the other options, so a check of the average over
+``K`` at one seed compares one device.  Turning ``σ_s`` on leaves ``u``
+as it was and moves the blocks after it, the displacements, offsets and
+global fluctuations, to other normals of the seed, as turning ``s`` on did
+in #889.  The pattern is the same in every realisation and adds no solver
+run: with ``σ_s`` alone the map evolves one Hamiltonian per chunk, as
+without any option, and ``jitter_samples`` is refused, as for
+``rabi_spread`` alone.
 The seed is required.  ``σ_s = 0`` draws nothing and leaves every
 Hamiltonian as it was, so the map is the one without the option bit for
 bit, with and without the options above, and
@@ -560,18 +563,18 @@ at construction from one CPU ``torch.Generator`` seeded with
 all ``float64``:
 
 1. ``u = randn((N,))``: ``u[i]`` the Rabi-frequency pattern of atom ``i``
-   (``rabi_spread``);
-2. ``z = randn((K, N, 2))``: ``z[k, i, c]`` the displacement of coordinate
+   (``rabi_spread``), drawn also with ``s = 0`` when ``σ_s > 0``;
+2. ``v = randn((N,))``: ``v[i]`` the static detuning offset of atom ``i``
+   (``detuning_spread``);
+3. ``z = randn((K, N, 2))``: ``z[k, i, c]`` the displacement of coordinate
    ``c`` (0 = ``x``, 1 = ``y``) of atom ``i`` in realisation ``k``
    (``position_jitter``), drawn also without interactions;
-3. ``w = randn((K, N))``: ``w[k, i]`` the detuning offset of atom ``i`` in
+4. ``w = randn((K, N))``: ``w[k, i]`` the detuning offset of atom ``i`` in
    realisation ``k`` (``detuning_jitter``);
-4. ``g = randn((K,))``: ``g[k]`` the global Rabi-frequency fluctuation of
+5. ``g = randn((K,))``: ``g[k]`` the global Rabi-frequency fluctuation of
    realisation ``k`` (``global_rabi_jitter``);
-5. ``c = randn((K,))``: ``c[k]`` the global detuning offset of realisation
-   ``k`` (``global_detuning_jitter``);
-6. ``v = randn((N,))``: ``v[i]`` the static detuning offset of atom ``i``
-   (``detuning_spread``).
+6. ``c = randn((K,))``: ``c[k]`` the global detuning offset of realisation
+   ``k`` (``global_detuning_jitter``).
 
 Realisation ``k`` takes row ``k`` of every block drawn: the register
 ``positions + σ z[k]`` (the register itself without position jitter or
@@ -579,26 +582,28 @@ interactions), the offsets ``σ_Δ w[k]``, the factor ``1 + s_g g[k]`` and the
 offset ``σ_c c[k]``; every realisation has the factors ``1 + s u`` and the
 offsets ``σ_s v``.  So the
 map evolves ``K`` realisations per chunk with any options on, not a product
-of counts.  **A new option appends its block after the last one**, so a
-config without it draws what it drew before.  The order keeps five things:
+of counts.  The static patterns come first, the averaged blocks after
+them.  **A new averaged option appends its block after the last one, and a
+new static option its block after the last static one, with every static
+block before it drawn whenever it is on**, so a config without the new
+option draws what it drew before.  The order keeps five things:
 
-* the displacements are the first block whenever ``s = 0``, so a config from
-  before #889 draws the displacements it drew then;
-* ``u`` comes first and depends on the seed and ``N`` alone, so the
-  device's Rabi-frequency pattern does not change with ``K`` or with the
-  other options (its detuning pattern ``v`` does, below);
+* the displacements are the first block whenever ``s = σ_s = 0``, so a
+  config from before #889 draws the displacements it drew then;
+* ``u`` and ``v`` come first and each depends on the seed and ``N`` alone,
+  so the device, its Rabi-frequency and its detuning pattern, does not
+  change with ``K`` or with the other options;
 * ``z`` is drawn with ``σ > 0`` also without interactions (where no register
   is built from it), so every later block is the same with and without
   them, as the benchmark's arms A and B need;
 * ``g`` and ``c`` (#896) come after the blocks of #889, so a config with
   ``s_g = σ_c = 0``, every config from before #896 among them, draws the
   ``u``, ``z`` and ``w`` it drew then;
-* ``v`` (#897) comes after ``g`` and ``c``, so a config with ``σ_s = 0``,
-  every config from before #897 among them, draws the ``u``, ``z``, ``w``,
-  ``g`` and ``c`` it drew then, and turning ``σ_s`` on changes none of them.
-  The price is that ``v``, unlike ``u``, depends on ``K`` and on the
-  other options on, the averaged ones and ``rabi_spread`` (*The detuning
-  spread*).
+* ``v`` (#897) is drawn only with ``σ_s > 0``, and ``u`` without ``s``
+  only then, so a config with ``σ_s = 0``, every config from before #897
+  among them, draws the ``u``, ``z``, ``w``, ``g`` and ``c`` it drew then.
+  Turning ``σ_s`` on keeps ``u`` and moves ``z``, ``w``, ``g`` and ``c`` to
+  other normals (*The detuning spread*).
 
 A device-compatible pulse
 -------------------------
@@ -1887,9 +1892,9 @@ class RydbergFeatureMap:
         ``(2^63 − 1) // 8``, for its ``(K,)`` ``float64`` draw (#896).
     jitter_seed:
         The seed everything random of the map is drawn from, once, at
-        construction (the Rabi-frequency pattern, the displacements, the
-        detuning offsets, the global fluctuations and the detuning pattern,
-        in the order of *The draws* in the module docstring), an integer in
+        construction (the Rabi-frequency and detuning patterns, the
+        displacements, the detuning offsets and the global fluctuations, in
+        the order of *The draws* in the module docstring), an integer in
         ``[0, 2^64)``.  Required when ``position_jitter``,
         ``detuning_jitter``, ``rabi_spread``, ``global_rabi_jitter``,
         ``global_detuning_jitter`` or ``detuning_spread`` is above 0 and
@@ -1948,7 +1953,7 @@ class RydbergFeatureMap:
         ``σ_s`` in rad/µs, a finite number ``>= 0``.  ``0.0`` (default): the
         detunings are the encoding's.  ``σ_s > 0``: atom ``i`` has
         ``Δ_i + σ_s v_i`` with a standard normal ``v_i`` drawn once from
-        ``jitter_seed``, after every other draw, a **static** pattern, the
+        ``jitter_seed`` right after ``u``, a **static** pattern, the
         same in every shot and realisation and not averaged (the detuning
         inhomogeneity over the array; Aquila: ``σ_s = 0.37`` rad/µs, Wurtz
         et al. 2023, §1.5; see *The detuning spread* in the module
@@ -2257,10 +2262,10 @@ class RydbergFeatureMap:
         ``(1 + s u, registers, σ_Δ w, 1 + s_g g, σ_c c, σ_s v)``: every draw from the seed, once.
 
         One CPU generator seeded with ``jitter_seed``, and from it the blocks
-        ``u``, ``z``, ``w``, ``g``, ``c``, ``v`` in the order, shapes and
+        ``u``, ``v``, ``z``, ``w``, ``g``, ``c`` in the order, shapes and
         indexing of *The draws* in the module docstring, each only when its
-        option is on, returned as: the factors ``1 + s u``, each checked
-        ``> 0``; the registers ``AtomRegister(positions + σ · z[k])``; the
+        option is on (``u`` also with ``σ_s > 0``), returned as: the factors
+        ``1 + s u``, each checked ``> 0``; the registers ``AtomRegister(positions + σ · z[k])``; the
         offsets ``σ_Δ w`` in rad/µs; the factors ``1 + s_g g``, each checked
         ``> 0``; the offsets ``σ_c c`` in rad/µs; and the static offsets
         ``σ_s v`` in rad/µs, shape ``(N,)``.  ``None`` (no register) for an
@@ -2279,8 +2284,11 @@ class RydbergFeatureMap:
         samples = 0 if self._jitter_samples is None else self._jitter_samples
         generator = torch.Generator(device="cpu").manual_seed(seed)
         factors = None
-        if self._rabi_spread > 0:
+        # u is drawn also with rabi_spread off when detuning_spread is on, so v
+        # takes the same normals of the seed whatever the other options are.
+        if self._rabi_spread > 0 or self._detuning_spread > 0:
             u = torch.randn((n,), generator=generator, dtype=torch.float64)
+        if self._rabi_spread > 0:
             factors = 1 + self._rabi_spread * u
             for i in range(n):
                 if not factors[i] > 0:
@@ -2290,6 +2298,10 @@ class RydbergFeatureMap:
                         f"(u_i = {float(u[i])!r}): Ω_i = Ω (1 + s u_i) must stay positive "
                         "for every atom; pass a smaller rabi_spread."
                     )
+        pattern = None
+        if self._detuning_spread > 0:
+            v = torch.randn((n,), generator=generator, dtype=torch.float64)
+            pattern = self._detuning_spread * v
         registers: list[AtomRegister] = []
         if self._position_jitter > 0:
             z = torch.randn((samples, n, 2), generator=generator, dtype=torch.float64)
@@ -2325,10 +2337,6 @@ class RydbergFeatureMap:
         if self._global_detuning_jitter > 0:
             c = torch.randn((samples,), generator=generator, dtype=torch.float64)
             global_offsets = self._global_detuning_jitter * c
-        pattern = None
-        if self._detuning_spread > 0:
-            v = torch.randn((n,), generator=generator, dtype=torch.float64)
-            pattern = self._detuning_spread * v
         return factors, tuple(registers), offsets, global_factors, global_offsets, pattern
 
     @property

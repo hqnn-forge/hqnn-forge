@@ -483,12 +483,13 @@ Rabi-frequency spread*).
     `u_i` are independent per atom because the sources give an RMS and no correlation length.
     A draw with `1 + s u_i ≤ 0` is refused.
 - **One set of realisations.** Positions, offsets and the pattern come from one generator
-  seeded with `jitter_seed`, in the order: the pattern `u` (`N` values), the displacements
-  (`K × N × 2`), the offsets (`K × N`), then the two draws of
-  [Global shot-to-shot fluctuations](#global-shot-to-shot-fluctuations) (`K` each) and the
-  pattern of [Detuning spread](#detuning-spread) (`N` values), each only when its option is
-  on; a later option appends its draw after these. Realisation `k` pairs
-  displacement `k` with offset `k`, so `K` realisations cost `K` evolutions, not `K²`.
+  seeded with `jitter_seed`, in the order: the pattern `u` (`N` values), the pattern of
+  [Detuning spread](#detuning-spread) (`N` values), the displacements (`K × N × 2`), the
+  offsets (`K × N`), then the two draws of
+  [Global shot-to-shot fluctuations](#global-shot-to-shot-fluctuations) (`K` each), each only
+  when its option is on (`u` also when the detuning spread is); a later averaged option
+  appends its draw after these, a later static one after the two patterns. Realisation `k`
+  pairs displacement `k` with offset `k`, so `K` realisations cost `K` evolutions, not `K²`.
   `jitter_samples` (`K`) is required with `position_jitter`, `detuning_jitter` or a global
   option, the averaged options; `jitter_seed` with any of them, `rabi_spread` or
   `detuning_spread`. With `σ_Δ = 0`
@@ -577,12 +578,15 @@ an option of the feature map and off by default (#897). Derived in
   distribution (it writes `δΔ`, where its spreads are written `⟨δ…²⟩^(1/2)` and called RMS).
   Drawn into `v_i` it would become independent between atoms and normal, neither of which the
   source says. It is not modelled.
-- **Drawn last.** `v` is the last draw from `jitter_seed`, so turning the option on changes
-  no other draw of a seed, and a configuration written before #897 builds the same map. Unlike
-  the Rabi-frequency pattern, which is drawn first, `v` therefore changes with `K` and with
-  the other options on, the averaged ones and `rabi_spread`. It needs `jitter_seed` and takes no `jitter_samples`, and it costs
-  no evolution: with the option alone the map evolves one register, as without it. `σ_s = 0`
-  gives the map without it bit for bit.
+- **Drawn second** (decided in #907). `v` is drawn right after the Rabi-frequency pattern
+  `u`, which is then drawn also without `rabi_spread`, so `v` is the second `N` normals of the
+  seed: like `u`, it depends on the seed and `N` alone, and the device does not change with
+  `K`, a Monte Carlo choice, or with the other options. A configuration without the option,
+  every one written before #897 among them, draws what it drew before. Turning it on keeps
+  `u` and moves the later draws, the displacements, offsets and global fluctuations, to other
+  normals of the seed, as `rabi_spread` did in #889. It needs `jitter_seed` and takes no
+  `jitter_samples`, and it costs no evolution: with the option alone the map evolves one
+  register, as without it. `σ_s = 0` gives the map without it bit for bit.
 
 ## Closed-form limits
 
@@ -607,7 +611,7 @@ rows are checked by the feature map (#499, #730, #731, #732, #804, #889, #896, #
 | Ramp and levels | One atom, `Δ = 0`: `⟨n⟩ = sin²(ΩT/2)` for any ramp and segmentation. Off resonance the segments converge to the time-dependent Schrödinger equation at second order; without ramp and levels, the square pulse bit for bit; the level boundaries are `ln((2m − 1)/(2L − 2m − 1))` |
 | Detuning offsets and Rabi-frequency spread | One atom, `γ = 0`: the feature is the mean of `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at the drawn offsets, and within its Monte Carlo error of the average over the Gaussian offset (by quadrature); at a spread `s` it is that formula at `Ω (1 + s u)`, and its average over seeds is the Gaussian average over `u`. `σ_Δ = 0` and `s = 0` give the map without them bit for bit |
 | Global shot-to-shot fluctuations | One atom, `γ = 0`: the feature is the mean of the detuned Rabi formula at `Ω (1 + s_g g_k)` and within its Monte Carlo error of the average over the Gaussian `g` (by quadrature); resonant, that average is `½ (1 − cos(Ωt) e^(−(s_g Ω t)²/2))`. Two atoms without interactions under `σ_c`: `⟨n_0 n_1⟩` is within its Monte Carlo error of the average of `f_0 f_1` over one common offset, and away from the product of the averages. `s_g = 0` and `σ_c = 0` give the map without them bit for bit |
-| Detuning spread | One atom, `γ = 0`: the feature is `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at the offset `Δ + σ_s v` drawn after every other draw of the seed, exactly, also with the averaged options (then the mean over their realisations); averaged over seeds, within its Monte Carlo error of the average over the Gaussian offset (by quadrature). `σ_s = 0` gives the map without it bit for bit |
+| Detuning spread | One atom, `γ = 0`: the feature is `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at the offset `Δ + σ_s v` drawn right after the Rabi-frequency pattern, exactly, also with the averaged options (then the mean over their realisations); averaged over seeds, within its Monte Carlo error of the average over the Gaussian offset (by quadrature). `σ_s = 0` gives the map without it bit for bit |
 | Readout times | One atom, square pulse, `γ = 0`: block `k` is `Ω²/Ω_eff² · sin²(Ω_eff t_k/2)`. A resonant atom under the ramp: `sin²(Ω (t_k − t_ramp)/2)`, the area of its program. Block `k` equals the features of the program of `t_k` alone, to rounding at `γ = 0` and to the solver's tolerance with dephasing; one time at the end of the pulse gives the features without readout times bit for bit |
 
 ## Separation measures

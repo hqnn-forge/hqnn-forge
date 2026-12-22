@@ -2262,22 +2262,23 @@ class TestFeatureMapStepCount:
         """
         ``(register, Ω factors, detunings)`` of each realisation of :meth:`offset_map`.
 
-        Drawn by hand in the documented order: ``u = randn((N,))``,
-        ``z = randn((K, N, 2))``, ``w = randn((K, N))``, then, with the
-        options of #896, ``g = randn((K,))`` and ``c = randn((K,))``, and with
-        that of #897 ``v = randn((N,))``: the factors ``(1 + s_g g_k)(1 + s u)``
-        and the detunings ``Δ + σ_Δ w_k + σ_c c_k + σ_s v``.
+        Drawn by hand in the documented order: ``u = randn((N,))``, with the
+        option of #897 ``v = randn((N,))`` (#907), ``z = randn((K, N, 2))``,
+        ``w = randn((K, N))``, then, with the options of #896,
+        ``g = randn((K,))`` and ``c = randn((K,))``: the factors
+        ``(1 + s_g g_k)(1 + s u)`` and the detunings
+        ``Δ + σ_Δ w_k + σ_c c_k + σ_s v``.
         """
         fluctuation = feature_map.global_rabi_jitter
         common = feature_map.global_detuning_jitter
         spread = feature_map.detuning_spread
         generator = torch.Generator().manual_seed(self.SEED)
         u = torch.randn((2,), generator=generator, dtype=F64)
+        v = torch.randn((2,), generator=generator, dtype=F64) if spread > 0 else None
         z = torch.randn((3, 2, 2), generator=generator, dtype=F64)
         w = torch.randn((3, 2), generator=generator, dtype=F64)
         g = torch.randn((3,), generator=generator, dtype=F64) if fluctuation > 0 else None
         c = torch.randn((3,), generator=generator, dtype=F64) if common > 0 else None
-        v = torch.randn((2,), generator=generator, dtype=F64) if spread > 0 else None
         delta = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
         positions = feature_map.register.positions
         return [

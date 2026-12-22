@@ -419,12 +419,12 @@ formulas are the model page's and are only referred to:
     ("Device realism").
 ``--detuning-spread σ_s`` (#897)
     Atom ``i`` detuned by ``Δ_i + σ_s v_i`` (rad/µs), ``v_i`` standard
-    normal, one static pattern drawn from :func:`jitter_seed` after every
-    other draw, the same in every shot, realisation, grid point and fold:
-    the spread of Δ over the array, which the source describes as fixed
-    (*Detuning spread*).  It takes no ``K``, but as the last draw it changes
-    with ``--jitter-samples`` and with the other options on, the averaged
-    ones and ``--rabi-spread``.
+    normal, one static pattern drawn from :func:`jitter_seed` right after
+    the Rabi-frequency pattern, the same in every shot, realisation, grid
+    point and fold: the spread of Δ over the array, which the source
+    describes as fixed (*Detuning spread*).  It takes no ``K``, and like
+    ``--rabi-spread``'s pattern it depends on the seed and ``N`` alone, not
+    on ``--jitter-samples`` or the other options (#907).
 ``--encoding global-drive --levels L --t-ramp τ [--n-ramp-segments n]``
     ``Δ_i = Δ_local · h_i``, ``h_i = round(σ(x_i)(L − 1))/(L − 1)``,
     ``Δ_local = √3 Ω`` (*Encoding*), under a global trapezoid ``Ω(t)``
@@ -498,8 +498,8 @@ atoms' inputs, "Pair correlations"), which still holds:
   ``Ω (1 + s u_i)`` of a realisation alike, which keeps ``H_k`` a sum of
   single-atom terms, and is drawn after the offsets, so it is arm A's too.
   So are the static offsets of ``--detuning-spread`` (#897): ``σ_s v_i``
-  adds to atom ``i``'s detuning alone, and ``v`` is drawn last, after the
-  displacements arm B draws and does not use.
+  adds to atom ``i``'s detuning alone, and ``v`` is drawn before the
+  displacements, from the seed and ``N`` alone.
 * *The detection error acts per atom*: ``p01 + c ⟨n_i⟩`` is a function of
   ``⟨n_i⟩`` alone.
 
@@ -531,8 +531,8 @@ Carlo error of ``ρ̄`` (of order ``1/√K``) is common to them as well and not
 in the fold spread; ``K``, not the folds, controls it.  So are the
 Rabi-frequency pattern of ``--rabi-spread`` and the detuning pattern of
 ``--detuning-spread``: a run is one device, and another ``--seed`` is
-another (and, for the detuning pattern, which is drawn last, another
-``--jitter-samples`` or another set of the other options too).  It is recorded in ``seeds["jitter_seed"]`` and in
+another; ``--jitter-samples`` and the other options do not change it, since
+both patterns are drawn first (#907).  It is recorded in ``seeds["jitter_seed"]`` and in
 ``feature_map["config"]["jitter_seed"]``.
 
 **Device limits.**  Every map of a global drive is checked with
@@ -748,24 +748,28 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   the same count as with ``s_g = 0`` at every grid point of ``γ/Ω`` 0.1, 1
   and 10 and every ``random_state`` from 0 to 9, so the counts and ranges
   of the item above hold with it.
-* *The option of #897.*  The preset adds ``σ_s = 0.37`` rad/µs, drawn last,
-  so the other draws of a seed are those of the item above.  Re-measured
-  with and without it, every other option of the preset on, ``σ = 0.2`` µm
-  (``K = 2``) and ``--correlations``, on inputs of
-  ``np.random.default_rng(0)`` (other inputs than the items above): the
-  error of ``n`` segments at ``γ = 0`` over the default grid, on 64 random
-  inputs in ``(−π, π)``, was 1.36e-4 at 16 and 3.40e-5 at 32 (1.33e-4 and
-  3.34e-5 with ``σ_s = 0``), so 32 is still the first power of two within
-  ``tol``; on 14 random inputs and two at the bounds the features at 200
-  steps were off the Richardson value of 3200 and 6400 by at most 3.7e-7,
-  2.3e-6 and 5.07e-5 at ``γ/Ω`` 0.1, 1 and 10 over the whole grid (3.8e-7,
-  2.3e-6 and 5.07e-5 with ``σ_s = 0``; a third of ``|F_100 − F_200|`` gave
-  the same to three digits), and the two errors together stay below
-  ``1e-4`` (``3.40e-5 + 5.07e-5``).  ``step_count(X, tol=1e-4)`` in arm A
-  returned the same count with and without ``σ_s`` at every grid point of
-  ``γ/Ω`` 0.1, 1 and 10 and every ``random_state`` from 0 to 9 (210
-  counts, 512 to 768 at ``V/Ω = 10``, 1024 to 1536 at 30 and 3072 to 4608
-  at 100), so the counts and ranges above hold with it.
+* *The option of #897.*  The preset adds ``σ_s = 0.37`` rad/µs, drawn
+  right after the Rabi-frequency pattern (#907), so the pattern of a seed
+  is that of the items above and its displacements, offsets and global
+  factors are others.  Re-measured with and without it, every other option
+  of the preset on, ``σ = 0.2`` µm (``K = 2``) and ``--correlations``, at
+  ``random_state`` 0, on inputs of ``np.random.default_rng(0)`` (other
+  inputs than the items above): the error of ``n`` segments at ``γ = 0``
+  over the default grid, on 64 random inputs in ``(−π, π)``, was 1.34e-4 at
+  16 and 3.36e-5 at 32 (1.33e-4 and 3.34e-5 with ``σ_s = 0``), so 32 is
+  still the first power of two within ``tol``; on 14 random inputs and two
+  at the bounds the features at 200 steps were off the Richardson value of
+  3200 and 6400 by at most 3.8e-7, 2.2e-6 and 5.12e-5 at ``γ/Ω`` 0.1, 1 and
+  10 over the whole grid (3.8e-7, 2.3e-6 and 5.07e-5 with ``σ_s = 0``; a
+  third of ``|F_100 − F_200|`` gave the same to three digits), and the two
+  errors together stay below ``1e-4`` (``3.36e-5 + 5.12e-5``).
+  ``step_count(X, tol=1e-4)`` in arm A returned the counts above at every
+  grid point at ``random_state`` 0; over 0 to 9 (210 counts at ``γ/Ω`` 0.1,
+  1 and 10) it was 512 to 768 at ``V/Ω = 10``, 1024 to 1536 at 30 and 3328
+  to 4608 at 100, and up to ``V/Ω = 3`` the counts above at every seed.  It
+  differs from the count without ``σ_s`` at 25 of the 210, all at ``V/Ω >=
+  10`` and ``random_state`` 2 to 8, by 256 to 768 either way: the
+  displacements of those seeds are others.
 
 **Cost.**  Position jitter evolves arm A ``K`` times (not arm B); detuning
 jitter and the global Rabi-frequency jitter evolve both arms ``K`` times,
@@ -2152,7 +2156,8 @@ class Settings:
         ``σ_s`` in rad/µs, a finite number ``>= 0`` (default ``0.0``: off),
         the map's option of the same name (#897): one static pattern
         ``Δ_i + σ_s v_i`` of the atoms' detunings, drawn from
-        :func:`jitter_seed` after every other draw, and not averaged.
+        :func:`jitter_seed` right after the Rabi-frequency pattern, and not
+        averaged.
     encoding:
         A value of :data:`ENCODINGS`: ``"square"`` (default,
         :class:`~hqnn_forge.rydberg.PulseEncoding`) or ``"global-drive"``
