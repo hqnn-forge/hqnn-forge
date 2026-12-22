@@ -540,8 +540,8 @@ atoms' inputs, "Pair correlations"), which still holds:
   adds to atom ``i``'s detuning alone, and ``v`` is drawn before the
   displacements, from the seed and ``N`` alone.  So is the common offset
   of ``--global-detuning-jitter`` (#905): ``σ_c c_k`` adds to each atom's
-  detuning, a single-atom term for each, and ``c`` is drawn last, from the
-  seed and ``K``, so it is arm A's too.
+  detuning, a single-atom term for each, and ``c`` is drawn last, after the
+  same draws of the same seed, ``K`` and ``N``, so it is arm A's too.
 * *The detection error acts per atom*: ``p01 + c ⟨n_i⟩`` is a function of
   ``⟨n_i⟩`` alone.
 
