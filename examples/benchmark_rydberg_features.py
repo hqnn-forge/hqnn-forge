@@ -1166,8 +1166,9 @@ of a head imports all of them (below torch 2.4,
 and mpmath, with this script).  So before :meth:`FeatureCache.fetch` stores an entry, it
 reads the distributions again (on the same ``sys.path`` entries,
 :data:`DISTRIBUTIONS_PATH`) when a module was imported since its last look,
-and where the distribution of a module imported since the import of this
-script differs from :data:`DISTRIBUTIONS`, it stores nothing and stops the
+and where the distribution of a module imported since that look (the first
+time, since the import of this script) differs from :data:`DISTRIBUTIONS`,
+it stores nothing and stops the
 run with a message that names it and ``--no-cache`` (#887, #892); the lines
 and entries written before stay.  A module counts by its full name, and
 belongs to the distributions of its top-level name.  An upgrade of a
@@ -4535,9 +4536,9 @@ class FeatureCache:
         RuntimeError
             Before an entry is stored, where the cache keys by the versions
             read at the import, if a distribution of which the process
-            imported a module only after them differs from
-            :data:`DISTRIBUTIONS` now (:meth:`_check_imported_since`, #887,
-            #892).  The message names each
+            imported a module only after them, and since the last such check,
+            differs from :data:`DISTRIBUTIONS` now
+            (:meth:`_check_imported_since`, #887, #892).  The message names each
             such distribution with both versions; no entry and no ``.part``
             file is written.
         """
