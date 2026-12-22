@@ -4149,9 +4149,9 @@ DISTRIBUTIONS: Final[dict[str, str]] = installed_distributions(DISTRIBUTIONS_PAT
 #: ``torch._dynamo`` among them, by the first optimiser of a head (below
 #: torch 2.4, ``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo``, and
 #: with it sympy and mpmath, with this script).  :meth:`FeatureCache.fetch`
-#: refuses to store features once such a module is imported and its
-#: distribution differs from :data:`DISTRIBUTIONS` (#887), also where the
-#: distribution was imported with the script (#892).
+#: refuses to store features where such a module was imported since its last
+#: check and its distribution differs from :data:`DISTRIBUTIONS` (#887), also
+#: where the distribution was imported with the script (#892).
 MODULES_AT_IMPORT: Final[frozenset[str]] = frozenset(sys.modules.copy())
 
 
