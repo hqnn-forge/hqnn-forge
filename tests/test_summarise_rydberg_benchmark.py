@@ -455,7 +455,8 @@ def test_a_file_without_arm_b_says_so_in_one_line_and_prints_no_empty_table() ->
         )
     # --long: the arm − baseline rows, and no table of A − B comparisons.
     assert _section(text, "### Every comparison") == (
-        "| comparison | against | n | mean ΔMCC | W pairs | p (exact) | p floor | p Holm | r_rb |\n"
+        "| comparison | against | n | mean ΔMCC | W pairs | p (exact) | p floor | p Holm | r_rb "
+        "|\n"
         "|---|---|---|---|---|---|---|---|---|\n"
         "| A/linear V/Ω=1 γ/Ω=0 | C/linear | 13 | +0.310 | 13 | 2.44e-04 | 2.44e-04 | "
         "9.77e-04 **✓** | +1.00 |\n"
@@ -1909,12 +1910,12 @@ def _modelled(lines: list[dict[str, Any]], **config: Any) -> list[dict[str, Any]
 IDEAL_TEXT = (
     "readout_error none, position_jitter 0, jitter_samples none, encoding square, "
     "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
-    "global_detuning_jitter 0"
+    "global_detuning_jitter 0, global_detuning_offset 0"
 )
 #: The device models of the refusals' heading (#775, #889, #896, #897, #905).
 MODELS = (
     "(readout_error, position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
-    "global_rabi_jitter, detuning_spread, global_detuning_jitter)"
+    "global_rabi_jitter, detuning_spread, global_detuning_jitter, global_detuning_offset)"
 )
 
 
@@ -1932,7 +1933,8 @@ def test_a_detection_error_beside_an_ideal_run_is_refused(
         f"dataset 'toy' has lines of 2 device models {MODELS} in row A/linear chain V/Ω=1 "
         f"γ/Ω=0: {IDEAL_TEXT} ({N_FOLDS} lines); readout_error [0.01, 0.08], position_jitter "
         "0, jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
-        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0 "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
         f"({N_FOLDS} lines) (rows with more than one: 3 of 5).  " + REALISM_ADVICE
     )
 
@@ -1947,7 +1949,8 @@ def test_jitter_beside_an_ideal_run_is_refused_with_the_label_bonds(
         f"device models {MODELS} in row "
         f"A/linear chain V/Ω=1 γ/Ω=0: {IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, "
         f"position_jitter 0.2, jitter_samples 8, encoding square, detuning_jitter 0, "
-        "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0 "
+        "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
         f"({N_FOLDS} lines) (rows with more than one: 3 of 5).  " + REALISM_ADVICE
     )
     # Another K is another model; another seed of the same model is not refused.
@@ -1966,7 +1969,8 @@ def test_another_encoding_is_refused(capsys: pytest.CaptureFixture[str]) -> None
         f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
         "jitter_samples none, encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32, "
         "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
-        f"global_detuning_jitter 0 ({N_FOLDS} lines) (rows with more than one: 3 of 5)."
+        f"global_detuning_jitter 0, global_detuning_offset 0 ({N_FOLDS} lines) (rows with more "
+        "than one: 3 of 5)."
     ) in _refusal(_modelled(_records()) + ramped, capsys)
     coarse = _modelled(_records(), encoding={**RAMP, "levels": 4})
     assert "encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32" in _refusal(
@@ -1988,8 +1992,8 @@ def test_lines_from_before_the_options_are_the_ideal_model_and_print_as_before()
     before = summary.summarise(_records(), permutations=99, long=True)
     assert summary.summarise(old + _modelled(_records()), permutations=99, long=True) == before
     assert {summary.feature_realism(r) for r in old} == {
-        (None, 0.0, None, "square", 0.0, 0.0, 0.0, 0.0, 0.0),
-        (None, 0.0, None, None, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (None, 0.0, None, "square", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (None, 0.0, None, None, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
     }
 
 
@@ -2016,6 +2020,7 @@ def test_the_runner_and_the_summariser_read_one_model_alike() -> None:
         0.008,
         0.37,
         0.0,
+        0.0,
     )
 
 
@@ -2027,7 +2032,8 @@ def test_the_detuning_jitter_and_the_rabi_spread_beside_an_ideal_run_are_refused
     assert (
         f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
         "jitter_samples 8, encoding square, detuning_jitter 0.18, rabi_spread 0, "
-        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0 "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
         f"({N_FOLDS} lines)"
     ) in _refusal(_modelled(_records()) + offsets, capsys)
     spread = _modelled(_records(), rabi_spread=0.02, jitter_seed=3)
@@ -2046,7 +2052,8 @@ def test_the_global_rabi_jitter_beside_an_ideal_run_is_refused(
     assert (
         f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
         "jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0, "
-        "global_rabi_jitter 0.008, detuning_spread 0, global_detuning_jitter 0 "
+        "global_rabi_jitter 0.008, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
         f"({N_FOLDS} lines)"
     ) in _refusal(_modelled(_records()) + fluctuation, capsys)
     for line in fluctuation:
@@ -2061,7 +2068,8 @@ def test_the_detuning_spread_beside_an_ideal_run_is_refused(
     assert (
         f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
         "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
-        "global_rabi_jitter 0, detuning_spread 0.37, global_detuning_jitter 0 "
+        "global_rabi_jitter 0, detuning_spread 0.37, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
         f"({N_FOLDS} lines)"
     ) in _refusal(_modelled(_records()) + spread, capsys)
     for line in spread:
@@ -2080,14 +2088,41 @@ def test_the_global_detuning_jitter_beside_an_ideal_run_is_refused(
     assert (
         f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
         "jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0, "
-        f"global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0.18 ({N_FOLDS} lines)"
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0.18, "
+        f"global_detuning_offset 0 ({N_FOLDS} lines)"
     ) in _refusal(_modelled(_records()) + common, capsys)
     per_atom = _modelled(_records(), detuning_jitter=0.18, jitter_samples=8, jitter_seed=3)
     assert (
         "detuning_jitter 0.18, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
-        f"global_detuning_jitter 0 ({N_FOLDS} lines)"
+        f"global_detuning_jitter 0, global_detuning_offset 0 ({N_FOLDS} lines)"
     ) in _refusal(common + per_atom, capsys)
     for line in common:
+        assert summary.feature_realism(line) == bench.feature_realism(line)
+
+
+def test_the_global_detuning_offset_beside_an_ideal_run_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    The option of #906 is part of the device model, as the runner reads it: lines with a
+    fixed offset are refused beside lines without it, and the two ends of the bracket,
+    ``+0.63`` and ``−0.63`` rad/µs, beside each other.
+    """
+    high = _modelled(_records(), global_detuning_offset=0.63)
+    assert (
+        f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        f"global_detuning_offset 0.63 ({N_FOLDS} lines)"
+    ) in _refusal(_modelled(_records()) + high, capsys)
+    low = _modelled(_records(), global_detuning_offset=-0.63)
+    assert (
+        f"global_detuning_offset 0.63 ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        f"global_detuning_offset -0.63 ({N_FOLDS} lines)"
+    ) in _refusal(high + low, capsys)
+    for line in high + low:
         assert summary.feature_realism(line) == bench.feature_realism(line)
 
 

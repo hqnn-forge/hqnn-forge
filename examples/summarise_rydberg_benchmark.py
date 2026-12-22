@@ -152,7 +152,7 @@ sampled, and such a run summarises as before.
 **One row, one device model** (#775).  Nor may the lines of a row come from
 different device models: the same ``(readout_error, position_jitter,
 jitter_samples, encoding, detuning_jitter, rabi_spread, global_rabi_jitter,
-detuning_spread, global_detuning_jitter)``,
+detuning_spread, global_detuning_jitter, global_detuning_offset)``,
 read from the map's
 settings in the line's
 ``feature_map`` (:func:`feature_realism`; the encoding as ``square`` or as the
@@ -687,15 +687,15 @@ def _check_one_measurement(
 
 
 #: readout_error, position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread,
-#: global_rabi_jitter, detuning_spread, global_detuning_jitter
-Realism = tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any]
+#: global_rabi_jitter, detuning_spread, global_detuning_jitter, global_detuning_offset
+Realism = tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any, Any]
 
 
 def feature_realism(record: Mapping[str, Any]) -> Realism:
     """
     The device model of a line's features: ``(readout_error, position_jitter, jitter_samples,
     encoding, detuning_jitter, rabi_spread, global_rabi_jitter, detuning_spread,
-    global_detuning_jitter)``.
+    global_detuning_jitter, global_detuning_offset)``.
 
     As the runner's :func:`feature_realism`, read from the map's settings in
     the line's ``feature_map`` (``feature_map["config"]``): ``readout_error``
@@ -706,12 +706,13 @@ def feature_realism(record: Mapping[str, Any]) -> Realism:
     ``detuning_jitter`` (rad/µs) and ``rabi_spread``, ``0.0`` each without
     them (#889); ``global_rabi_jitter``, ``0.0`` without it (#896);
     ``detuning_spread`` (rad/µs), ``0.0`` without it (#897);
-    ``global_detuning_jitter`` (rad/µs), ``0.0`` without it (#905).  A key
-    the line does not have is the model without the option, not ``not
-    recorded``: a line written before the map had it (#730, #731, #732, #889,
-    #896, #897, #905) was computed without it, arm D records ``readout_error``
-    only with one, and the map records the options of #889, #896, #897 and
-    #905 only when they are on.
+    ``global_detuning_jitter`` (rad/µs), ``0.0`` without it (#905);
+    ``global_detuning_offset`` (rad/µs, either sign), ``0.0`` without it
+    (#906).  A key the line does not have is the model without the option,
+    not ``not recorded``: a line written before the map had it (#730, #731,
+    #732, #889, #896, #897, #905, #906) was computed without it, arm D
+    records ``readout_error`` only with one, and the map records the options
+    of #889, #896, #897, #905 and #906 only when they are on.
     The jitter's seed is left out: another ``--seed`` draws other
     displacements of the same model, as it draws other folds of the same
     data.
@@ -741,6 +742,7 @@ def feature_realism(record: Mapping[str, Any]) -> Realism:
         config.get("global_rabi_jitter", 0.0),
         config.get("detuning_spread", 0.0),
         config.get("global_detuning_jitter", 0.0),
+        config.get("global_detuning_offset", 0.0),
     )
 
 
@@ -749,11 +751,11 @@ def _realism_text(value: Realism) -> str:
     A :func:`feature_realism` in words: ``readout_error [0.01, 0.08], position_jitter 0.2,
     jitter_samples 8, encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32,
     detuning_jitter 0.18, rabi_spread 0.02, global_rabi_jitter 0.008, detuning_spread 0.37,
-    global_detuning_jitter 0``.
+    global_detuning_jitter 0, global_detuning_offset 0``.
 
     ``none`` for a readout without error, a ``K`` not given or no pulse.
     """
-    error, sigma, count, pulse, delta_sigma, spread, fluctuation, offsets, common = value
+    error, sigma, count, pulse, delta_sigma, spread, fluctuation, offsets, common, shift = value
     if isinstance(pulse, tuple):
         kind, levels, t_ramp, segments = pulse
         pulse_text = (
@@ -767,7 +769,7 @@ def _realism_text(value: Realism) -> str:
         f"{sigma:g}, jitter_samples {'none' if count is None else count}, encoding {pulse_text}, "
         f"detuning_jitter {delta_sigma:g}, rabi_spread {spread:g}, "
         f"global_rabi_jitter {fluctuation:g}, detuning_spread {offsets:g}, "
-        f"global_detuning_jitter {common:g}"
+        f"global_detuning_jitter {common:g}, global_detuning_offset {shift:g}"
     )
 
 
@@ -780,8 +782,8 @@ def _check_one_realism(
     As :func:`_check_one_measurement`, for :func:`feature_realism`: the
     detection error, the position jitter, the encoding (#775), the detuning
     jitter and the Rabi-frequency spread (#889), the global Rabi-frequency
-    jitter (#896), the detuning spread (#897) and the global detuning jitter
-    (#905).  Two runs
+    jitter (#896), the detuning spread (#897), the global detuning jitter
+    (#905) and the global detuning offset (#906).  Two runs
     of the same data, label and folds, one ideal and one under the runner's
     ``--device aquila``, or two that differ in one of these options, pass
     every guard above, and a row pooling their lines would report a spread,
@@ -806,7 +808,8 @@ def _check_one_realism(
     raise ValueError(
         f"dataset {dataset!r}{label} has lines of {len(first)} device models (readout_error, "
         f"position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
-        f"global_rabi_jitter, detuning_spread, global_detuning_jitter) in row "
+        "global_rabi_jitter, detuning_spread, global_detuning_jitter, global_detuning_offset) "
+        f"in row "
         f"{_label(mixed[0], geometry=True)}: "
         f"{found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  Its "
         "spread, intervals and paired tests would pool lines whose features come from "

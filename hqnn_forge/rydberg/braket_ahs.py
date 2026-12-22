@@ -121,17 +121,19 @@ and does not enter it:
 * **Ignored, by one rule:** ``c6``, ``interactions``, ``gamma``,
   ``n_steps``, ``readout_error``, ``position_jitter``, ``detuning_jitter``,
   ``rabi_spread``, ``global_rabi_jitter``, ``global_detuning_jitter`` and
-  ``detuning_spread`` (with ``jitter_samples``, ``jitter_seed``) and
-  ``correlations``, and the ``shots`` of
+  ``detuning_spread`` (with ``jitter_samples``, ``jitter_seed``),
+  ``global_detuning_offset`` and ``correlations``, and the ``shots`` of
   :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.transform`.
   They are how the map models a device running the program: its interaction
   coefficient (``interactions=False`` is ``C6 = 0``), its decoherence, its
   detection error, its shot-to-shot positions, detuning offsets and global
   Rabi frequency and detuning, the
-  spread of its Rabi frequency and its detuning over the array, and how many
-  shots it is given and what is computed from them.  A device brings its own, and the program is
-  the same with or without them: the programs of two maps that differ only in
-  these settings are equal.  The positions exported are the nominal register,
+  spread of its Rabi frequency and its detuning over the array, the
+  systematic error of its global detuning from the value programmed, and how
+  many shots it is given and what is computed from them.  A device brings
+  its own, and the program is the same with or without them: the programs
+  of two maps that differ only in these settings are equal.  The positions
+  exported are the nominal register,
   :attr:`~hqnn_forge.rydberg.RydbergFeatureMap.register`, not a displaced one.
   ``correlations`` and the readout error enter the reading of the results,
   :func:`features_from_braket_ahs`, as described there.

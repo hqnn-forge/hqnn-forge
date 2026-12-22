@@ -2812,10 +2812,11 @@ class TestGlobalShotToShotFluctuations:
         The draws of :func:`drawn_global_noise`; realisation ``k`` evolves the
         register displaced by ``σ z_k`` (the nominal one without interactions
         or position jitter) under
-        ``H(Ω_seg (1 + s_g g_k)(1 + s u), Δ(x) + σ_Δ w_k + σ_c c_k + σ_s v)``
+        ``H(Ω_seg (1 + s_g g_k)(1 + s u), Δ(x) + σ_Δ w_k + σ_c c_k + σ_s v + δ)``
         for each ``(Ω_seg, τ)`` of the drive in turn, by :func:`evolve` from
         the state the segment before left, with the map's step count per
-        segment.  Without a ``K`` (only static options) there is one
+        segment, ``δ`` the ``global_detuning_offset`` of the config (#906).
+        Without a ``K`` (only static options or none) there is one
         realisation.
         """
         from hqnn_forge.rydberg import evolve
@@ -2834,9 +2835,9 @@ class TestGlobalShotToShotFluctuations:
                 "detuning_spread",
             )
         }
-        drawn = drawn_global_noise(
-            n, config["jitter_seed"], samples=samples, position_jitter=sigma, **options
-        )
+        # Without a seed (no option, or the offset of #906 alone) nothing is drawn.
+        seed = 0 if config["jitter_seed"] is None else config["jitter_seed"]
+        drawn = drawn_global_noise(n, seed, samples=samples, position_jitter=sigma, **options)
         u, z, w, g, c, v = (drawn[key] for key in "uzwgcv")
         encoding = feature_map.encoding
         delta = encoding.detunings(x)
@@ -2858,6 +2859,7 @@ class TestGlobalShotToShotFluctuations:
                 detunings = detunings + options["global_detuning_jitter"] * float(c[k])
             if v is not None:
                 detunings = detunings + options["detuning_spread"] * v
+            detunings = detunings + config.get("global_detuning_offset", 0.0)
             rho: torch.Tensor | None = None
             for (omega, tau), n_steps in zip(drive, steps, strict=True):
                 omegas: Any = omega
@@ -3352,7 +3354,7 @@ class TestGlobalShotToShotFluctuations:
         assert feature_map.global_detuning_jitter == 0.2 * OMEGA
         assert (
             f"global_rabi_jitter=0.05, global_detuning_jitter={0.2 * OMEGA!r}, "
-            "detuning_spread=0.0, readout_times" in repr(feature_map)
+            "detuning_spread=0.0, global_detuning_offset=0.0, readout_times" in repr(feature_map)
         )
         alone = self.build(global_rabi_jitter=0.05, jitter_samples=2, jitter_seed=31)
         assert "global_detuning_jitter" not in alone.get_config()
@@ -3879,7 +3881,9 @@ class TestDetuningSpread:
         assert (other.transform(x) - feature_map.transform(x)).abs().max().item() > 1e-4
         assert type(feature_map.detuning_spread) is float
         assert feature_map.detuning_spread == 0.37
-        assert "detuning_spread=0.37, readout_times" in repr(feature_map)
+        assert "detuning_spread=0.37, global_detuning_offset=0.0, readout_times" in repr(
+            feature_map
+        )
         # The option alone: recorded with its seed and no K.
         static = self.build(detuning_spread=0.37, jitter_seed=31)
         config = json.loads(json.dumps(static.get_config()))
@@ -3922,6 +3926,415 @@ class TestDetuningSpread:
     def test_rejects_a_bad_value_naming_the_argument(self, value: Any) -> None:
         with pytest.raises(ValueError, match="detuning_spread must be a finite number >= 0"):
             self.build(detuning_spread=value, jitter_seed=0)
+
+
+class TestGlobalDetuningOffset:
+    """
+    ``global_detuning_offset=δ`` (#906): one fixed offset of every atom's detuning.
+
+    Every atom is detuned by ``Δ_i + δ`` in every shot, realisation, segment
+    and readout time, with ``H`` holding ``−(Δ_i + δ) n_i``; nothing is drawn.
+    The expected values come from the detuned Rabi formula at ``Δ + δ``, from
+    the resonant Rabi oscillation at ``δ = −Δ``, from ``exp(−iHT)`` of a
+    Hamiltonian built from Kronecker products (:func:`reference_state`), and
+    from ``rydberg_hamiltonian`` and ``evolve`` chained by hand
+    (:meth:`TestGlobalShotToShotFluctuations.by_hand`).
+    """
+
+    T = math.pi / OMEGA
+    #: The datasheet's systematic error of the global detuning, rad/µs (Wurtz et al. 2023, §1.5).
+    DATASHEET = 0.63
+
+    def build(
+        self,
+        n: int = 3,
+        *,
+        register: AtomRegister | None = None,
+        encoding: PulseEncoding | GlobalDrivePulseEncoding | None = None,
+        gamma: float = 0.0,
+        interactions: bool = True,
+        correlations: bool = True,
+        readout_error: Any = None,
+        **noise: Any,
+    ) -> RydbergFeatureMap:
+        return RydbergFeatureMap(
+            chain(n) if register is None else register,
+            PulseEncoding(n, omega=OMEGA) if encoding is None else encoding,
+            c6=DEFAULT_C6,
+            gamma=gamma,
+            n_steps=None if gamma == 0 else 20,
+            interactions=interactions,
+            correlations=correlations,
+            readout_error=readout_error,
+            **noise,
+        )
+
+    by_hand = staticmethod(TestGlobalShotToShotFluctuations.by_hand)
+
+    #: Every option of #731, #889, #896 and #897, with ``K = 3`` and a seed.
+    EVERY: dict[str, Any] = {**TestDetuningSpread.EVERY, "detuning_spread": 0.3 * OMEGA}
+
+    # -- the limit: the option at 0 --------------------------------------------------------
+
+    @pytest.mark.parametrize("zero", [0.0, -0.0, 0])
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    @pytest.mark.parametrize(
+        "base",
+        [{}, {**EVERY, "readout_error": (0.01, 0.08)}],
+        ids=["plain", "every"],
+    )
+    def test_the_option_at_zero_is_the_map_without_it_bit_for_bit(
+        self, zero: float, gamma: float, base: dict[str, Any]
+    ) -> None:
+        """
+        ``δ = 0`` (also ``−0.0`` and the ``int`` 0): features, states, shot
+        estimates, the shot generator's state after the call, torch's global
+        generator over the build and the config are those of the map built
+        without the option, with and without every other option, and the
+        config leaves the key out.
+        """
+        x = inputs(5, 3, seed=80)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(4)
+            state = torch.random.get_rng_state()
+            off = self.build(gamma=gamma, global_detuning_offset=zero, **base)
+            assert torch.equal(torch.random.get_rng_state(), state)
+        plain = self.build(gamma=gamma, **base)
+        assert off.get_config() == plain.get_config()
+        assert "global_detuning_offset" not in plain.get_config()
+        assert torch.equal(off.transform(x), plain.transform(x))
+        assert torch.equal(off.states(x), plain.states(x))
+        generator = torch.Generator().manual_seed(9)
+        reference = torch.Generator().manual_seed(9)
+        assert torch.equal(
+            off.transform(x, shots=40, generator=generator),
+            plain.transform(x, shots=40, generator=reference),
+        )
+        assert torch.equal(generator.get_state(), reference.get_state())
+
+    # -- one atom: the detuned Rabi formula at Δ + δ ---------------------------------------
+
+    @pytest.mark.parametrize("offset", [DATASHEET, -DATASHEET])
+    def test_one_atom_is_the_detuned_rabi_formula_at_the_offset_detuning(
+        self, offset: float
+    ) -> None:
+        """
+        The issue's check, at the datasheet's ``δ = ±0.63`` rad/µs: one atom,
+        ``γ = 0``, the feature is ``f(Ω, Δ + δ)`` at every input, ``f`` the
+        detuned Rabi formula.  ``f`` is even in its detuning, so the sign of
+        ``δ`` relative to ``Δ`` shows: ``f(Ω, Δ − δ)`` and the nominal
+        ``f(Ω, Δ)`` are each more than 0.01 away at some input.
+        """
+        feature_map = self.build(1, correlations=False, global_detuning_offset=offset)
+        x = torch.tensor([[-3.0], [-1.0], [0.0], [0.5], [1.0], [3.0]], dtype=F64)
+        delta = feature_map.encoding.detunings(x)[:, 0].tolist()
+        features = feature_map.transform(x)[:, 0]
+
+        def formula(shift: float) -> torch.Tensor:
+            return torch.tensor([rabi(OMEGA, d + shift, self.T) for d in delta], dtype=F64)
+
+        torch.testing.assert_close(features, formula(offset), rtol=0, atol=1e-13)
+        assert (features - formula(-offset)).abs().max().item() > 1e-2
+        assert (features - formula(0.0)).abs().max().item() > 1e-2
+
+    def test_the_resonant_offset_gives_the_full_rabi_oscillation(self) -> None:
+        """
+        ``δ = −Δ``: the atom's detuning is ``Δ + δ = 0``, so it oscillates
+        fully, ``⟨n⟩(t) = sin²(Ωt/2)``, 0.5, 1, 0.5 and 0 at a quarter, half,
+        three quarters and the whole of a ``2π`` pulse.  ``δ = +Δ`` doubles
+        the detuning instead, and the oscillation stays below
+        ``Ω²/(Ω² + 4Δ²) < 0.2``.
+        """
+        encoding = PulseEncoding(1, omega=OMEGA, t=2 * self.T)
+        x = torch.tensor([[0.4]], dtype=F64)
+        delta = float(encoding.detunings(x)[0, 0])
+        times = (0.5 * self.T, self.T, 1.5 * self.T, 2 * self.T)
+        resonant = self.build(
+            1,
+            encoding=encoding,
+            correlations=False,
+            global_detuning_offset=-delta,
+            readout_times=times,
+        )
+        torch.testing.assert_close(
+            resonant.transform(x)[0],
+            torch.tensor([math.sin(OMEGA * t / 2) ** 2 for t in times], dtype=F64),
+            rtol=0,
+            atol=1e-13,
+        )
+        doubled = self.build(
+            1,
+            encoding=encoding,
+            correlations=False,
+            global_detuning_offset=delta,
+            readout_times=times,
+        )
+        assert OMEGA**2 / (OMEGA**2 + 4 * delta**2) < 0.2
+        assert doubled.transform(x).max().item() < 0.2
+
+    def test_the_global_drive_is_resonant_at_minus_its_level(self) -> None:
+        """
+        :class:`GlobalDrivePulseEncoding` with levels and a ramp: ``δ`` is added
+        to the quantised ``Δ_local h``.  At ``δ = −Δ_local h`` the atom is
+        resonant in every segment, whose Hamiltonians ``Ω_k/2 X`` commute, so
+        the feature is ``sin²(Σ_k Ω_k τ_k / 2) = sin²(ΩT/2) = 1`` (the ramp
+        keeps the pulse area ``ΩT = π``).
+        """
+        encoding = GlobalDrivePulseEncoding(
+            1, omega=OMEGA, levels=4, t_ramp=0.2 * self.T, n_ramp_segments=3
+        )
+        x = torch.tensor([[0.3]], dtype=F64)
+        level = float(encoding.detunings(x)[0, 0])
+        assert level == pytest.approx(encoding.delta_local * 2 / 3, rel=1e-15)
+        resonant = self.build(
+            1, encoding=encoding, correlations=False, global_detuning_offset=-level
+        )
+        assert resonant.transform(x)[0, 0].item() == pytest.approx(1.0, abs=1e-13)
+        nominal = self.build(1, encoding=encoding, correlations=False)
+        assert nominal.transform(x)[0, 0].item() < 0.9
+
+    # -- the sign in the Hamiltonian -------------------------------------------------------
+
+    @pytest.mark.parametrize("offset", [DATASHEET, -DATASHEET])
+    def test_the_hamiltonian_holds_minus_the_offset_detuning(self, offset: float) -> None:
+        """
+        Two interacting atoms, ``γ = 0``: the state is
+        ``|ψ⟩⟨ψ|`` with ``ψ = exp(−iHT)|gg⟩`` and
+        ``H = Ω/2 Σ X_i − Σ (Δ_i + δ) n_i + V n_0 n_1`` built from Kronecker
+        products (:func:`reference_state`), which fixes the sign with which
+        ``δ`` enters ``H``: the state at ``Δ_i − δ`` is more than 0.01 away.
+        """
+        feature_map = self.build(2, global_detuning_offset=offset)
+        x = inputs(3, 2, seed=81)
+        delta = feature_map.encoding.detunings(x)
+        positions = feature_map.register.positions[:, 0].tolist()
+        states = feature_map.states(x)
+
+        def expected(shift: float) -> torch.Tensor:
+            rows = []
+            for b in range(3):
+                deltas = [float(delta[b, i]) + shift for i in range(2)]
+                psi = reference_state(positions, OMEGA, deltas, DEFAULT_C6, self.T)
+                rows.append(torch.outer(psi, psi.conj()))
+            return torch.stack(rows)
+
+        torch.testing.assert_close(states, expected(offset), rtol=0, atol=1e-12)
+        assert (states - expected(-offset)).abs().max().item() > 1e-2
+
+    # -- nothing is drawn ------------------------------------------------------------------
+
+    def test_the_draws_are_unchanged_by_the_offset(self) -> None:
+        """
+        With every drawing option on, ``δ = 0.63`` draws what ``δ = 0`` draws,
+        bit for bit: the Rabi-frequency factors, the static offsets, the
+        displaced registers, the per-atom offsets, the global factors and the
+        global offsets; and building it leaves torch's global generator as it
+        was.  The config is that of the map without it plus the one key.
+        """
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(3)
+            state = torch.random.get_rng_state()
+            on = self.build(**self.EVERY, global_detuning_offset=self.DATASHEET)
+            assert torch.equal(torch.random.get_rng_state(), state)
+        off = self.build(**self.EVERY)
+        for name in (
+            "_rabi_factors",
+            "_detuning_pattern",
+            "_detuning_offsets",
+            "_global_rabi_factors",
+            "_global_offsets",
+        ):
+            drawn_on, drawn_off = getattr(on, name), getattr(off, name)
+            assert drawn_on is not None and drawn_off is not None
+            assert torch.equal(drawn_on, drawn_off)
+        assert len(on._jitter_registers) == len(off._jitter_registers) == 3
+        assert all(
+            torch.equal(a.positions, b.positions)
+            for a, b in zip(on._jitter_registers, off._jitter_registers, strict=True)
+        )
+        assert on.get_config() == {
+            **off.get_config(),
+            "global_detuning_offset": self.DATASHEET,
+        }
+
+    # -- with the other options ------------------------------------------------------------
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.5 * OMEGA])
+    def test_every_option_chained_by_hand_with_k_solver_runs(
+        self, gamma: float, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        All seven options with interactions: the mean over ``K`` realisations
+        chained by hand at ``Δ + σ_Δ w_k + σ_c c_k + σ_s v + δ``, and still
+        ``K`` solver runs per chunk.  The states are the mixture the features
+        are read from.
+        """
+        samples = 4
+        feature_map = self.build(
+            gamma=gamma,
+            **{**self.EVERY, "jitter_samples": samples, "jitter_seed": 23},
+            global_detuning_offset=-self.DATASHEET,
+        )
+        x = inputs(5, 3, seed=82)
+        torch.testing.assert_close(
+            feature_map.transform(x), self.by_hand(feature_map, x), rtol=0, atol=1e-13
+        )
+        assert torch.equal(feature_map.transform(x), readout(feature_map.states(x), pairs=True))
+        without = self.build(
+            gamma=gamma, **{**self.EVERY, "jitter_samples": samples, "jitter_seed": 23}
+        )
+        assert (feature_map.transform(x) - without.transform(x)).abs().max().item() > 1e-3
+        calls = []
+        solver = feature_map_module.evolve
+
+        def spy(*args: Any, **kwargs: Any) -> torch.Tensor:
+            calls.append(args[0].shape[0])
+            return solver(*args, **kwargs)
+
+        monkeypatch.setattr(feature_map_module, "evolve", spy)
+        feature_map.transform(x, chunk_size=2)
+        assert calls == [2] * samples + [2] * samples + [1] * samples
+
+    def test_alone_it_takes_no_seed_and_evolves_one_register_per_chunk(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        With interactions and dephasing, the option alone: no ``jitter_seed``
+        and no ``jitter_samples``, one Hamiltonian at the offset detunings,
+        chained by hand, and one solver run per chunk, as without any option.
+        """
+        feature_map = self.build(gamma=0.5 * OMEGA, global_detuning_offset=self.DATASHEET)
+        config = feature_map.get_config()
+        assert config["jitter_seed"] is None and config["jitter_samples"] is None
+        x = inputs(5, 3, seed=83)
+        torch.testing.assert_close(
+            feature_map.transform(x), self.by_hand(feature_map, x), rtol=0, atol=1e-13
+        )
+        calls = []
+        solver = feature_map_module.evolve
+
+        def spy(*args: Any, **kwargs: Any) -> torch.Tensor:
+            calls.append(args[0].shape[0])
+            return solver(*args, **kwargs)
+
+        monkeypatch.setattr(feature_map_module, "evolve", spy)
+        feature_map.transform(x, chunk_size=2)
+        assert calls == [2, 2, 1]
+
+    def test_the_global_drive_offsets_every_segment(self) -> None:
+        """
+        ``Δ_local h_i + δ`` over every segment of a ramp, with levels, position
+        jitter and per-atom offsets: the mean chained by hand; and the
+        square-pulse limit (``levels=None``, ``t_ramp = 0``) is the map with a
+        :class:`PulseEncoding` bit for bit.
+        """
+        noise: dict[str, Any] = {
+            "position_jitter": 0.3,
+            "detuning_jitter": 0.2 * OMEGA,
+            "global_detuning_offset": -self.DATASHEET,
+            "jitter_samples": 3,
+            "jitter_seed": 17,
+        }
+        ramped = self.build(
+            encoding=GlobalDrivePulseEncoding(
+                3, omega=OMEGA, levels=4, t_ramp=0.2 * self.T, n_ramp_segments=2
+            ),
+            gamma=0.5 * OMEGA,
+            **noise,
+        )
+        x = inputs(4, 3, seed=84)
+        torch.testing.assert_close(
+            ramped.transform(x), self.by_hand(ramped, x), rtol=0, atol=1e-13
+        )
+        square = self.build(
+            encoding=GlobalDrivePulseEncoding(3, omega=OMEGA, levels=None, t_ramp=0.0),
+            gamma=0.5 * OMEGA,
+            **noise,
+        )
+        pulse = self.build(gamma=0.5 * OMEGA, **noise)
+        assert torch.equal(square.transform(x), pulse.transform(x))
+
+    def test_without_interactions_the_features_do_not_depend_on_the_register(self) -> None:
+        """
+        Arm B of the benchmark: with every option and the offset but no
+        interactions, two registers of other shapes and spacings give the same
+        features bit for bit, equal to the realisations chained by hand.
+        """
+        noise = {**self.EVERY, "global_detuning_offset": self.DATASHEET}
+        x = inputs(4, 4, seed=85)
+        on_chain = self.build(4, register=chain(4), interactions=False, **noise)
+        on_ring = self.build(4, register=AtomRegister.ring(4, 7.0), interactions=False, **noise)
+        assert torch.equal(on_chain.transform(x), on_ring.transform(x))
+        torch.testing.assert_close(
+            on_chain.transform(x), self.by_hand(on_chain, x), rtol=0, atol=1e-13
+        )
+
+    @pytest.mark.parametrize("readout_error", [None, (0.01, 0.08)])
+    def test_shots_are_drawn_from_the_state(
+        self, readout_error: tuple[float, float] | None
+    ) -> None:
+        feature_map = self.build(
+            readout_error=readout_error, global_detuning_offset=-self.DATASHEET
+        )
+        x = inputs(5, 3, seed=86)
+        estimates = feature_map.transform(x, shots=60, generator=torch.Generator().manual_seed(11))
+        assert torch.equal(
+            estimates, flipped_shots_reference(feature_map, x, 60, 11, readout_error)
+        )
+
+    # -- the config ------------------------------------------------------------------------
+
+    @pytest.mark.parametrize("offset", [DATASHEET, -DATASHEET])
+    def test_the_config_records_it_and_rebuilds_the_map(self, offset: float) -> None:
+        """
+        ``δ ≠ 0`` is recorded, of either sign; through JSON the map is rebuilt
+        with the same features and states bit for bit.  The property is a
+        ``float`` also for a NumPy input, and ``repr`` shows it.
+        """
+        feature_map = self.build(
+            gamma=0.5 * OMEGA, **self.EVERY, global_detuning_offset=np.float64(offset)
+        )
+        config = json.loads(json.dumps(feature_map.get_config()))
+        assert config["global_detuning_offset"] == offset
+        rebuilt = RydbergFeatureMap(**config)
+        assert rebuilt.get_config() == config
+        x = inputs(4, 3, seed=87)
+        assert torch.equal(rebuilt.transform(x), feature_map.transform(x))
+        assert torch.equal(rebuilt.states(x), feature_map.states(x))
+        assert type(feature_map.global_detuning_offset) is float
+        assert feature_map.global_detuning_offset == offset
+        assert f"global_detuning_offset={offset!r}, readout_times" in repr(feature_map)
+        assert self.build(global_detuning_offset=0.0).global_detuning_offset == 0.0
+
+    # -- refusals --------------------------------------------------------------------------
+
+    def test_a_seed_or_realisations_with_the_offset_alone_are_refused(self) -> None:
+        """It draws nothing, so it takes neither ``jitter_seed`` nor ``jitter_samples``."""
+        with pytest.raises(ValueError) as error:
+            self.build(global_detuning_offset=0.63, jitter_seed=0)
+        assert str(error.value) == (
+            "jitter_seed is used only with position_jitter > 0, detuning_jitter > 0, "
+            "rabi_spread > 0, global_rabi_jitter > 0, global_detuning_jitter > 0 or "
+            "detuning_spread > 0; got jitter_seed=0 with position_jitter=0.0, "
+            "detuning_jitter=0.0, rabi_spread=0.0, global_rabi_jitter=0.0, "
+            "global_detuning_jitter=0.0 and detuning_spread=0.0.  global_detuning_offset is "
+            "one fixed offset and draws nothing."
+        )
+        with pytest.raises(ValueError) as error:
+            self.build(global_detuning_offset=0.63, jitter_samples=4, jitter_seed=0)
+        assert str(error.value).endswith(
+            "global_rabi_jitter=0.0 and global_detuning_jitter=0.0.  global_detuning_offset "
+            "is one fixed offset and draws nothing."
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [math.nan, math.inf, -math.inf, "0.63", True, None, 2**1024, torch.tensor(0.63)],
+        ids=["nan", "inf", "-inf", "str", "bool", "None", "2^1024", "tensor"],
+    )
+    def test_rejects_a_value_that_is_not_a_finite_number(self, value: Any) -> None:
+        with pytest.raises(ValueError, match="^global_detuning_offset must be a finite number"):
+            self.build(global_detuning_offset=value)
 
 
 #: The largest byte count of a tensor torch holds: it counts a tensor's bytes in
