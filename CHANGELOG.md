@@ -997,6 +997,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0-d CPU tensor follows the device of the other arguments. A CUDA `omega` with a list `delta`
   now gives a CUDA matrix, not a CPU one; when `delta` is a tensor the matrix stays on its
   device (#528, #869)
+- The trained analog arms `A-hybrid` and `B-hybrid` of `examples/benchmark_rydberg_features.py`
+  are built with `HybridBinaryClassifier(encoding_type="analog")`, given the register, `C6`,
+  interactions, pulse bounds, dephasing rate and steps of their grid point, and the script's
+  own `AnalogHybridClassifier` is removed. Their lines record `"class":
+  "HybridBinaryClassifier"` and its config as `model`; every other field, scores included, is
+  the same as before (#902)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same

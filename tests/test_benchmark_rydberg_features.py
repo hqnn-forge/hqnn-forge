@@ -77,6 +77,7 @@ from hqnn_forge.benchmark import fingerprint, sample_configs
 from hqnn_forge.circuits import rydberg_chain
 from hqnn_forge.data import load_iranian_churn
 from hqnn_forge.diagnostics import separation_measures
+from hqnn_forge.encoding import AnalogRydbergLayer
 from hqnn_forge.evaluation import matthews_corrcoef, pr_auc
 from hqnn_forge.experiment import (
     COMPARED_VERSIONS,
@@ -11827,11 +11828,74 @@ def _layer_by_hand(v: float, gamma_ratio: float, interactions: bool) -> dict[str
     }
 
 
+class _LayerAndHead(nn.Module):
+    """
+    The model of a trained arm built by hand from its :func:`trained_pulse` (#902).
+
+    ``AnalogRydbergLayer(**layer)`` on the inputs, then ``Linear(N → 1)`` on its ``⟨Z_i⟩``,
+    ``z(x) = Σ_i w_i ⟨Z_i⟩(x) + b``: the raw pulse at 0, Xavier-uniform head weights and a
+    zero bias, drawn from the CPU generator seeded with ``init_seed`` once both are built,
+    inside :func:`torch.random.fork_rng`.  That is the initialisation
+    ``HybridBinaryClassifier`` documents for ``init_seed``, written out independently of
+    the classifier (the script's ``AnalogHybridClassifier`` of #891, which #902 removed).
+    """
+
+    def __init__(self, layer: dict[str, Any], init_seed: int) -> None:
+        super().__init__()
+        with torch.random.fork_rng(devices=[]):
+            self.quantum_layer = AnalogRydbergLayer(**layer)
+            self.head = nn.Linear(self.quantum_layer.n_outputs, 1)
+            torch.random.default_generator.manual_seed(init_seed)
+            nn.init.xavier_uniform_(self.head.weight)
+            nn.init.zeros_(self.head.bias)
+            with torch.no_grad():
+                self.quantum_layer.qlayer.weights.zero_()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits: torch.Tensor = self.head(self.quantum_layer(x))
+        return logits
+
+
+def _hybrid_config_by_hand(layer: dict[str, Any], init_seed: int) -> dict[str, Any]:
+    """
+    The arguments of the trained arms' ``HybridBinaryClassifier`` (#902), from the issue: ``N``
+    inputs and qubits, ``K`` segments as ``n_layers``, no encoder, ``default.qubit`` with
+    backprop, and the layer's options under the classifier's names (``register`` as
+    ``atom_register``, its positions as ``get_config`` stores them).  ``layer`` is a
+    :func:`trained_pulse` or a recorded layer config (the register as its positions).
+    """
+    register = layer["register"]
+    return {
+        "n_input_features": layer["n_qubits"],
+        "n_qubits": layer["n_qubits"],
+        "n_layers": layer["n_segments"],
+        "use_classical_encoder": False,
+        "encoding_type": "analog",
+        "device_name": "default.qubit",
+        "diff_method": "backprop",
+        "atom_register": (
+            register.positions.tolist() if isinstance(register, AtomRegister) else register
+        ),
+        "c6": layer["c6"],
+        "interactions": layer["interactions"],
+        "omega_max": layer["omega_max"],
+        "detuning_max": layer["detuning_max"],
+        "local_detuning_max": layer["local_detuning_max"],
+        "segment_duration": layer["segment_duration"],
+        "gamma": layer["gamma"],
+        "n_steps": layer["n_steps"],
+        "init_seed": init_seed,
+    }
+
+
 def _assert_layer_config(found: dict[str, Any], expected: dict[str, Any]) -> None:
-    """A recorded layer config against :func:`_layer_by_hand`, floats to 1e-12 relative."""
+    """
+    A recorded layer config against :func:`_layer_by_hand` (or a model config against
+    :func:`_hybrid_config_by_hand`), floats to 1e-12 relative.
+    """
     assert set(found) == set(expected)
     for key, value in expected.items():
-        if key == "register":
+        if key in ("register", "atom_register"):
             np.testing.assert_allclose(found[key], value, rtol=1e-12, atol=1e-12)
         elif isinstance(value, float):
             assert found[key] == pytest.approx(value, rel=1e-12), key
@@ -11898,7 +11962,8 @@ class TestTrainedPulse:
         layer = bench.trained_pulse(
             settings, v, gamma, interactions=interacting, geometry=geometry
         )
-        model = bench.AnalogHybridClassifier(layer, init_seed=3)
+        model = bench.build_model("hybrid", 4, settings, 3, layer=layer)
+        assert isinstance(model, HybridBinaryClassifier)
         x = _inputs()
         with torch.no_grad():
             readout = model.quantum_layer(torch.from_numpy(x)).to(torch.float64).numpy()
@@ -11906,6 +11971,7 @@ class TestTrainedPulse:
         features = fmap.transform(x).numpy()
         np.testing.assert_allclose(readout, 1.0 - 2.0 * features, rtol=0, atol=1e-12)
         # The pulse it starts from: arm A's Ω, no global detuning, no phase, in every segment.
+        assert isinstance(model.quantum_layer, AnalogRydbergLayer)
         assert model.quantum_layer.pulse().tolist() == [[OMEGA, 0.0, 0.0]] * 2
 
     @pytest.mark.parametrize("gamma", [0.0, 0.1 * OMEGA])
@@ -11923,7 +11989,8 @@ class TestTrainedPulse:
                 layer = bench.trained_pulse(
                     settings, v, gamma / OMEGA, interactions=interactions, geometry=geometry
                 )
-                model = bench.AnalogHybridClassifier(layer, init_seed=0)
+                model = bench.build_model("hybrid", 4, settings, 0, layer=layer)
+                assert isinstance(model, HybridBinaryClassifier)
                 weights = model.quantum_layer.qlayer.weights
                 with torch.no_grad():
                     weights.copy_(raw)
@@ -11936,97 +12003,71 @@ class TestTrainedPulse:
             assert torch.equal(output, first[0]) and torch.equal(grad, first[1])
         assert not torch.equal(found[True][0][0], found[True][1][0])
 
-    def test_the_model_is_the_hybrid_classifier_with_this_layer(self) -> None:
-        """
-        On the classifier's own chain and bounds, :class:`AnalogHybridClassifier` is
-        ``HybridBinaryClassifier(encoding_type="analog")`` weight for weight, output for
-        output and after a training step, and leaves the global RNG where it was.
-        """
-        gamma = 0.1 * OMEGA
-        options = {
-            "n_qubits": 4,
-            "n_segments": 2,
-            "register": rydberg_chain(4),
-            "c6": DEFAULT_C6,
-            "interactions": True,
-            "omega_max": OMEGA,
-            "detuning_max": math.sqrt(3) * OMEGA,
-            "local_detuning_max": math.sqrt(3) * OMEGA,
-            "segment_duration": math.pi / OMEGA,
-            "gamma": gamma,
-            "n_steps": 10,
-        }
-        state = torch.get_rng_state()
-        ours = bench.AnalogHybridClassifier(options, init_seed=123)
-        assert torch.equal(torch.get_rng_state(), state)
-        theirs = HybridBinaryClassifier(
-            4,
-            4,
-            2,
-            use_classical_encoder=False,
-            encoding_type="analog",
-            device_name="default.qubit",
-            diff_method="backprop",
-            gamma=gamma,
-            n_steps=10,
-            init_seed=123,
-        )
-        assert ours.count_parameters() == theirs.count_parameters() == 3 * 2 + 4 + 1
-        x = torch.from_numpy(_inputs(6)).float()
-        y = torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0, 0.0])
-        for model in (ours, theirs):
-            optimiser = torch.optim.Adam(model.parameters(), lr=0.05)
-            loss = nn.BCEWithLogitsLoss()(model(x).squeeze(-1), y)
-            optimiser.zero_grad()
-            loss.backward()
-            optimiser.step()
-        assert torch.equal(ours.head.weight, theirs.head.weight)
-        assert torch.equal(ours.head.bias, theirs.head.bias)
-        assert torch.equal(ours.quantum_layer.qlayer.weights, theirs.quantum_layer.qlayer.weights)
-        assert torch.equal(ours(x), theirs(x))
-
     @pytest.mark.parametrize(
         ("interactions", "geometry", "v", "gamma"),
         [(True, "ring", 3.0, 0.0), (False, "chain", 0.3, 0.0), (True, "grid", 1.0, 0.1)],
     )
-    def test_the_hybrid_classifier_takes_the_layer_of_every_grid_point(
+    def test_the_model_is_the_hybrid_classifier_with_the_layer_of_the_grid_point(
         self, interactions: bool, geometry: str, v: float, gamma: float
     ) -> None:
         """
-        #899: given the register, ``C6``, ``interactions`` and bounds of :func:`trained_pulse`,
-        ``HybridBinaryClassifier(encoding_type="analog")`` is :class:`AnalogHybridClassifier`
-        weight for weight, output for output and after a training step, away from the
-        classifier's default chain and bounds, so the script can build its trained arms with it.
+        #902: the model of a trained arm is ``HybridBinaryClassifier`` with the arguments the
+        issue lists, from :func:`trained_pulse`, and every other argument at its default.
         """
         settings = _paired_settings(geometry, v, gamma)
         layer = bench.trained_pulse(
             settings, v, gamma, interactions=interactions, geometry=geometry
         )
-        assert layer["register"].positions.tolist() != rydberg_chain(4).positions.tolist()
-        assert layer["omega_max"] == 2 * OMEGA
-        ours = bench.AnalogHybridClassifier(layer, init_seed=123)
-        theirs = HybridBinaryClassifier(
-            layer["n_qubits"],
-            layer["n_qubits"],
-            layer["n_segments"],
-            use_classical_encoder=False,
-            encoding_type="analog",
-            device_name="default.qubit",
-            diff_method="backprop",
-            atom_register=layer["register"],
-            c6=layer["c6"],
-            interactions=layer["interactions"],
-            omega_max=layer["omega_max"],
-            detuning_max=layer["detuning_max"],
-            local_detuning_max=layer["local_detuning_max"],
-            segment_duration=layer["segment_duration"],
-            gamma=layer["gamma"],
-            n_steps=layer["n_steps"],
-            init_seed=123,
+        model = bench.build_model("hybrid", 4, settings, 123, layer=layer)
+        assert type(model) is HybridBinaryClassifier
+        config = model.get_config()
+        expected = _hybrid_config_by_hand(layer, 123)
+        assert {key: config[key] for key in expected} == expected
+        defaults = HybridBinaryClassifier(
+            4, 4, 2, use_classical_encoder=False, encoding_type="analog"
+        ).get_config()
+        assert set(config) == set(defaults)
+        assert {k: v for k, v in config.items() if k not in expected} == {
+            k: v for k, v in defaults.items() if k not in expected
+        }
+        # Off the classifier's own chain and bounds, so that none of it is a default.
+        assert expected["atom_register"] != rydberg_chain(4).positions.tolist()
+        assert expected["omega_max"] == 2 * OMEGA != defaults["omega_max"]
+        assert expected["local_detuning_max"] != defaults["local_detuning_max"]
+        # The layer it builds is the one of the grid point.
+        quantum = model.quantum_layer
+        assert isinstance(quantum, AnalogRydbergLayer)
+        np.testing.assert_array_equal(quantum.register.positions, layer["register"].positions)
+        assert quantum.n_segments == layer["n_segments"]
+
+    @pytest.mark.parametrize(
+        ("interactions", "geometry", "v", "gamma"),
+        [(True, "ring", 3.0, 0.0), (False, "chain", 0.3, 0.0), (True, "grid", 1.0, 0.1)],
+    )
+    def test_the_model_is_the_layer_and_a_linear_head(
+        self, interactions: bool, geometry: str, v: float, gamma: float
+    ) -> None:
+        """
+        The classifier against the layer and a head built by hand (:class:`_LayerAndHead`):
+        weight for weight, output for output and after an Adam step, away from the
+        classifier's default chain and bounds, and the global RNG left where it was.
+        """
+        settings = _paired_settings(geometry, v, gamma)
+        layer = bench.trained_pulse(
+            settings, v, gamma, interactions=interactions, geometry=geometry
         )
-        assert ours.count_parameters() == theirs.count_parameters() == 3 * 2 + 4 + 1
+        state = torch.get_rng_state()
+        ours = bench.build_model("hybrid", 4, settings, 123, layer=layer)
+        assert torch.equal(torch.get_rng_state(), state)
+        assert isinstance(ours, HybridBinaryClassifier)
+        theirs = _LayerAndHead(layer, init_seed=123)
+        assert ours.count_parameters() == 3 * 2 + 4 + 1
+        assert ours.count_parameters() == sum(p.numel() for p in theirs.parameters())
         x = torch.from_numpy(_inputs(6)).float()
         y = torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0, 0.0])
+        with torch.no_grad():
+            assert torch.equal(ours(x), theirs(x))
+        assert not torch.equal(ours.head.weight, torch.zeros_like(ours.head.weight))
         for model in (ours, theirs):
             optimiser = torch.optim.Adam(model.parameters(), lr=0.05)
             loss = nn.BCEWithLogitsLoss()(model(x).squeeze(-1), y)
@@ -12036,6 +12077,8 @@ class TestTrainedPulse:
         assert torch.equal(ours.head.weight, theirs.head.weight)
         assert torch.equal(ours.head.bias, theirs.head.bias)
         assert torch.equal(ours.quantum_layer.qlayer.weights, theirs.quantum_layer.qlayer.weights)
+        # The step moved the pulse, so the comparison is not of two untouched models.
+        assert not torch.equal(ours.quantum_layer.qlayer.weights, torch.zeros(2, 3))
         assert torch.equal(ours(x), theirs(x))
 
     @pytest.mark.parametrize(("n_atoms", "layers"), [(4, 2), (3, 3), (2, 1)])
@@ -12045,13 +12088,14 @@ class TestTrainedPulse:
         settings = _replace(QUICK, n_atoms=n_atoms, circuit_layers=layers, arms=TRAINED)
         layer = bench.trained_pulse(settings, 1.0, 0.0, interactions=True)
         model = bench.build_model("hybrid", n_atoms, settings, 0, layer=layer)
-        assert isinstance(model, bench.AnalogHybridClassifier)
+        assert isinstance(model, HybridBinaryClassifier)
         counted = {"pulse": 0, "head": 0}
         for name, parameter in model.named_parameters():
             part = "pulse" if name.startswith("quantum_layer.") else "head"
+            assert name.startswith(("quantum_layer.", "head.")), name
             counted[part] += parameter.numel()
         assert counted == {"pulse": 3 * layers, "head": n_atoms + 1}
-        assert model.parameter_split() == counted
+        assert bench.parameter_split(model) == counted
         assert model.count_parameters() == 3 * layers + n_atoms + 1
 
     def test_the_recorded_config_rebuilds_the_same_model(self) -> None:
@@ -12062,7 +12106,7 @@ class TestTrainedPulse:
         """
         settings = _replace(QUICK, arms=TRAINED, geometries=("ring",))
         layer = bench.trained_pulse(settings, 3.0, 0.1, interactions=True, geometry="ring")
-        model = bench.AnalogHybridClassifier(layer, init_seed=7)
+        model = bench.build_model("hybrid", 4, settings, 7, layer=layer)
         config = model.get_config()
         assert config == json.loads(json.dumps(config))  # plain data, as a line records it
         rebuilt = type(model)(**config)
@@ -12075,8 +12119,8 @@ class TestTrainedPulse:
         x = torch.from_numpy(_inputs(4)).float()  # as fit_and_predict hands them over
         with torch.no_grad():
             assert torch.equal(model(x), rebuilt(x))
-        config["layer"]["register"][0][0] += 1.0
-        assert model.get_config()["layer"]["register"] == layer["register"].positions.tolist()
+        config["atom_register"][0][0] += 1.0
+        assert model.get_config()["atom_register"] == layer["register"].positions.tolist()
 
     def test_a_layer_is_the_model_of_the_hybrid_head_on_its_inputs_only(self) -> None:
         settings = _replace(QUICK, arms=TRAINED)
@@ -12239,13 +12283,25 @@ class TestTrainedQuick:
         assert set(record["feature_map"]) == {"feature_map", "config"}
         expected = _layer_by_hand(1.0, 0.1, interactions=arm == "A-hybrid")
         _assert_layer_config(record["feature_map"]["config"], expected)
-        assert record["model"] == {
-            "class": "AnalogHybridClassifier",
-            "config": {
-                "layer": record["feature_map"]["config"],
-                "init_seed": record["seeds"]["init_seed"],
-            },
+        # The model: HybridBinaryClassifier with the layer's options (#902), typed in.
+        model = record["model"]
+        assert set(model) == {"class", "config"}
+        assert model["class"] == "HybridBinaryClassifier"
+        by_hand = _hybrid_config_by_hand(expected, record["seeds"]["init_seed"])
+        _assert_layer_config({key: model["config"][key] for key in by_hand}, by_hand)
+        defaults = HybridBinaryClassifier(
+            4, 4, 2, use_classical_encoder=False, encoding_type="analog"
+        ).get_config()
+        assert set(model["config"]) == set(defaults)
+        assert {k: v for k, v in model["config"].items() if k not in by_hand} == {
+            k: v for k, v in defaults.items() if k not in by_hand
         }
+        # The same values as the recorded layer, bit for bit.
+        layer_config = record["feature_map"]["config"]
+        assert model["config"]["atom_register"] == layer_config["register"]
+        assert model["config"]["n_layers"] == layer_config["n_segments"]
+        for key in by_hand.keys() & layer_config.keys():
+            assert model["config"][key] == layer_config[key], key
         assert record["n_parameters"] == 3 * 2 + 4 + 1
         assert record["n_parameters_split"] == {"pulse": 6, "head": 5}
         assert (record["n_frozen_parameters"], record["feature_dim"]) == (0, 4)
@@ -12330,6 +12386,12 @@ class TestTrainedQuick:
             reused["feature_map"]["config"]["register"]
             == first["feature_map"]["config"]["register"]
         )
+        # Its model is the source's, register included: the classifier trained at V/Ω = 3.
+        assert reused["model"] == computed["model"]
+        assert reused["model"]["class"] == "HybridBinaryClassifier"
+        source_register = computed["feature_map"]["config"]["register"]
+        assert reused["model"]["config"]["atom_register"] == source_register
+        assert source_register != reused["feature_map"]["config"]["register"]
 
     def test_the_summary_has_a_row_per_trained_arm(self, trained_quick: Any) -> None:
         table = bench.summarise(trained_quick.records).splitlines()

@@ -42,9 +42,9 @@ number of atoms.
     other row**: its feature map is trained, the others are fixed.  Its lines
     carry ``"feature_map_trained": true``.
 ``A-hybrid``
-    Arm A's map with its pulse trained (#891): an
-    :class:`AnalogHybridClassifier`, the
-    :class:`~hqnn_forge.encoding.AnalogRydbergLayer` of arm A's register, Ω,
+    Arm A's map with its pulse trained (#891): a ``HybridBinaryClassifier``
+    with ``encoding_type="analog"`` (#902), whose
+    :class:`~hqnn_forge.encoding.AnalogRydbergLayer` has arm A's register, Ω,
     ``C6`` and γ at each grid point, its piecewise-constant pulse trained
     end to end with a linear head on its ``⟨Z_i⟩``, starting from arm A's π
     pulse ("Trained pulses" below).  Like ``D-hybrid``, its feature map is
@@ -1054,12 +1054,19 @@ Trained pulses
 --------------
 ``A-hybrid`` and ``B-hybrid`` (#891, ``--arms … A-hybrid B-hybrid``) ask what
 training the pulse adds over arm A's fixed π pulse at the same geometry, and
-what the interactions add once the pulse is trained.  Each is an
-:class:`AnalogHybridClassifier`: an
-:class:`~hqnn_forge.encoding.AnalogRydbergLayer` (#420, with the dephasing of
-#699), whose ``K`` piecewise-constant segments each train a Rabi frequency
+what the interactions add once the pulse is trained.  Each is
+``HybridBinaryClassifier(N, N, K, use_classical_encoder=False,
+encoding_type="analog", device_name="default.qubit", diff_method="backprop")``
+with the layer options of the grid point (#899, #902; :func:`build_model`):
+an :class:`~hqnn_forge.encoding.AnalogRydbergLayer` (#420, with the dephasing
+of #699), whose ``K`` piecewise-constant segments each train a Rabi frequency
 ``Ω_k``, a global detuning ``Δ_k`` and a phase ``φ_k``, and a linear head on
-its ``⟨Z_i⟩``, trained together.  The data enter as in arm A: input ``x_i``
+its ``⟨Z_i⟩``, trained together,
+``z(x) = Σ_i w_i ⟨Z_i⟩(x) + b`` with ``3K + N + 1`` parameters.  Without an
+encoder the inputs enter the layer as given, there is no dropout, and
+``init_seed`` sets the classifier's initialisation: the raw pulse at 0, the
+layer's own start, Xavier-uniform head weights and a zero bias, with the
+global RNG left as it was.  The data enter as in arm A: input ``x_i``
 sets the local detuning ``√3 Ω σ(x_i)`` of atom ``i`` in every segment.
 
 *The layer at a grid point* (:func:`trained_pulse`, which derives each
@@ -1143,15 +1150,21 @@ classifier's own:
   measurement and model.  Nor are they checked against a device:
   ``Ω_max = 2Ω`` is 25.1 rad/µs at the reference Ω, above Aquila's 15.8.
 
-*Why not* ``HybridBinaryClassifier`` *itself.*  When the arms were added
-(#891), with ``encoding_type="analog"`` it built its layer on
-:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, refused
-an ``atom_register``, and took no ``C6``, ``interactions`` or bounds, so it
-could not follow the grid.  :class:`AnalogHybridClassifier` is that
-classifier (no encoder, no dropout, the same initialisation from
-``init_seed``) with the layer of :func:`trained_pulse`.  It takes them since
-#899, which a test holds equal to :class:`AnalogHybridClassifier` at the
-grid points; building the arms with it is #902.
+*The library's classifier, and lines from before #902.*  The arms are
+built with ``HybridBinaryClassifier`` itself, as ``D-hybrid`` is, since its
+analog encoding takes the register, ``C6``, ``interactions`` and bounds of
+its layer (#899): ``trained_pulse``'s ``register`` is its ``atom_register``,
+``n_segments`` its ``n_layers``, and the other options keep their names.
+When the arms were added (#891) it built its layer on
+:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, so the
+script had its own class, ``AnalogHybridClassifier``: the same layer and
+head with the same initialisation from ``init_seed``.  Lines written then
+record ``"model": {"class": "AnalogHybridClassifier", "config": {"layer":
+…, "init_seed": …}}``, ``layer`` being the line's ``feature_map["config"]``;
+lines written since record ``"class": "HybridBinaryClassifier"`` and its
+``get_config()``.  Every other field is the same: a ``--quick --arms A B C D
+A-hybrid B-hybrid`` run before and after the change wrote the same lines
+but for ``model`` and the timings, scores and tuning included.
 
 *Reuse, cache and records.*  ``B-hybrid`` is trained once per ``γ/Ω`` and
 fold and reused at every other ``V/Ω`` and geometry, as arm B is (*The
@@ -1159,7 +1172,7 @@ grid*): its layer's Hamiltonian has no interaction term, so the positions
 do not enter, and a layer at another spacing gives the same outputs and
 gradients bit for bit.  A reused line records ``reused_from_v_over_omega``
 and ``reused_from_geometry`` and zero seconds, and its ``model`` is the
-source's, register included.  **The feature cache does not apply**: a
+source's, its ``atom_register`` included.  **The feature cache does not apply**: a
 trained arm has no fixed map, so, as for ``D-hybrid``, nothing is stored or
 read (``feature_cache_hit`` false, ``feature_environment`` null,
 ``feature_seconds`` 0), and its ``separation`` is of the inputs.  A line
@@ -1167,7 +1180,8 @@ records the layer's settings as ``feature_map`` (:func:`pulse_config`,
 ``"feature_map": "AnalogRydbergLayer"``), ``evolution_time_us`` as ``Kτ``,
 ``n_steps`` as the steps over the whole pulse, ``K · ceil(n_steps/K)``, and
 ``n_parameters_split``, ``{"pulse": 3K, "head": N + 1}``, counted on the
-model's two parts.
+model's two parts, its ``quantum_layer`` and ``head``
+(:func:`parameter_split`).
 
 *Cost.*  The layer trains through
 :func:`~hqnn_forge.rydberg.evolve` on every minibatch, and under dephasing
@@ -1543,7 +1557,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import copy
 import dataclasses
 import errno
 import hashlib
@@ -1766,7 +1779,6 @@ from hqnn_forge.data import (
 from hqnn_forge.diagnostics import separation_measures
 from hqnn_forge.encoding import (
     AUTO_BACKPROP_MAX_QUBITS,
-    AnalogRydbergLayer,
     QuantumEncodingLayer,
 )
 from hqnn_forge.evaluation import pr_auc
@@ -3813,8 +3825,9 @@ def trained_pulse(
     """
     The :class:`~hqnn_forge.encoding.AnalogRydbergLayer` of a trained analog arm at a grid point.
 
-    ``A-hybrid`` with ``interactions=True``, ``B-hybrid`` without (#891).
-    Units: ħ = 1, Ω, Δ, γ and ``C6/r⁶`` in rad/µs, lengths in µm, times in
+    ``A-hybrid`` with ``interactions=True``, ``B-hybrid`` without (#891),
+    whose model :func:`build_model` builds as ``HybridBinaryClassifier`` with
+    ``encoding_type="analog"`` and these settings (#902).  Units: ħ = 1, Ω, Δ, γ and ``C6/r⁶`` in rad/µs, lengths in µm, times in
     µs.  Arm A's map at the grid point (:func:`feature_map`, the square pulse
     of :func:`pulse_encoding`) evolves for ``T = ΩT/Ω`` under::
 
@@ -3853,8 +3866,9 @@ def trained_pulse(
       segment, so no step is longer than arm A's ``T/n_steps``; ``None`` at
       ``γ = 0``, where the evolution is exact.
 
-    **The untrained layer is arm A's map.**  Its raw pulse starts at 0
-    (:class:`AnalogHybridClassifier`): ``Ω_k = Ω_max σ(0) = Ω``,
+    **The untrained layer is arm A's map.**  Its raw pulse starts at 0 (the
+    classifier's start for the analog encoding, whatever ``init_seed``):
+    ``Ω_k = Ω_max σ(0) = Ω``,
     ``Δ_k = 0`` and ``φ_k = 0``, so ``H_k(x) = H(x)`` in every segment.  At
     ``γ = 0`` the ``K`` propagators then compose to
     ``(e^(−iHτ))^K = e^(−iHT)``, arm A's; with ``γ > 0`` and ``K`` dividing
@@ -3869,7 +3883,10 @@ def trained_pulse(
     dict
         The keyword arguments of ``AnalogRydbergLayer``, ``register`` an
         :class:`~hqnn_forge.rydberg.AtomRegister`; :func:`pulse_config` gives
-        them as plain data.
+        them as plain data.  ``HybridBinaryClassifier`` takes them under the
+        same names but ``register`` (its ``atom_register``) and ``n_segments``
+        (its ``n_layers``), and builds the layer of ``n_qubits`` atoms from
+        its own ``n_qubits``.
     """
     square = PulseEncoding(settings.n_atoms, omega=settings.omega, t=settings.evolution_time)
     segments = settings.circuit_layers
@@ -3904,94 +3921,28 @@ def pulse_config(options: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-class AnalogHybridClassifier(BinaryClassifierBase):
+def parameter_split(model: HybridBinaryClassifier) -> dict[str, int]:
     """
-    The model of ``A-hybrid`` and ``B-hybrid``: a trained pulse, then a linear head.
+    The trainable parameters of a trained arm's model by part: ``{"pulse": 3K, "head": N + 1}``.
 
-    ``AnalogRydbergLayer(**layer)`` on the inputs, then ``Linear(N → 1)`` on
-    its readout ``⟨Z_i⟩``::
-
-        z(x) = Σ_i w_i ⟨Z_i⟩(x) + b,        3K + N + 1 trainable parameters
-
-    (``3K`` raw pulse values, ``N`` weights and a bias).  This is
-    ``HybridBinaryClassifier(N, N, K, use_classical_encoder=False,
-    encoding_type="analog", gamma=γ, n_steps=n)``, ``D-hybrid``'s classifier
-    with the analog encoding, except that the layer gets the register,
-    ``C6``, ``interactions`` and bounds of :func:`trained_pulse`: before
-    #899 that classifier took none of them and evolved the chain
-    :func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults.  The
-    rest is that classifier's: no encoder and no scaling (the inputs enter
-    the layer as given), no dropout, and the same initialisation from
-    ``init_seed``: the raw pulse at 0 (the layer's own start, *The untrained
-    layer is arm A's map* in :func:`trained_pulse`), Xavier-uniform head
-    weights and a zero bias, drawn from the CPU generator seeded with
-    ``init_seed`` once the layers are built, inside
-    :func:`torch.random.fork_rng`, so the global RNG is left as it was (what
-    the library's classifiers do with ``init_seed``).
-
-    Parameters
-    ----------
-    layer:
-        The keyword arguments of :func:`trained_pulse`, or their
-        :func:`pulse_config` (the register as its positions, as
-        :meth:`get_config` records it).
-    init_seed:
-        Seed of the head's initialisation, an integer, as the line's
-        ``seeds["init_seed"]``.
+    Counted on the classifier's two parts, ``quantum_layer`` (the raw pulse
+    ``(u_k, v_k, w_k)`` of each of the ``K`` segments) and ``head`` (``N``
+    weights and a bias); without a classical encoder their sum is
+    :meth:`~hqnn_forge.models.HybridBinaryClassifier.count_parameters`, which
+    is checked.  Recorded as a line's ``n_parameters_split`` (*Trained
+    pulses* in the module docstring).
     """
-
-    def __init__(self, layer: Mapping[str, Any], *, init_seed: int) -> None:
-        super().__init__()
-        if not _integer(init_seed):
-            raise TypeError(f"init_seed must be an int; got {init_seed!r}.")
-        register = layer["register"]
-        # A register given as its positions, as get_config() records it, is rebuilt from them,
-        # so that type(model)(**model.get_config()) builds the same model (ClassifierBase).
-        options = {
-            **layer,
-            "register": register if isinstance(register, AtomRegister) else AtomRegister(register),
-        }
-        with torch.random.fork_rng(devices=[]):
-            self._config = {"layer": pulse_config(options), "init_seed": int(init_seed)}
-            self.quantum_layer = AnalogRydbergLayer(**options)
-            self.head = nn.Linear(self.quantum_layer.n_outputs, 1)
-            # Reseeded after the build, whose own draws are overwritten, as the classifiers do.
-            torch.random.default_generator.manual_seed(int(init_seed))
-            nn.init.xavier_uniform_(self.head.weight)
-            nn.init.zeros_(self.head.bias)
-            with torch.no_grad():
-                self.quantum_layer.qlayer.weights.zero_()
-
-    def get_config(self) -> dict[str, Any]:
-        """
-        ``{"layer": pulse_config(layer), "init_seed": init_seed}``, a fresh copy.
-
-        ``AnalogHybridClassifier(**model.get_config())`` builds the same model
-        (the register taken from its positions), as for the library's
-        classifiers; the layer's settings, the register's positions included,
-        are deep-copied, so editing the returned config leaves the model's own
-        untouched.
-        """
-        config = super().get_config()
-        config["layer"] = copy.deepcopy(config["layer"])
-        return config
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Raw logits ``w · ⟨Z⟩(x) + b``, shape ``(batch_size, 1)``."""
-        logits: torch.Tensor = self.head(self.quantum_layer(x))
-        return logits
-
-    def parameter_split(self) -> dict[str, int]:
-        """
-        The trainable parameters by part: ``{"pulse": 3K, "head": N + 1}``.
-
-        Counted on the modules, ``quantum_layer`` and ``head``; their sum is
-        :meth:`count_parameters`.
-        """
-        return {
-            "pulse": sum(p.numel() for p in self.quantum_layer.parameters() if p.requires_grad),
-            "head": sum(p.numel() for p in self.head.parameters() if p.requires_grad),
-        }
+    split = {
+        "pulse": sum(p.numel() for p in model.quantum_layer.parameters() if p.requires_grad),
+        "head": sum(p.numel() for p in model.head.parameters() if p.requires_grad),
+    }
+    if sum(split.values()) != model.count_parameters():
+        raise ValueError(
+            f"the model has {model.count_parameters()} trainable parameters, "
+            f"{sum(split.values())} of them in its quantum layer and head; "
+            "a trained arm's model has no others."
+        )
+    return split
 
 
 @dataclass(frozen=True)
@@ -4034,8 +3985,8 @@ class Representation:
         detunings as in arm A.
     layer:
         The :func:`trained_pulse` of ``A-hybrid`` and ``B-hybrid``, from
-        which their :class:`AnalogHybridClassifier` is built; ``None`` for
-        the other arms.
+        which :func:`build_model` builds their ``HybridBinaryClassifier``;
+        ``None`` for the other arms.
     """
 
     arm: str
@@ -4965,9 +4916,15 @@ def build_model(
         already lie in ``(−π, π)``), on ``default.qubit`` with backprop:
         ``3 · circuit_layers · n_features`` rotation angles and a linear
         head of ``n_features + 1``.  With ``layer``, the
-        :func:`trained_pulse` of ``A-hybrid`` or ``B-hybrid``, the
-        :class:`AnalogHybridClassifier` of that pulse instead: ``3K`` raw
-        pulse values and the same head, ``K = circuit_layers``.
+        :func:`trained_pulse` of ``A-hybrid`` or ``B-hybrid``, the same
+        classifier with ``encoding_type="analog"`` and that pulse's layer
+        (#899, #902): ``layer["register"]`` as its ``atom_register``,
+        ``layer["n_segments"]`` (``K = circuit_layers``) as its ``n_layers``,
+        and ``c6``, ``interactions``, ``omega_max``, ``detuning_max``,
+        ``local_detuning_max``, ``segment_duration``, ``gamma`` and
+        ``n_steps`` under their own names; ``3K`` raw pulse values, which
+        start at 0, and the same head (*Trained pulses* in the module
+        docstring, :func:`parameter_split`).
     """
     if layer is not None:
         if head != "hybrid" or n_features != layer["n_qubits"]:
@@ -4975,7 +4932,25 @@ def build_model(
                 f"a trained pulse is the model of head 'hybrid' on its {layer['n_qubits']} "
                 f"inputs; got head {head!r} on {n_features}."
             )
-        return AnalogHybridClassifier(layer, init_seed=init_seed)
+        return HybridBinaryClassifier(
+            n_features,
+            n_features,
+            layer["n_segments"],
+            use_classical_encoder=False,
+            encoding_type="analog",
+            device_name="default.qubit",
+            diff_method="backprop",
+            atom_register=layer["register"],
+            c6=layer["c6"],
+            interactions=layer["interactions"],
+            omega_max=layer["omega_max"],
+            detuning_max=layer["detuning_max"],
+            local_detuning_max=layer["local_detuning_max"],
+            segment_duration=layer["segment_duration"],
+            gamma=layer["gamma"],
+            n_steps=layer["n_steps"],
+            init_seed=init_seed,
+        )
     if head == "linear":
         return LinearClassifier(n_features, init_seed=init_seed)
     if head == "mlp":
@@ -5474,8 +5449,8 @@ def run_dataset(
                     "n_parameters": model.count_parameters(),
                     # A trained pulse's count by part, 3K + N + 1; the other arms' lines as before.
                     **(
-                        {"n_parameters_split": model.parameter_split()}
-                        if isinstance(model, AnalogHybridClassifier)
+                        {"n_parameters_split": parameter_split(model)}
+                        if rep.layer is not None and isinstance(model, HybridBinaryClassifier)
                         else {}
                     ),
                     "n_frozen_parameters": rep.n_frozen_parameters,
