@@ -48,7 +48,8 @@ it each label (*Groups* below), it prints, as Markdown:
   table without rows is printed, nor, with ``--long``, *Every comparison*
   without a table (#843).
   The ``results − OTHER`` comparisons of ``--against`` (*Two runs on the
-  same folds* below) are a family of their own, never pooled with this one.
+  same folds* below) are a family of their own, never pooled with this one.  They
+  are not printed with this summary: ``--against`` prints them in its place.
 * **Trained pulses** (#891), for a group with lines of the runner's
   ``A-hybrid``: ``A-hybrid − A``, against arm A's ``linear`` head at the
   same geometry and grid point (what training the pulse adds over the fixed
@@ -61,8 +62,7 @@ it each label (*Groups* below), it prints, as Markdown:
   arms*.  ``B-hybrid`` is keyed by ``γ/Ω`` alone, as B is, its lines reused
   across ``V/Ω`` and geometries counted once.  A group without ``A-hybrid``
   lines, every file the runner wrote before #891 and every committed one,
-  prints what it printed before, and has the family it had.  They
-  are not printed with this summary: ``--against`` prints them in its place.
+  prints what it printed before, and has the family it had.
 * **Mechanism**: the separation measures of arms A and B on the real rows
   of the training part (as the runner records them under ``"train"``),
   averaged over folds per grid point, and for each measure
@@ -83,14 +83,14 @@ it each label (*Groups* below), it prints, as Markdown:
 **Geometries** (``--geometry`` of the runner, #733).  Arm A is grouped by
 geometry as well (``chain``, ``ring``, ``grid-RxC``), and so is ``A-hybrid``;
 a line written before the option existed is a chain line.  Arms B, C and D
-(and ``B-hybrid``) do not depend on the geometry and appear once per group: B's features do not depend on where its
-atoms sit, so every A line of a group, whatever its geometry, is paired with
-the same B line.  A file of a single geometry prints exactly the tables it
-printed before the option existed.  With several in one group (a UCI
-dataset, whose label does not depend on the geometry), the scores table
-gains a ``geometry`` column, every grid and mechanism table is printed once
-per geometry, and the comparisons of all its geometries still form **one**
-Holm family.
+(and ``B-hybrid``) do not depend on the geometry and appear once per group:
+B's features do not depend on where its atoms sit, so every A line of a
+group, whatever its geometry, is paired with the same B line.  A file of a
+single geometry prints exactly the tables it printed before the option
+existed.  With several in one group (a UCI dataset, whose label does not
+depend on the geometry), the scores table gains a ``geometry`` column, every
+grid and mechanism table is printed once per geometry, and the comparisons of
+all its geometries still form **one** Holm family.
 
 **Groups: one dataset, one label** (#741).  The positive control's label
 follows the geometry (#738), so one dataset can hold lines of several
