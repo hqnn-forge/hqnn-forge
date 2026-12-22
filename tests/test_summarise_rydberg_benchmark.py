@@ -455,8 +455,7 @@ def test_a_file_without_arm_b_says_so_in_one_line_and_prints_no_empty_table() ->
         )
     # --long: the arm − baseline rows, and no table of A − B comparisons.
     assert _section(text, "### Every comparison") == (
-        "| comparison | against | n | mean ΔMCC | W pairs | p (exact) | p floor | p Holm | r_rb "
-        "|\n"
+        "| comparison | against | n | mean ΔMCC | W pairs | p (exact) | p floor | p Holm | r_rb |\n"
         "|---|---|---|---|---|---|---|---|---|\n"
         "| A/linear V/Ω=1 γ/Ω=0 | C/linear | 13 | +0.310 | 13 | 2.44e-04 | 2.44e-04 | "
         "9.77e-04 **✓** | +1.00 |\n"
@@ -1912,7 +1911,7 @@ IDEAL_TEXT = (
     "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
     "global_detuning_jitter 0, global_detuning_offset 0"
 )
-#: The device models of the refusals' heading (#775, #889, #896, #897, #905).
+#: The device models of the refusals' heading (#775, #889, #896, #897, #905, #906).
 MODELS = (
     "(readout_error, position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
     "global_rabi_jitter, detuning_spread, global_detuning_jitter, global_detuning_offset)"

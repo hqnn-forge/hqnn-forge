@@ -424,24 +424,21 @@ class TestGrid:
             (
                 dict(n_atoms=13, arms=("D",)),
                 (
-                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= "
-                    "12 "
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
                     "with arm D; got 13."
                 ),
             ),
             (
                 dict(n_atoms=13, arms=("C", "D")),
                 (
-                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= "
-                    "12 "
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
                     "with arm D; got 13."
                 ),
             ),
             (
                 dict(n_atoms=11, arms=("A", "D")),
                 (
-                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= "
-                    "12 "
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
                     "with arm D; got 11."
                 ),
             ),
@@ -560,24 +557,21 @@ class TestGrid:
             (
                 dict(n_atoms=math.nan),
                 (
-                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= "
-                    "12 "
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
                     "with arm D; got nan."
                 ),
             ),
             (
                 dict(n_atoms=2.5),
                 (
-                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= "
-                    "12 "
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
                     "with arm D; got 2.5."
                 ),
             ),
             (
                 dict(n_atoms=True),
                 (
-                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= "
-                    "12 "
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
                     "with arm D; got True."
                 ),
             ),
