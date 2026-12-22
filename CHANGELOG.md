@@ -1389,7 +1389,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused, and the features computed with the new modules on top of the old torch were stored
   under the old version's name; so was a later module of sympy after the check had seen sympy.
   The check now compares modules by their full names, and stops the run without storing where
-  the distribution of any module imported since the script's import has changed (#892, #PR)
+  the distribution of any module imported since the script's import has changed (#892, #901)
 - `run_benchmark` standardises every fold and every tuning trial with
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
