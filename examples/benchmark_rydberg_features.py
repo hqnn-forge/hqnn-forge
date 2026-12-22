@@ -1050,13 +1050,15 @@ classifier's own:
   measurement and model.  Nor are they checked against a device:
   ``Ω_max = 2Ω`` is 25.1 rad/µs at the reference Ω, above Aquila's 15.8.
 
-*Why not* ``HybridBinaryClassifier`` *itself.*  With
-``encoding_type="analog"`` it builds its layer on
-:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, refuses
-an ``atom_register``, and takes no ``C6``, ``interactions`` or bounds, so it
-cannot follow the grid.  :class:`AnalogHybridClassifier` is that classifier
-(no encoder, no dropout, the same initialisation from ``init_seed``) with
-the layer of :func:`trained_pulse`.
+*Why not* ``HybridBinaryClassifier`` *itself.*  When the arms were added
+(#891), with ``encoding_type="analog"`` it built its layer on
+:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, refused
+an ``atom_register``, and took no ``C6``, ``interactions`` or bounds, so it
+could not follow the grid.  :class:`AnalogHybridClassifier` is that
+classifier (no encoder, no dropout, the same initialisation from
+``init_seed``) with the layer of :func:`trained_pulse`.  It takes them since
+#899, which a test holds equal to :class:`AnalogHybridClassifier` at the
+grid points; building the arms with it is #902.
 
 *Reuse, cache and records.*  ``B-hybrid`` is trained once per ``γ/Ω`` and
 fold and reused at every other ``V/Ω`` and geometry, as arm B is (*The
@@ -3764,8 +3766,8 @@ class AnalogHybridClassifier(BinaryClassifierBase):
     ``HybridBinaryClassifier(N, N, K, use_classical_encoder=False,
     encoding_type="analog", gamma=γ, n_steps=n)``, ``D-hybrid``'s classifier
     with the analog encoding, except that the layer gets the register,
-    ``C6``, ``interactions`` and bounds of :func:`trained_pulse`: that
-    classifier takes none of them and evolves the chain
+    ``C6``, ``interactions`` and bounds of :func:`trained_pulse`: before
+    #899 that classifier took none of them and evolved the chain
     :func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults.  The
     rest is that classifier's: no encoder and no scaling (the inputs enter
     the layer as given), no dropout, and the same initialisation from

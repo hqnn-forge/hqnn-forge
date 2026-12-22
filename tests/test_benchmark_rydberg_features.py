@@ -11651,6 +11651,59 @@ class TestTrainedPulse:
         assert torch.equal(ours.quantum_layer.qlayer.weights, theirs.quantum_layer.qlayer.weights)
         assert torch.equal(ours(x), theirs(x))
 
+    @pytest.mark.parametrize(
+        ("interactions", "geometry", "v", "gamma"),
+        [(True, "ring", 3.0, 0.0), (False, "chain", 0.3, 0.0), (True, "grid", 1.0, 0.1)],
+    )
+    def test_the_hybrid_classifier_takes_the_layer_of_every_grid_point(
+        self, interactions: bool, geometry: str, v: float, gamma: float
+    ) -> None:
+        """
+        #899: given the register, ``C6``, ``interactions`` and bounds of :func:`trained_pulse`,
+        ``HybridBinaryClassifier(encoding_type="analog")`` is :class:`AnalogHybridClassifier`
+        weight for weight, output for output and after a training step, away from the
+        classifier's default chain and bounds, so the script can build its trained arms with it.
+        """
+        settings = _paired_settings(geometry, v, gamma)
+        layer = bench.trained_pulse(
+            settings, v, gamma, interactions=interactions, geometry=geometry
+        )
+        assert layer["register"].positions.tolist() != rydberg_chain(4).positions.tolist()
+        assert layer["omega_max"] == 2 * OMEGA
+        ours = bench.AnalogHybridClassifier(layer, init_seed=123)
+        theirs = HybridBinaryClassifier(
+            layer["n_qubits"],
+            layer["n_qubits"],
+            layer["n_segments"],
+            use_classical_encoder=False,
+            encoding_type="analog",
+            device_name="default.qubit",
+            diff_method="backprop",
+            atom_register=layer["register"],
+            c6=layer["c6"],
+            interactions=layer["interactions"],
+            omega_max=layer["omega_max"],
+            detuning_max=layer["detuning_max"],
+            local_detuning_max=layer["local_detuning_max"],
+            segment_duration=layer["segment_duration"],
+            gamma=layer["gamma"],
+            n_steps=layer["n_steps"],
+            init_seed=123,
+        )
+        assert ours.count_parameters() == theirs.count_parameters() == 3 * 2 + 4 + 1
+        x = torch.from_numpy(_inputs(6)).float()
+        y = torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0, 0.0])
+        for model in (ours, theirs):
+            optimiser = torch.optim.Adam(model.parameters(), lr=0.05)
+            loss = nn.BCEWithLogitsLoss()(model(x).squeeze(-1), y)
+            optimiser.zero_grad()
+            loss.backward()
+            optimiser.step()
+        assert torch.equal(ours.head.weight, theirs.head.weight)
+        assert torch.equal(ours.head.bias, theirs.head.bias)
+        assert torch.equal(ours.quantum_layer.qlayer.weights, theirs.quantum_layer.qlayer.weights)
+        assert torch.equal(ours(x), theirs(x))
+
     @pytest.mark.parametrize(("n_atoms", "layers"), [(4, 2), (3, 3), (2, 1)])
     def test_the_parameter_count_is_pulse_3k_and_head_n_plus_1(
         self, n_atoms: int, layers: int

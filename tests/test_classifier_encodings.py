@@ -266,8 +266,8 @@ class TestAmplitudeWithoutAnEncoder:
             "init_strategy applies to the gate-based",
         ),
         (
-            {"encoding_type": "analog", "atom_register": [[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]]},
-            "would be recorded and ignored",
+            {"encoding_type": "analog", "atom_register": [[0.0, 0.0], [5.0, 0.0]]},
+            "atom_register has 2 atoms; encoding_type='analog' with n_qubits=3",
         ),
         (
             {"encoding_type": "analog", "blockade_radius": 8.0},
