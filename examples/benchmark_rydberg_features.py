@@ -460,9 +460,10 @@ the preset sets it now; its pattern, displacements and offsets stay those of
 ``--detuning-spread`` (#897): recorded in the config only when on, and in
 every line's ``settings``, ``0.0`` without it.  A run under ``--device
 aquila`` from before #897 gets other features, configs and cache keys, as
-the preset sets it now; its Rabi-frequency pattern, displacements, offsets
-and global factors stay those of #896, since the detuning pattern is drawn
-after them.  A line's ``evolution_time_us`` is the whole pulse,
+the preset sets it now; its Rabi-frequency pattern stays that of #896, and
+its displacements, offsets and global factors are others, since the
+detuning pattern is drawn right after the Rabi-frequency pattern and before
+them (#907).  A line's ``evolution_time_us`` is the whole pulse,
 ``T + t_ramp`` with a ramp.
 
 **Arm B keeps its definition**: the map of arm A with the same encoding,
@@ -6596,8 +6597,8 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SIGMA_S",
         help=(
             "standard deviation in rad/µs of the atoms' detuning offsets, one static pattern "
-            "Delta_i + SIGMA_S v_i drawn from the run's seed after its other draws and the same "
-            "in every shot; omit for none (0)"
+            "Delta_i + SIGMA_S v_i drawn from the run's seed right after the Rabi-frequency "
+            "pattern and the same in every shot; omit for none (0)"
         ),
     )
     parser.add_argument(

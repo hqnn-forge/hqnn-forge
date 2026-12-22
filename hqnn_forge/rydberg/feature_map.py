@@ -2642,8 +2642,8 @@ class RydbergFeatureMap:
         ``K = 1``).  Without interactions the positions do not enter, and
         the register's own positions are evolved, once without the other
         options, as without jitter.  Each Hamiltonian is :meth:`_hamiltonian`,
-        with the realisation's offsets and factors and the Rabi-frequency
-        pattern.
+        with the realisation's offsets and factors and the static
+        Rabi-frequency and detuning patterns.
 
         Each register is evolved through :meth:`_schedule` in time order:
         every segment of a piece by :func:`evolve` with

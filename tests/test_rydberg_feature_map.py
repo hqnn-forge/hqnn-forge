@@ -3730,7 +3730,7 @@ class TestDetuningSpread:
     ) -> None:
         """
         All six options with interactions: the mean over ``K`` realisations
-        chained by hand from ``u, z, w, g, c, v`` drawn in that order, the
+        chained by hand from ``u, v, z, w, g, c`` drawn in that order, the
         static offsets the same in each, and still ``K`` solver runs per
         chunk.  The states are the mixture the features are read from.
         """
@@ -3817,8 +3817,8 @@ class TestDetuningSpread:
         """
         Arm B of the benchmark: with every option but no interactions, two
         registers of other shapes and spacings give the same features bit for
-        bit, equal to the realisations chained by hand (``v`` drawn after the
-        displacements, which are drawn but not used, so it is the pattern of
+        bit, equal to the realisations chained by hand (``v`` drawn before the
+        displacements, which are drawn but not used, so the pattern is that of
         the map with interactions).
         """
         noise = {**self.EVERY, "position_jitter": 0.2, "detuning_spread": 0.3 * OMEGA}
