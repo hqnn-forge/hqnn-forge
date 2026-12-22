@@ -12098,6 +12098,13 @@ class TestTrainedPulse:
         assert bench.parameter_split(model) == counted
         assert model.count_parameters() == 3 * layers + n_atoms + 1
 
+    def test_the_split_refuses_a_model_with_parameters_outside_the_two_parts(self) -> None:
+        # A classical encoder Linear(3 → 4) adds 3 · 4 + 4 = 16 to the pulse's 6 and head's 5.
+        model = HybridBinaryClassifier(3, 4, 2, encoding_type="analog")
+        message = "the model has 27 trainable parameters, 11 of them in its quantum layer and head"
+        with pytest.raises(ValueError, match=re.escape(message)):
+            bench.parameter_split(model)
+
     def test_the_recorded_config_rebuilds_the_same_model(self) -> None:
         """
         ``type(model)(**model.get_config())`` (``ClassifierBase.get_config``'s contract): the

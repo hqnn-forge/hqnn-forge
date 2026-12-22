@@ -1172,10 +1172,10 @@ grid*): its layer's Hamiltonian has no interaction term, so the positions
 do not enter, and a layer at another spacing gives the same outputs and
 gradients bit for bit.  A reused line records ``reused_from_v_over_omega``
 and ``reused_from_geometry`` and zero seconds, and its ``model`` is the
-source's, its ``atom_register`` included.  **The feature cache does not apply**: a
-trained arm has no fixed map, so, as for ``D-hybrid``, nothing is stored or
-read (``feature_cache_hit`` false, ``feature_environment`` null,
-``feature_seconds`` 0), and its ``separation`` is of the inputs.  A line
+source's, its ``atom_register`` included.  **The feature cache does not
+apply**: a trained arm has no fixed map, so, as for ``D-hybrid``, nothing
+is stored or read (``feature_cache_hit`` false, ``feature_environment``
+null, ``feature_seconds`` 0), and its ``separation`` is of the inputs.  A line
 records the layer's settings as ``feature_map`` (:func:`pulse_config`,
 ``"feature_map": "AnalogRydbergLayer"``), ``evolution_time_us`` as ``Kτ``,
 ``n_steps`` as the steps over the whole pulse, ``K · ceil(n_steps/K)``, and
@@ -3827,9 +3827,10 @@ def trained_pulse(
 
     ``A-hybrid`` with ``interactions=True``, ``B-hybrid`` without (#891),
     whose model :func:`build_model` builds as ``HybridBinaryClassifier`` with
-    ``encoding_type="analog"`` and these settings (#902).  Units: ħ = 1, Ω, Δ, γ and ``C6/r⁶`` in rad/µs, lengths in µm, times in
-    µs.  Arm A's map at the grid point (:func:`feature_map`, the square pulse
-    of :func:`pulse_encoding`) evolves for ``T = ΩT/Ω`` under::
+    ``encoding_type="analog"`` and these settings (#902).  Units: ħ = 1, Ω,
+    Δ, γ and ``C6/r⁶`` in rad/µs, lengths in µm, times in µs.  Arm A's map
+    at the grid point (:func:`feature_map`, the square pulse of
+    :func:`pulse_encoding`) evolves for ``T = ΩT/Ω`` under::
 
         H(x) = Ω/2 Σ_i X_i − Σ_i Δ_max σ(x_i) n_i + Σ_{i<j} V_ij n_i n_j,
         V_ij = C6/|r_i − r_j|⁶,        Δ_max = √3 Ω
