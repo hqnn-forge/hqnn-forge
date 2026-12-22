@@ -158,9 +158,10 @@ _LEGACY_DEFAULTS: dict[str, Any] = {
     "gamma": 0.0,  # no dephasing during the analog pulse before #699
     "n_steps": None,
     # Before #899 encoding_type="analog" built AnalogRydbergLayer at the layer's
-    # defaults: C6 = DEFAULT_C6, interactions on, Ω_max = 4π rad/µs, and the bounds
-    # and τ from Ω_max (None: √3 Ω_max, √3 Ω_max, π/Ω_max).  Inert under the other
-    # encodings, which refuse any other value.
+    # defaults: on rydberg_chain(n_qubits) (atom_register=None above, which since
+    # #899 is the analog layer's register too), C6 = DEFAULT_C6, interactions on,
+    # Ω_max = 4π rad/µs, and the bounds and τ from Ω_max (None: √3 Ω_max, √3 Ω_max,
+    # π/Ω_max).  Inert under the other encodings, which refuse any other value.
     "c6": 2 * math.pi * 862690.0,
     "interactions": True,
     "omega_max": 4 * math.pi,
