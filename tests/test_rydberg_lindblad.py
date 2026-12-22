@@ -2218,12 +2218,19 @@ class TestFeatureMapStepCount:
         assert max(counts) != count(register)
         assert feature_map.step_count(x, tol=1.0) == 2 * max(counts)
 
-    def offset_map(self) -> tuple[RydbergFeatureMap, torch.Tensor]:
+    #: ``(s_g, σ_c / Ω)`` of #896 on top of #889's options, or both off.
+    GLOBAL = [pytest.param((0.0, 0.0), id="889"), pytest.param((0.3, 4.0), id="896")]
+
+    def offset_map(
+        self, global_options: tuple[float, float] = (0.0, 0.0)
+    ) -> tuple[RydbergFeatureMap, torch.Tensor]:
         """
         Two atoms 5 µm apart under a ramped drive, with all three options of
-        #889 (``σ = 0.3`` µm, ``σ_Δ = 2Ω``, ``s = 0.2``, ``K = 3``).
+        #889 (``σ = 0.3`` µm, ``σ_Δ = 2Ω``, ``s = 0.2``, ``K = 3``) and, with
+        ``global_options`` above 0, the two of #896 (``s_g``, ``σ_c / Ω``).
         """
         omega = self.OMEGA
+        fluctuation, common = global_options
         feature_map = RydbergFeatureMap(
             AtomRegister.chain(2, 5.0),
             GlobalDrivePulseEncoding(
@@ -2236,6 +2243,8 @@ class TestFeatureMapStepCount:
             position_jitter=0.3,
             detuning_jitter=2 * omega,
             rabi_spread=0.2,
+            global_rabi_jitter=fluctuation,
+            global_detuning_jitter=common * omega,
             jitter_samples=3,
             jitter_seed=self.SEED,
         )
@@ -2248,29 +2257,45 @@ class TestFeatureMapStepCount:
         ``(register, Ω factors, detunings)`` of each realisation of :meth:`offset_map`.
 
         Drawn by hand in the documented order: ``u = randn((N,))``,
-        ``z = randn((K, N, 2))``, ``w = randn((K, N))``.
+        ``z = randn((K, N, 2))``, ``w = randn((K, N))``, then, with the
+        options of #896, ``g = randn((K,))`` and ``c = randn((K,))``: the
+        factors ``(1 + s_g g_k)(1 + s u)`` and the detunings
+        ``Δ + σ_Δ w_k + σ_c c_k``.
         """
+        fluctuation = feature_map.global_rabi_jitter
+        common = feature_map.global_detuning_jitter
         generator = torch.Generator().manual_seed(self.SEED)
         u = torch.randn((2,), generator=generator, dtype=F64)
         z = torch.randn((3, 2, 2), generator=generator, dtype=F64)
         w = torch.randn((3, 2), generator=generator, dtype=F64)
+        g = torch.randn((3,), generator=generator, dtype=F64) if fluctuation > 0 else None
+        c = torch.randn((3,), generator=generator, dtype=F64) if common > 0 else None
         delta = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
         positions = feature_map.register.positions
         return [
-            (AtomRegister(positions + 0.3 * z[k]), 1 + 0.2 * u, delta + 2 * self.OMEGA * w[k])
+            (
+                AtomRegister(positions + 0.3 * z[k]),
+                (1.0 if g is None else 1 + fluctuation * float(g[k])) * (1 + 0.2 * u),
+                delta + 2 * self.OMEGA * w[k] + (0.0 if c is None else common * float(c[k])),
+            )
             for k in range(3)
         ]
 
-    def test_the_start_is_the_largest_over_the_realisations_with_offsets(self) -> None:
+    @pytest.mark.parametrize("global_options", GLOBAL)
+    def test_the_start_is_the_largest_over_the_realisations_with_offsets(
+        self, global_options: tuple[float, float]
+    ) -> None:
         """
         With detuning offsets and the Rabi-frequency pattern, ``n₀`` is taken
         over every realisation's Hamiltonian, ``Ω_seg (1 + s u)`` and
-        ``Δ + σ_Δ w_k`` on the ``k``-th displaced register: at ``tol = 1``
-        the first count tried, ``2 n₀``, comes back, with ``n₀`` from
-        ``eigvalsh`` by hand (:func:`resolved_start`).  The offsets and the
-        factors matter: the nominal detunings and Ω alone give another ``n₀``.
+        ``Δ + σ_Δ w_k`` on the ``k``-th displaced register (with #896's
+        options ``Ω_seg (1 + s_g g_k)(1 + s u)`` and ``Δ + σ_Δ w_k + σ_c c_k``):
+        at ``tol = 1`` the first count tried, ``2 n₀``, comes back, with ``n₀``
+        from ``eigvalsh`` by hand (:func:`resolved_start`).  The offsets and
+        the factors matter: the nominal detunings and Ω alone give another
+        ``n₀``.
         """
-        feature_map, x = self.offset_map()
+        feature_map, x = self.offset_map(global_options)
         realisations = self.offset_realisations(feature_map, x)
         drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
 
@@ -2290,9 +2315,15 @@ class TestFeatureMapStepCount:
         expected = start(realisations)
         nominal = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
         assert start([(r, 1.0, nominal) for r, _, _ in realisations]) != expected
+        if global_options != (0.0, 0.0):  # and so do the global factors and offsets
+            without, _ = self.offset_map()
+            assert start(self.offset_realisations(without, x)) != expected
         assert feature_map.step_count(x, tol=1.0) == 2 * expected
 
-    def test_with_offsets_the_count_meets_tol_against_the_chained_liouvillian(self) -> None:
+    @pytest.mark.parametrize("global_options", GLOBAL)
+    def test_with_offsets_the_count_meets_tol_against_the_chained_liouvillian(
+        self, global_options: tuple[float, float]
+    ) -> None:
         """
         :meth:`offset_map` at ``tol = 1e-6``: the features at the count are
         within ``tol`` of the mean over the realisations of the exponential of
@@ -2300,7 +2331,7 @@ class TestFeatureMapStepCount:
         factors and offset detunings (as :func:`chained_features`).
         """
         tol = 1e-6
-        feature_map, x = self.offset_map()
+        feature_map, x = self.offset_map(global_options)
         n = feature_map.step_count(x, tol=tol)
         drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
         per_realisation = []

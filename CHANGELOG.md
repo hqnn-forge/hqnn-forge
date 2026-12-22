@@ -703,6 +703,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line of a run without them are unchanged. `examples/summarise_rydberg_benchmark.py` pairs
   `A-hybrid` with arm A's linear head and with `B-hybrid` by fold in the same Holm family
   (#891, #900)
+- `global_rabi_jitter=s_g` and `global_detuning_jitter=σ_c` on `RydbergFeatureMap`:
+  shot-to-shot fluctuations common to the whole array, a factor `1 + s_g g_k` of every atom's
+  Rabi frequency and an offset `σ_c c_k` (rad/µs) of every atom's detuning in realisation `k`,
+  averaged over the same `K` realisations as `position_jitter` and `detuning_jitter`. Their
+  draws, `K` values each, come after those of #889 from `jitter_seed`, so a config without
+  them draws what it drew before; `get_config()` records them only when above 0, and with
+  both at 0 the map is the one without them, bit for bit. With either alone `jitter_samples`
+  is at most `(2^63 - 1) // 8`. The messages refusing `jitter_samples` or `jitter_seed`
+  without an option now name the new options too. The benchmark runner gains
+  `--global-rabi-jitter`, records it in every line's settings and in the summaries' device
+  model, and the Aquila preset sets it to the datasheet's 0.008; no preset sets
+  `global_detuning_jitter`, since no source splits the 0.18 rad/µs between the laser and the
+  atoms (#896, #000)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global

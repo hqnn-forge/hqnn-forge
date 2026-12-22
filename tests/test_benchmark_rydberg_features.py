@@ -8803,6 +8803,68 @@ class TestDetuningJitterAndRabiSpread:
         assert {r["settings"]["detuning_jitter"] for r in records} == {0.0}
 
 
+class TestGlobalRabiJitter:
+    """``--global-rabi-jitter`` (#896): passed to every map of A and B with the run's seed."""
+
+    def test_a_and_b_carry_the_option_with_the_runs_seed(self) -> None:
+        settings = _replace(
+            QUICK, v_over_omega=(0.5, 2.0), global_rabi_jitter=0.008, jitter_samples=3
+        )
+        configs = [r.config["config"] for r in bench.representations(settings) if r.arm in "AB"]
+        assert len(configs) == 4
+        for config in configs:
+            assert config["global_rabi_jitter"] == 0.008
+            assert "detuning_jitter" not in config and "global_detuning_jitter" not in config
+            assert (config["jitter_samples"], config["jitter_seed"]) == (3, bench.jitter_seed(0))
+        (plain,) = [r for r in bench.representations(QUICK) if r.arm == "A"]
+        assert "global_rabi_jitter" not in plain.config["config"]
+
+    def test_arm_a_is_the_map_with_the_option_and_b_does_not_depend_on_v(self) -> None:
+        """
+        Arm A's features are those of the library's map built here with the run's seed and
+        every option of #889 and #896; arm B's are the same at two ``V/Ω`` (it is reused
+        across them), and differ from the map without ``global_rabi_jitter``.
+        """
+        options: dict[str, Any] = {
+            "position_jitter": 0.2,
+            "detuning_jitter": 0.3 * OMEGA,
+            "rabi_spread": 0.05,
+            "global_rabi_jitter": 0.2,
+            "jitter_samples": 3,
+        }
+        settings = _replace(QUICK, v_over_omega=(0.5, 2.0), **options)
+        by_hand = RydbergFeatureMap(
+            AtomRegister.chain(4, bench.spacing(0.5, OMEGA, DEFAULT_C6)),
+            PulseEncoding(4, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.1 * OMEGA,
+            n_steps=QUICK.n_steps,
+            jitter_seed=bench.jitter_seed(0),
+            **options,
+        ).transform(REALISM_X)
+        a = _rep(settings, "A", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(a, by_hand.numpy())
+        b_low = _rep(settings, "B", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(b_low, _rep(settings, "B", 2.0).compute(REALISM_X))
+        without = _replace(settings, global_rabi_jitter=0.0)
+        assert np.abs(b_low - _rep(without, "B", 0.5).compute(REALISM_X)).max() > 1e-3
+
+    @pytest.mark.slow
+    def test_a_line_records_the_jitter_seed_and_the_option(self) -> None:
+        settings = _replace(
+            QUICK, arms=("A", "C"), n_trials=0, global_rabi_jitter=0.008, jitter_samples=2
+        )
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        assert {r["seeds"]["jitter_seed"] for r in records} == {bench.jitter_seed(0)}
+        assert {r["settings"]["global_rabi_jitter"] for r in records} == {0.008}
+        assert {r["settings"]["jitter_samples"] for r in records} == {2}
+
+
 class TestArmBUnderRealism:
     """Arm B keeps its definition: A's encoding, detection error and jitter, no interactions."""
 
@@ -8885,6 +8947,7 @@ class TestDevicePreset:
             "position_jitter": 0.2,
             "detuning_jitter": 0.18,
             "rabi_spread": 0.02,
+            "global_rabi_jitter": 0.008,
             "encoding": "global-drive",
             "t_ramp": 0.05,
             "n_ramp_segments": bench.AQUILA_RAMP_SEGMENTS,
@@ -9291,6 +9354,7 @@ class TestDevicePreset:
             ["--position-jitter", "0.2"],
             ["--detuning-jitter", "0.18"],
             ["--rabi-spread", "0.02"],
+            ["--global-rabi-jitter", "0.008"],
             ["--encoding", "global-drive"],
             ["--t-ramp", "0.06"],
             ["--n-ramp-segments", "8"],
@@ -9348,7 +9412,7 @@ class TestPresetStepCounts:
             (0, 0.1, 3328),
             (0, 10.0, 3584),
             # The ends of its range over random_state 0 to 9 at V/Ω = 100 with the options of
-            # #889 (3072 to 5120 before them, at seeds 6 and 2).
+            # #889 (3072 to 5120 before them, at seeds 6 and 2), unchanged by #896's.
             (2, 0.1, 3072),
             (1, 10.0, 4608),
         ],
@@ -9362,8 +9426,9 @@ class TestPresetStepCounts:
         first of ``2n₀, 4n₀, …`` whose estimate is within ``tol``.  The edge segments of
         ``0.05/32`` µs are in the band ``2^7 τ <= T < 2^8 τ`` (``T = 0.25`` µs), so ``P = 7``;
         the plateau lasts ``T − t_ramp = 0.2`` µs, in the band ``p = 0``, at Ω and
-        ``Δ_i = √3 Ω σ(x_i)`` plus the realisation's offset and ``Ω_i = Ω (1 + s u_i)``,
-        ``u``, the displacements and the offsets drawn by hand in the order the map documents.
+        ``Δ_i = √3 Ω σ(x_i)`` plus the realisation's offset and
+        ``Ω_i = Ω (1 + s_g g_k)(1 + s u_i)``, ``u``, the displacements, the offsets and ``g``
+        (#896) drawn by hand in the order the map documents.
         ``W`` is its spread over the two realisations and the inputs.  An edge segment's
         ``2^7 τ_k`` is 0.2 µs too, so it sets ``n₀`` only with a larger spread, and the
         equality below shows that none does: the count is ``2n₀`` from the plateau, set by
@@ -9385,7 +9450,8 @@ class TestPresetStepCounts:
         u = torch.randn((4,), generator=generator, dtype=torch.float64).numpy()
         z = torch.randn((2, 4, 2), generator=generator, dtype=torch.float64).numpy()
         offsets = torch.randn((2, 4), generator=generator, dtype=torch.float64).numpy()
-        omegas = OMEGA * (1 + settings.rabi_spread * u)
+        g = torch.randn((2,), generator=generator, dtype=torch.float64).numpy()
+        assert settings.global_rabi_jitter == 0.008
         nominal = np.asarray(fmap.register.positions)
         deltas = math.sqrt(3) * OMEGA / (1.0 + np.exp(-inputs))
         w = max(
@@ -9393,7 +9459,7 @@ class TestPresetStepCounts:
                 nominal + settings.position_jitter * z[k],
                 delta + settings.detuning_jitter * offsets[k],
                 settings.c6,
-                omegas,
+                OMEGA * (1 + settings.global_rabi_jitter * g[k]) * (1 + settings.rabi_spread * u),
             )
             for k in range(2)
             for delta in deltas
@@ -9428,6 +9494,13 @@ class TestRealismSettings:
             ({"rabi_spread": -0.01}, "rabi_spread must be a finite number >= 0"),
             ({"rabi_spread": math.inf}, "rabi_spread must be a finite number >= 0"),
             ({"detuning_jitter": 0.18}, "jitter_samples is required with detuning_jitter > 0"),
+            ({"global_rabi_jitter": -0.01}, "global_rabi_jitter must be a finite number >= 0"),
+            ({"global_rabi_jitter": math.nan}, "global_rabi_jitter must be a finite number >= 0"),
+            ({"global_rabi_jitter": True}, "global_rabi_jitter must be a finite number >= 0"),
+            (
+                {"global_rabi_jitter": 0.008},
+                "jitter_samples is required with global_rabi_jitter > 0",
+            ),
             (
                 {"rabi_spread": 0.02, "jitter_samples": 4},
                 "jitter_samples is the number of realisations",
@@ -9480,9 +9553,11 @@ class TestRealismSettings:
             "device": None,
             "detuning_jitter": 0.0,
             "rabi_spread": 0.0,
+            "global_rabi_jitter": 0.0,
         }
 
-    #: The fields of #775 and #889 and their defaults: a run without the options records these.
+    #: The fields of #775, #889 and #896 and their defaults: a run without the options records
+    #: these.
     REALISM_DEFAULTS: ClassVar[dict[str, Any]] = {
         "readout_error": None,
         "position_jitter": 0.0,
@@ -9494,6 +9569,7 @@ class TestRealismSettings:
         "device": None,
         "detuning_jitter": 0.0,
         "rabi_spread": 0.0,
+        "global_rabi_jitter": 0.0,
     }
 
     def test_the_command_line_passes_every_option(
@@ -9512,6 +9588,7 @@ class TestRealismSettings:
             "--jitter-samples", "6",
             "--detuning-jitter", "0.4",
             "--rabi-spread", "0.03",
+            "--global-rabi-jitter", "0.01",
             "--encoding", "global-drive",
             "--levels", "5",
             "--t-ramp", "0.06",
@@ -9525,6 +9602,7 @@ class TestRealismSettings:
             jitter_samples=6,
             detuning_jitter=0.4,
             rabi_spread=0.03,
+            global_rabi_jitter=0.01,
             encoding="global-drive",
             levels=5,
             t_ramp=0.06,
@@ -9538,6 +9616,7 @@ class TestRealismSettings:
             jitter_samples=6,
             detuning_jitter=0.4,
             rabi_spread=0.03,
+            global_rabi_jitter=0.01,
             encoding="global-drive",
             levels=5,
             t_ramp=0.06,
@@ -9553,6 +9632,7 @@ class TestRealismSettings:
             "--jitter-samples",
             "--detuning-jitter",
             "--rabi-spread",
+            "--global-rabi-jitter",
             "--encoding",
             "--levels",
             "--t-ramp",
@@ -9643,8 +9723,8 @@ class TestDefaultRunIsUnchanged:
     def test_a_line_gains_only_the_new_settings_at_their_defaults(self, quick: Any) -> None:
         """
         Every field of a ``--quick`` line is there as before (``FIELDS``), its seeds and
-        configs too (:class:`TestQuick`); ``settings`` gains the fields of #775 and #889, at their
-        defaults, and keeps every other value.
+        configs too (:class:`TestQuick`); ``settings`` gains the fields of #775, #889 and #896, at
+        their defaults, and keeps every other value.
         """
         defaults = TestRealismSettings.REALISM_DEFAULTS
         for record in quick.lines:
@@ -9746,11 +9826,14 @@ class TestSummaryRealism:
         ideal, noisy = self._run(), self._run(readout_error=[0.01, 0.08])
         assert self._refusal(ideal + noisy) == (
             "dataset 'positive-control' has lines of 2 device models (readout_error, "
-            "position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread) in row "
+            "position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
+            "global_rabi_jitter) in row "
             "A/linear chain V/Ω=1 γ/Ω=0.1: readout_error none, position_jitter 0, "
-            "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0 (2 lines); "
+            "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+            "global_rabi_jitter 0 (2 lines); "
             "readout_error [0.01, 0.08], position_jitter 0, jitter_samples none, encoding "
-            "square, detuning_jitter 0, rabi_spread 0 (2 lines) (rows with more than one: 2 of "
+            "square, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0 (2 lines) (rows with "
+            "more than one: 2 of "
             "3).  " + self.ADVICE
         )
         assert "readout_error [0.01, 0.08], position_jitter 0" in self._refusal(
@@ -9761,8 +9844,10 @@ class TestSummaryRealism:
         jittered = self._run(position_jitter=0.2, jitter_samples=8, jitter_seed=5)
         assert (
             "readout_error none, position_jitter 0, jitter_samples none, encoding square, "
-            "detuning_jitter 0, rabi_spread 0 (2 lines); readout_error none, position_jitter "
-            "0.2, jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0 (2 lines) "
+            "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0 (2 lines); readout_error "
+            "none, position_jitter "
+            "0.2, jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0, "
+            "global_rabi_jitter 0 (2 lines) "
             "(rows with more than one: 2 of 3)."
         ) in self._refusal(self._run() + jittered)
         assert "position_jitter 0.2, jitter_samples 16, encoding square, detuning_jitter 0" in (
@@ -9780,20 +9865,43 @@ class TestSummaryRealism:
         """
         offsets = {"detuning_jitter": 0.18, "jitter_samples": 8, "jitter_seed": 5}
         assert (
-            "encoding square, detuning_jitter 0, rabi_spread 0 (2 lines); readout_error none, "
+            "encoding square, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0 (2 lines); "
+            "readout_error none, "
             "position_jitter 0, jitter_samples 8, encoding square, detuning_jitter 0.18, "
-            "rabi_spread 0 (2 lines)"
+            "rabi_spread 0, global_rabi_jitter 0 (2 lines)"
         ) in self._refusal(self._run() + self._run(**offsets))
-        assert "detuning_jitter 0.18, rabi_spread 0 (2 lines); readout_error none" in (
-            self._refusal(self._run(**offsets) + self._run(**{**offsets, "detuning_jitter": 0.3}))
+        assert (
+            "detuning_jitter 0.18, rabi_spread 0, global_rabi_jitter 0 (2 lines); readout_error "
+            "none"
+            in (
+                self._refusal(
+                    self._run(**offsets) + self._run(**{**offsets, "detuning_jitter": 0.3})
+                )
+            )
         )
         spread = {"rabi_spread": 0.02, "jitter_seed": 5}
-        assert "detuning_jitter 0, rabi_spread 0.02 (2 lines)" in self._refusal(
-            self._run() + self._run(**spread)
+        assert (
+            "detuning_jitter 0, rabi_spread 0.02, global_rabi_jitter 0 (2 lines)"
+            in self._refusal(self._run() + self._run(**spread))
         )
         reseeded = self._run(**{**offsets, "rabi_spread": 0.02, "jitter_seed": 6})
         both = self._run(**{**offsets, "rabi_spread": 0.02})
         assert len(bench.summarise(both + reseeded).splitlines()) == 4
+
+    def test_the_option_of_896_is_refused_beside_lines_without_it(self) -> None:
+        """
+        ``global_rabi_jitter`` is part of the model (#896): lines without it (the map leaves
+        the key out then) and lines with it are refused, each value named; another seed of
+        one model is the same model.
+        """
+        fluctuation = {"global_rabi_jitter": 0.008, "jitter_samples": 8, "jitter_seed": 5}
+        assert (
+            "rabi_spread 0, global_rabi_jitter 0 (2 lines); readout_error none, position_jitter "
+            "0, jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0, "
+            "global_rabi_jitter 0.008 (2 lines)"
+        ) in self._refusal(self._run() + self._run(**fluctuation))
+        reseeded = self._run(**{**fluctuation, "jitter_seed": 6})
+        assert len(bench.summarise(self._run(**fluctuation) + reseeded).splitlines()) == 4
 
     def test_another_encoding_is_refused(self) -> None:
         drive = {"n_features": 4, "omega": OMEGA, "t": 0.25, "delta_local": 21.77}
@@ -9801,18 +9909,21 @@ class TestSummaryRealism:
             encoding={**drive, "levels": 8, "t_ramp": 0.0503, "n_ramp_segments": 32}
         )
         assert (
-            "encoding square, detuning_jitter 0, rabi_spread 0 (2 lines); readout_error none, "
+            "encoding square, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0 (2 lines); "
+            "readout_error none, "
             "position_jitter 0, jitter_samples none, encoding global-drive levels 8 t_ramp "
-            "0.0503 n_ramp_segments 32, detuning_jitter 0, rabi_spread 0 (2 lines)"
+            "0.0503 n_ramp_segments 32, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0 (2 "
+            "lines)"
         ) in self._refusal(self._run() + ramped)
         continuous = self._run(
             encoding={**drive, "levels": None, "t_ramp": 0.0, "n_ramp_segments": None}
         )
         assert (
             "encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32, detuning_jitter 0, "
-            "rabi_spread 0 (2 lines); readout_error none, position_jitter 0, jitter_samples none, "
+            "rabi_spread 0, global_rabi_jitter 0 (2 lines); readout_error none, position_jitter "
+            "0, jitter_samples none, "
             "encoding global-drive levels continuous t_ramp 0 n_ramp_segments none, "
-            "detuning_jitter 0, rabi_spread 0 (2 lines)"
+            "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0 (2 lines)"
         ) in self._refusal(ramped + continuous)
 
     def test_lines_from_before_the_options_are_the_ideal_model(self) -> None:
@@ -9832,7 +9943,7 @@ class TestSummaryRealism:
         assert "readout_error none, position_jitter 0, jitter_samples none, encoding square" in (
             self._refusal(old + self._run(readout_error=[0.01, 0.08]))
         )
-        assert bench.feature_realism(bare[0]) == (None, 0.0, None, None, 0.0, 0.0)
+        assert bench.feature_realism(bare[0]) == (None, 0.0, None, None, 0.0, 0.0, 0.0)
 
     def test_arm_d_records_its_detection_error(self) -> None:
         circuit = {"feature_map": "QuantumEncodingLayer", "config": {"n_qubits": 4}}
@@ -9841,9 +9952,10 @@ class TestSummaryRealism:
         read = [TestSummary._line(None, "D", 1.0, 1.0, feature_map=noisy)] * 2
         assert (
             "in row D/linear: readout_error none, position_jitter 0, jitter_samples none, "
-            "encoding none, detuning_jitter 0, rabi_spread 0 (2 lines); readout_error [0.01, "
+            "encoding none, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0 (2 lines); "
+            "readout_error [0.01, "
             "0.08], position_jitter 0, jitter_samples none, encoding none, detuning_jitter 0, "
-            "rabi_spread 0 (2 lines) (rows with more than one: 1 of 1)."
+            "rabi_spread 0, global_rabi_jitter 0 (2 lines) (rows with more than one: 1 of 1)."
         ) in self._refusal(lines + read)
 
     def test_one_run_of_the_preset_with_every_arm_summarises(self) -> None:
@@ -9864,11 +9976,11 @@ class TestSummaryRealism:
         }
         ramp = ("global-drive", 8, 0.05, bench.AQUILA_RAMP_SEGMENTS)
         assert models == {
-            "A": ((0.01, 0.08), 0.2, 2, ramp, 0.18, 0.02),
-            "B": ((0.01, 0.08), 0.2, 2, ramp, 0.18, 0.02),
-            "C": (None, 0.0, None, None, 0.0, 0.0),
-            "D": ((0.01, 0.08), 0.0, None, None, 0.0, 0.0),
-            "D-hybrid": (None, 0.0, None, None, 0.0, 0.0),
+            "A": ((0.01, 0.08), 0.2, 2, ramp, 0.18, 0.02, 0.008),
+            "B": ((0.01, 0.08), 0.2, 2, ramp, 0.18, 0.02, 0.008),
+            "C": (None, 0.0, None, None, 0.0, 0.0, 0.0),
+            "D": ((0.01, 0.08), 0.0, None, None, 0.0, 0.0, 0.0),
+            "D-hybrid": (None, 0.0, None, None, 0.0, 0.0, 0.0),
         }
 
 
