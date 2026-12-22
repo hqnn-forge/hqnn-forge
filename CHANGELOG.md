@@ -1002,7 +1002,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interactions, pulse bounds, dephasing rate and steps of their grid point, and the script's
   own `AnalogHybridClassifier` is removed. Their lines record `"class":
   "HybridBinaryClassifier"` and its config as `model`; every other field, scores included, is
-  the same as before (#902)
+  the same as before (#902, #908)
 
 ### Fixed
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
