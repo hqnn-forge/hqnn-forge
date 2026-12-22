@@ -423,7 +423,8 @@ formulas are the model page's and are only referred to:
     other draw, the same in every shot, realisation, grid point and fold:
     the spread of Δ over the array, which the source describes as fixed
     (*Detuning spread*).  It takes no ``K``, but as the last draw it changes
-    with ``--jitter-samples`` and with the averaged options on.
+    with ``--jitter-samples`` and with the other options on, the averaged
+    ones and ``--rabi-spread``.
 ``--encoding global-drive --levels L --t-ramp τ [--n-ramp-segments n]``
     ``Δ_i = Δ_local · h_i``, ``h_i = round(σ(x_i)(L − 1))/(L − 1)``,
     ``Δ_local = √3 Ω`` (*Encoding*), under a global trapezoid ``Ω(t)``
@@ -531,7 +532,7 @@ in the fold spread; ``K``, not the folds, controls it.  So are the
 Rabi-frequency pattern of ``--rabi-spread`` and the detuning pattern of
 ``--detuning-spread``: a run is one device, and another ``--seed`` is
 another (and, for the detuning pattern, which is drawn last, another
-``--jitter-samples`` too).  It is recorded in ``seeds["jitter_seed"]`` and in
+``--jitter-samples`` or another set of the other options too).  It is recorded in ``seeds["jitter_seed"]`` and in
 ``feature_map["config"]["jitter_seed"]``.
 
 **Device limits.**  Every map of a global drive is checked with

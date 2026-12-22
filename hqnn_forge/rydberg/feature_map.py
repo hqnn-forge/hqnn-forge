@@ -536,9 +536,10 @@ seeds) is ``E[f(Ω (1 + s u), Δ + σ_s W)]``, ``W`` standard normal.
 **Drawn last.**  ``v`` is the last block of *The draws*, so turning
 ``σ_s`` on leaves every other draw of a seed as it was: the same pattern
 ``u``, displacements, offsets and global fluctuations, with and without
-it.  Unlike ``u``, ``v`` therefore depends on ``K`` and on which averaged
-options are on, which draw before it: another ``K``, or another set of
-averaged options, draws another detuning pattern from the same seed.  The
+it.  Unlike ``u``, ``v`` therefore depends on ``K`` and on which other
+options are on, the averaged ones and ``rabi_spread``, which draw before
+it: another ``K``, or another set of those options, draws another
+detuning pattern from the same seed.  The
 pattern is the same in every realisation and adds no solver run: with
 ``σ_s`` alone the map evolves one Hamiltonian per chunk, as without any
 option, and ``jitter_samples`` is refused, as for ``rabi_spread`` alone.
@@ -583,8 +584,9 @@ config without it draws what it drew before.  The order keeps five things:
 
 * the displacements are the first block whenever ``s = 0``, so a config from
   before #889 draws the displacements it drew then;
-* ``u`` comes first and depends on the seed and ``N`` alone, so the device
-  does not change with ``K`` or with the other options;
+* ``u`` comes first and depends on the seed and ``N`` alone, so the
+  device's Rabi-frequency pattern does not change with ``K`` or with the
+  other options (its detuning pattern ``v`` does, below);
 * ``z`` is drawn with ``σ > 0`` also without interactions (where no register
   is built from it), so every later block is the same with and without
   them, as the benchmark's arms A and B need;
@@ -595,7 +597,8 @@ config without it draws what it drew before.  The order keeps five things:
   every config from before #897 among them, draws the ``u``, ``z``, ``w``,
   ``g`` and ``c`` it drew then, and turning ``σ_s`` on changes none of them.
   The price is that ``v``, unlike ``u``, depends on ``K`` and on the
-  averaged options on (*The detuning spread*).
+  other options on, the averaged ones and ``rabi_spread`` (*The detuning
+  spread*).
 
 A device-compatible pulse
 -------------------------

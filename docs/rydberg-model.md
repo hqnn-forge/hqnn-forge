@@ -580,7 +580,7 @@ an option of the feature map and off by default (#897). Derived in
 - **Drawn last.** `v` is the last draw from `jitter_seed`, so turning the option on changes
   no other draw of a seed, and a configuration written before #897 builds the same map. Unlike
   the Rabi-frequency pattern, which is drawn first, `v` therefore changes with `K` and with
-  the averaged options on. It needs `jitter_seed` and takes no `jitter_samples`, and it costs
+  the other options on, the averaged ones and `rabi_spread`. It needs `jitter_seed` and takes no `jitter_samples`, and it costs
   no evolution: with the option alone the map evolves one register, as without it. `σ_s = 0`
   gives the map without it bit for bit.
 
