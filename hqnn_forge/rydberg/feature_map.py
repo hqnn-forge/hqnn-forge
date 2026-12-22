@@ -2022,12 +2022,12 @@ class RydbergFeatureMap:
 
     @property
     def jitter_samples(self) -> int | None:
-        """``K``, the number of displaced registers, or ``None`` without jitter."""
+        """``K``, the number of realisations, or ``None`` without an averaged option."""
         return self._jitter_samples
 
     @property
     def jitter_seed(self) -> int | None:
-        """The seed of the displacements, or ``None`` without jitter."""
+        """The seed of every draw (pattern, displacements, offsets), or ``None`` without any."""
         return self._jitter_seed
 
     @property
