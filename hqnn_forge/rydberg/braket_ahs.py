@@ -119,12 +119,14 @@ and does not enter it:
   (the same jumps), with a ``TypeError`` and a ``ValueError`` naming the
   ramped encoding.
 * **Ignored, by one rule:** ``c6``, ``interactions``, ``gamma``,
-  ``n_steps``, ``readout_error``, ``position_jitter`` (with
-  ``jitter_samples``, ``jitter_seed``) and ``correlations``, and the
+  ``n_steps``, ``readout_error``, ``position_jitter``, ``detuning_jitter``
+  and ``rabi_spread`` (with ``jitter_samples``, ``jitter_seed``) and
+  ``correlations``, and the
   ``shots`` of :meth:`~hqnn_forge.rydberg.RydbergFeatureMap.transform`.
   They are how the map models a device running the program: its interaction
   coefficient (``interactions=False`` is ``C6 = 0``), its decoherence, its
-  detection error, its shot-to-shot positions, and how many shots it is given
+  detection error, its shot-to-shot positions and detuning offsets, the
+  spread of its Rabi frequency over the array, and how many shots it is given
   and what is computed from them.  A device brings its own, and the program is
   the same with or without them: the programs of two maps that differ only in
   these settings are equal.  The positions exported are the nominal register,

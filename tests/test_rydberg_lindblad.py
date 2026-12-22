@@ -21,8 +21,9 @@ of a start whose rounding, one machine epsilon per solver step, is above
 same refusal by all three counts, ``step_count``,
 ``AnalogRydbergLayer.step_count`` and ``RydbergFeatureMap.step_count``, of a
 start the spread puts past that line (#815), and the stop of their doubling
-before a count past it (#818); and the refusal of ``hamiltonian`` and
-``rho0`` on different devices (#870).
+before a count past it (#818); the refusal of ``hamiltonian`` and
+``rho0`` on different devices (#870); and the refusal, with dephasing, of an
+``n_steps`` whose step ``t / n_steps`` is not a ``float64`` (#884).
 
 Every expected value is obtained another way than the solver obtains it:
 
@@ -45,6 +46,7 @@ import math
 import os
 import random
 import re
+import sys
 import time
 from collections.abc import Callable
 from fractions import Fraction
@@ -2215,6 +2217,106 @@ class TestFeatureMapStepCount:
         counts = [count(r) for r in displaced_registers(register, 0.3, 3, self.SEED)]
         assert max(counts) != count(register)
         assert feature_map.step_count(x, tol=1.0) == 2 * max(counts)
+
+    def offset_map(self) -> tuple[RydbergFeatureMap, torch.Tensor]:
+        """
+        Two atoms 5 µm apart under a ramped drive, with all three options of
+        #889 (``σ = 0.3`` µm, ``σ_Δ = 2Ω``, ``s = 0.2``, ``K = 3``).
+        """
+        omega = self.OMEGA
+        feature_map = RydbergFeatureMap(
+            AtomRegister.chain(2, 5.0),
+            GlobalDrivePulseEncoding(
+                2, omega=omega, levels=None, t_ramp=0.2 * self.T, n_ramp_segments=2
+            ),
+            c6=DEFAULT_C6,
+            gamma=omega,
+            n_steps=1,
+            correlations=True,
+            position_jitter=0.3,
+            detuning_jitter=2 * omega,
+            rabi_spread=0.2,
+            jitter_samples=3,
+            jitter_seed=self.SEED,
+        )
+        return feature_map, self.X[:, :2]
+
+    def offset_realisations(
+        self, feature_map: RydbergFeatureMap, x: torch.Tensor
+    ) -> list[tuple[AtomRegister, torch.Tensor, torch.Tensor]]:
+        """
+        ``(register, Ω factors, detunings)`` of each realisation of :meth:`offset_map`.
+
+        Drawn by hand in the documented order: ``u = randn((N,))``,
+        ``z = randn((K, N, 2))``, ``w = randn((K, N))``.
+        """
+        generator = torch.Generator().manual_seed(self.SEED)
+        u = torch.randn((2,), generator=generator, dtype=F64)
+        z = torch.randn((3, 2, 2), generator=generator, dtype=F64)
+        w = torch.randn((3, 2), generator=generator, dtype=F64)
+        delta = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
+        positions = feature_map.register.positions
+        return [
+            (AtomRegister(positions + 0.3 * z[k]), 1 + 0.2 * u, delta + 2 * self.OMEGA * w[k])
+            for k in range(3)
+        ]
+
+    def test_the_start_is_the_largest_over_the_realisations_with_offsets(self) -> None:
+        """
+        With detuning offsets and the Rabi-frequency pattern, ``n₀`` is taken
+        over every realisation's Hamiltonian, ``Ω_seg (1 + s u)`` and
+        ``Δ + σ_Δ w_k`` on the ``k``-th displaced register: at ``tol = 1``
+        the first count tried, ``2 n₀``, comes back, with ``n₀`` from
+        ``eigvalsh`` by hand (:func:`resolved_start`).  The offsets and the
+        factors matter: the nominal detunings and Ω alone give another ``n₀``.
+        """
+        feature_map, x = self.offset_map()
+        realisations = self.offset_realisations(feature_map, x)
+        drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
+
+        def start(cases: list[tuple[AtomRegister, Any, torch.Tensor]]) -> int:
+            counts = []
+            for omega, tau in drive:
+                count = 1
+                for register, factors, delta in cases:
+                    energies = torch.linalg.eigvalsh(
+                        rydberg_hamiltonian(register, omega * factors, delta, c6=DEFAULT_C6)
+                    )
+                    spread = (energies.amax(dim=-1) - energies.amin(dim=-1)).max().item()
+                    count = max(count, math.ceil(2 * tau * (spread + 2 * feature_map.gamma / 2)))
+                counts.append((tau, count))
+            return resolved_start(counts, self.T)
+
+        expected = start(realisations)
+        nominal = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
+        assert start([(r, 1.0, nominal) for r, _, _ in realisations]) != expected
+        assert feature_map.step_count(x, tol=1.0) == 2 * expected
+
+    def test_with_offsets_the_count_meets_tol_against_the_chained_liouvillian(self) -> None:
+        """
+        :meth:`offset_map` at ``tol = 1e-6``: the features at the count are
+        within ``tol`` of the mean over the realisations of the exponential of
+        the full Liouvillian per segment, chained, at each realisation's Ω
+        factors and offset detunings (as :func:`chained_features`).
+        """
+        tol = 1e-6
+        feature_map, x = self.offset_map()
+        n = feature_map.step_count(x, tol=tol)
+        drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
+        per_realisation = []
+        for register, factors, delta in self.offset_realisations(feature_map, x):
+            rows = []
+            for detunings in delta:
+                rho: torch.Tensor | None = None
+                for omega, tau in drive:
+                    h = rydberg_hamiltonian(register, omega * factors, detunings, c6=DEFAULT_C6)
+                    rho = liouvillian_reference(h, tau, feature_map.gamma, rho)
+                assert rho is not None
+                rows.append(readout(rho, pairs=True))
+            per_realisation.append(torch.stack(rows))
+        exact = torch.stack(per_realisation).mean(dim=0)
+        error = (self.features_at(feature_map, x, n) - exact).abs().max().item()
+        assert error <= tol
 
     def test_without_ramp_or_jitter_it_is_step_count_on_the_maps_hamiltonians(self) -> None:
         """The recipe of ``step_count``'s Notes, bit for bit: one segment, one register."""
@@ -5417,3 +5519,95 @@ class TestValidation:
     def test_gamma_and_n_steps_are_keyword_only(self) -> None:
         with pytest.raises(TypeError, match="positional"):
             evolve(self.H, 1.0, 0.5, 10)  # type: ignore[misc]
+
+
+#: The smallest ``int`` that ``float()`` refuses, ``2^1024 − 2^970`` (#884): the
+#: midpoint between the largest ``float64``, ``2^1024 − 2^971``, and ``2^1024``,
+#: which rounds to even, ``2^1024``, and overflows.
+FLOAT_OVERFLOW = 2**1024 - 2**970
+
+#: The refusal of a step count whose step ``t / n_steps`` is not a float (#884).
+NO_STEP = "the counts that convert to a finite float64 for the step t / n_steps"
+
+#: Step counts from ``2^1024 − 2^970`` on, each of which raised Python's bare
+#: ``OverflowError: int too large to convert to float`` at ``dt = t / steps``.
+BEYOND_THE_FLOAT_RANGE = [
+    pytest.param(FLOAT_OVERFLOW, id="2^1024-2^970"),
+    pytest.param(2**1024, id="2^1024"),
+    pytest.param(10**400, id="10^400"),
+]
+
+
+class _Stepped(Exception):
+    """Raised by a stand-in for ``_propagator`` with the step it is given."""
+
+
+def stepped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the splitting stop at its first propagator, raising :class:`_Stepped` with ``dt``."""
+
+    def first_step(h: torch.Tensor, tau: float) -> torch.Tensor:
+        raise _Stepped(tau)
+
+    monkeypatch.setattr(lindblad, "_propagator", first_step)
+
+
+class TestStepCountsBeyondTheFloatRange:
+    """
+    #884: with ``gamma > 0``, ``n_steps`` from ``2^1024 − 2^970`` on is refused naming it.
+
+    The step is ``dt = t / n_steps``, a Python ``float`` divided by an
+    ``int``, which converts the ``int`` to ``float64`` first, whatever ``t``.
+    Without dephasing ``n_steps`` is not used and takes any count.
+    """
+
+    H = rydberg_hamiltonian(AtomRegister.chain(2, 1.0), 2.0, [0.1, 0.2], c6=1.0)
+
+    def test_float64_holds_every_count_below_2_1024_minus_2_970_and_none_from_it(self) -> None:
+        assert float(FLOAT_OVERFLOW - 1) == sys.float_info.max == 2**1024 - 2**971
+        with pytest.raises(OverflowError, match="^int too large to convert to float$"):
+            float(FLOAT_OVERFLOW)
+        # The step itself, at t = 0 as well: the int is converted before dividing.
+        assert 0.1 / (FLOAT_OVERFLOW - 1) == 0.1 / sys.float_info.max > 0
+        with pytest.raises(OverflowError, match="^int too large to convert to float$"):
+            0.0 / FLOAT_OVERFLOW
+        assert lindblad._FLOAT_OVERFLOW == FLOAT_OVERFLOW
+
+    def test_the_largest_count_takes_its_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        stepped(monkeypatch)
+        with pytest.raises(_Stepped) as reached:
+            evolve(self.H, 0.1, gamma=0.5, n_steps=FLOAT_OVERFLOW - 1)
+        assert reached.value.args == (0.1 / sys.float_info.max,)
+
+    @pytest.mark.parametrize("n_steps", BEYOND_THE_FLOAT_RANGE)
+    def test_a_count_beyond_it_is_refused_naming_n_steps(
+        self, n_steps: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_eigh(*args: object, **kwargs: object) -> None:
+            raise AssertionError("eigh ran before n_steps was checked")
+
+        monkeypatch.setattr(torch.linalg, "eigh", no_eigh)
+        message = (
+            f"n_steps must be less than 2^1024 - 2^970 when gamma > 0, {NO_STEP}; got {n_steps!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.1, gamma=0.5, n_steps=n_steps)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.0, gamma=0.5, n_steps=n_steps)
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        message = (
+            f"n_steps must be less than 2^1024 - 2^970 when gamma > 0, {NO_STEP}; "
+            "got an int of 5001 digits."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.1, gamma=0.5, n_steps=10**5000)
+
+    @pytest.mark.parametrize(
+        "n_steps", [*BEYOND_THE_FLOAT_RANGE, pytest.param(10**5000, id="10^5000")]
+    )
+    def test_without_dephasing_any_count_gives_the_exact_state(self, n_steps: int) -> None:
+        rho0 = torch.eye(4, dtype=C128) / 4
+        assert torch.equal(evolve(self.H, 0.1, gamma=0.0, n_steps=n_steps), evolve(self.H, 0.1))
+        assert torch.equal(
+            evolve(self.H, 0.1, n_steps=n_steps, rho0=rho0), evolve(self.H, 0.1, rho0=rho0)
+        )

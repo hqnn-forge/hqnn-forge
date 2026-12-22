@@ -148,7 +148,10 @@ def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
     A Python or NumPy integer (``numbers.Integral``), not a ``bool``.  The one
     rule for every count of the package (atoms, rows, solver steps, features,
     shots, chunk sizes); ``or_none`` only adds "or None" to the message, for a
-    count whose caller takes ``None`` before calling this.
+    count whose caller takes ``None`` before calling this.  It has no upper
+    bound: a count is bounded where it is used, if at all (#868, #884), by
+    :func:`_index_count`, :func:`_held_count` or
+    ``hqnn_forge.rydberg.lindblad._solver_steps``.
     """
     if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
         suffix = " or None" if or_none else ""
@@ -171,15 +174,50 @@ def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
 #: and ``cols`` each, and ``grid(1, n, a)`` stays ``chain(n, a)``.
 _MOST_INDICES = 2**53
 
+#: The largest byte count of a tensor torch holds (#868, #884).  Torch counts a
+#: tensor's bytes, its elements times the bytes of each, in ``int64`` and
+#: refuses a size whose count overflows (``RuntimeError: Storage size
+#: calculation overflowed``), on CPU and on the meta device alike, so a tensor
+#: whose first dimension is a count ``n`` and whose other dimensions hold ``b``
+#: bytes holds at most ``n = (2^63 − 1) // b``.  Measured on torch 2.15.0 and
+#: on 2.3.0, the lowest floor.  A size torch holds can still be too large to
+#: allocate, which torch refuses stating the bytes.
+_MOST_BYTES = 2**63 - 1
+
 #: The most atoms whose positions torch holds: an ``(n, 2)`` ``float64`` tensor
 #: has ``16 n`` bytes, and torch refuses a size whose byte count overflows
-#: ``int64`` (``RuntimeError: Storage size calculation overflowed``), so
+#: ``int64`` (:data:`_MOST_BYTES`), so
 #: ``n <= (2^63 − 1) // 16 = 2^59 − 1``.  Only ``grid`` reaches it, with
 #: ``rows · cols`` atoms; ``chain`` and ``ring`` stop at :data:`_MOST_INDICES`.
 #: ``grid`` never passes ``rows · cols`` to ``torch.arange``, whose length is
 #: computed in ``float64`` for ``int64`` too: ``torch.arange(2**59 - 1)`` has
 #: ``2^59`` elements, ``torch.arange(2**53 + 1)`` has ``2^53``.
-_MOST_POSITIONS = (2**63 - 1) // 16
+_MOST_POSITIONS = _MOST_BYTES // 16
+
+
+def _held_count(count: int, value: Any, name: str, row_bytes: int, rows: str) -> int:
+    """
+    ``count``, or a ``ValueError`` naming it if torch cannot hold that many rows.
+
+    ``count`` is ``value`` as :func:`_positive_integer` returned it, the first
+    dimension of a tensor whose other dimensions hold ``row_bytes`` bytes:
+    torch holds at most ``(2^63 − 1) // row_bytes`` such rows
+    (:data:`_MOST_BYTES`).  Above it torch fails with an error that names no
+    argument: a ``RuntimeError`` where its size calculation overflows
+    ``int64``, a ``TypeError`` or ``ValueError`` where the count does not
+    convert to one (``2^64``, ``10^30``).  ``rows`` says what a row is and
+    which tensor they make, for the message: ``"segments whose (n_segments,
+    3) float64 pulse"``.  Each caller sets the bound where its count becomes
+    that tensor (#884), as #868 set the atom counts' where they become
+    positions: a count that becomes no tensor keeps no upper bound.
+    """
+    most = _MOST_BYTES // row_bytes
+    if count > most:
+        raise ValueError(
+            f"{name} must be at most (2^63 - 1) // {row_bytes} = {most}, the most {rows} "
+            f"torch holds; got {_shown(value)}."
+        )
+    return count
 
 
 def _index_count(value: Any, name: str) -> int:
@@ -195,9 +233,8 @@ def _index_count(value: Any, name: str) -> int:
     calculation overflows ``int64`` (``2^62``, ``2^63 − 1``), an
     ``OverflowError`` where the count does not convert to one (``2^64``).
     The bound is the constructors' own, set where the count becomes an
-    index: the other counts go through :func:`_positive_integer` alone and
-    keep no upper bound (``n_steps`` at ``gamma = 0`` and ``chunk_size``
-    take any).
+    index: the other counts are bounded where they are used, if at all
+    (``n_steps`` at ``gamma = 0`` and ``chunk_size`` take any, #884).
     """
     count = _positive_integer(value, name)
     if count > _MOST_INDICES:

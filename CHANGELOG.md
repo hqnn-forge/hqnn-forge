@@ -678,6 +678,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same matrix and the columns that rule only centred although their variance is not 0,
   read off the mask that divided the features, as `StandardisedFeatures(features,
   centred_columns)` (#524, #615, #877)
+- `detuning_jitter=σ_Δ` and `rabi_spread=s` on `RydbergFeatureMap`: a detuning offset
+  `σ_Δ w_ki` (rad/µs) of each atom in each realisation, random from shot to shot (Doppler
+  shifts) and averaged over the same `K` realisations as `position_jitter`, and one static
+  pattern `Ω (1 + s u_i)` of the atoms' Rabi frequencies, the spread over the array that
+  Aquila's datasheet gives as 0.02 RMS, not averaged. Both are drawn from `jitter_seed`
+  (required with either; `jitter_samples` only with `detuning_jitter` or `position_jitter`),
+  the pattern first, so a config without them draws the displacements it drew before.
+  `get_config()` records them only when above 0, `step_count` takes its count from every
+  realisation, and with both at 0 the map is the one without them, bit for bit. The
+  benchmark runner gains `--detuning-jitter` and `--rabi-spread`, records both in every
+  line's settings and in the summaries' device model, and the Aquila preset sets them to
+  0.18 rad/µs and 0.02. With `position_jitter` the displacements are drawn without
+  interactions too, so that the offsets stay the same, and `jitter_samples` keeps their bound
+  `(2^63 - 1) // (16 N)` there as well; with `detuning_jitter` alone it is at most
+  `(2^63 - 1) // (8 N)`, for the `(K, N)` `float64` offsets (#884, #889, #898)
 - Trained analog arms in `examples/benchmark_rydberg_features.py`: `--arms … A-hybrid
   B-hybrid` trains the pulse of an `AnalogRydbergLayer` with a linear head at every grid point
   of arm A, with arm A's register, Ω, `C6` and dephasing rate and with and without
@@ -1358,6 +1373,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after its imports and beside the code digest, and the cache keys by those. An upgrade
   installed while the imports run, and one of a distribution imported only during the run
   (sympy, mpmath, triton), are still not seen; #887 tracks them (#874, #888)
+- `examples/benchmark_rydberg_features.py` read the versions in its feature cache's key only
+  after its imports, so an upgrade installed while torch and PennyLane imported, or one of a
+  distribution the run imports only later (sympy, mpmath and triton, which the first
+  optimiser of a head imports), filed features computed with either version under one
+  version's name. The distributions are now also read before the imports, and the cache
+  refuses a directory where the two readings differ (`--prune-cache` refuses to prune);
+  before an entry is stored they are read again where a module was imported since, and a
+  distribution imported only since the script's import that has changed stops the run
+  without storing. Both messages name the distributions and `--no-cache` (#887, #893)
 - `run_benchmark` standardises every fold and every tuning trial with
   `hqnn_forge.preprocessing.standardise_features`, so a column constant on the fitting rows up
   to rounding (`1.5` and `1.5 ± 2⁻⁵²`, say, whose σ is at most 2⁻⁵² but not 0) is only centred.
@@ -1395,6 +1419,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both, before any value is read, where torch's mixed-device `RuntimeError`, which names
   neither, came after the eigendecomposition; a tensor on MPS gets the `TypeError` of
   `rydberg_hamiltonian`, naming the argument and `.cpu()` (#870, #883)
+- Four counts that torch or `float` cannot take are refused with a `ValueError` naming the
+  count, where torch's `TypeError`, `ValueError` or `RuntimeError`, or Python's
+  `OverflowError`, named no argument. Each bound comes from where the count is used:
+  `AnalogRydbergLayer`'s `n_segments` at `(2^63 - 1) // 24`, the most segments whose
+  `(n_segments, 3)` `float64` pulse torch holds; `RydbergFeatureMap`'s `jitter_samples`, with
+  interactions, at `(2^63 - 1) // (16 N)` for the `(K, N, 2)` `float64` displacements; the
+  `shots` of `RydbergFeatureMap.transform` at `2^60 - 1` for the `int64` draw, or at
+  `(2^63 - 1) // (8 N)` with a readout error, for the `(S, N)` `float64` flips; and `n_steps`
+  of `evolve`, `RydbergFeatureMap` and `AnalogRydbergLayer` with `gamma > 0` below
+  `2^1024 - 2^970`, the counts for which the step `t / n_steps` is a `float64`. At
+  `gamma = 0` `n_steps` still takes any count; for `jitter_samples` without interactions see
+  `detuning_jitter` in *Added* (#884, #894)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
