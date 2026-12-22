@@ -703,6 +703,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line of a run without them are unchanged. `examples/summarise_rydberg_benchmark.py` pairs
   `A-hybrid` with arm A's linear head and with `B-hybrid` by fold in the same Holm family
   (#891, #900)
+- `encoding_type="analog"` takes the register, `C6`, interactions and pulse bounds of its
+  `AnalogRydbergLayer` in every classifier: `atom_register` (the layer's `register`), `c6`,
+  `interactions`, `omega_max`, `detuning_max`, `local_detuning_max` and `segment_duration`,
+  at the layer's defaults unless given and refused with the other encodings. `get_config` and
+  checkpoints store them as primitives, and a checkpoint written before them loads as the
+  model it held, at the layer's defaults (#899, #903)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
