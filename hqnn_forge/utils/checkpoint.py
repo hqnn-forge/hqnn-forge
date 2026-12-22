@@ -154,7 +154,8 @@ _LEGACY_DEFAULTS: dict[str, Any] = {
     "readout_error": None,  # no training-time readout error before #358
     "atom_register": None,  # entangler="rydberg" ran on rydberg_chain(n_qubits)
     "blockade_radius": None,  # at RYDBERG_BLOCKADE_RADIUS, without CCZ, before
-    "ccz": False,  # #644; the three are inert under every other entangler
+    "ccz": False,  # #644; the three are inert under every other entangler, save
+    # atom_register with encoding_type="analog" (entangler="ring"), whose register it is since #899
     "gamma": 0.0,  # no dephasing during the analog pulse before #699
     "n_steps": None,
     # Before #899 encoding_type="analog" built AnalogRydbergLayer at the layer's
