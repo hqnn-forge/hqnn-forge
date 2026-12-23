@@ -30,6 +30,7 @@ from hqnn_forge.benchmark import run_benchmark, write_csv
 from hqnn_forge.data import load_credit_card_fraud
 from hqnn_forge.diagnostics import stratified_subsample_indices
 from hqnn_forge.models import HybridBinaryClassifier
+from hqnn_forge.noise import validate_noise
 
 
 def synthetic(n: int = 1000, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
@@ -104,6 +105,11 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"argument --layers: must be an integer >= 1; got {args.layers}")
     if args.seeds < 1:
         parser.error(f"argument --seeds: must be an integer >= 1; got {args.seeds}")
+    for p in args.noise or ():
+        try:
+            validate_noise(p, "all", p_name="level")
+        except ValueError as exc:
+            parser.error(f"argument --noise: {exc}")
 
     datasets = {"synthetic": synthetic()}
     if args.credit_card:
