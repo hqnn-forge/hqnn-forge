@@ -7,8 +7,10 @@ tests/test_example_benchmark.py
 :func:`hqnn_forge.diagnostics.stratified_subsample_indices` (#541), checked
 here against that function called directly.
 
-``main(argv)`` refuses an integer option below its minimum with a usage
-error before any data is built (#661).
+``main(argv)`` refuses an integer option below its minimum (#661), and a
+``--noise`` level outside the range of
+:func:`hqnn_forge.noise.validate_noise` (#676), with a usage error before
+any data is built.
 """
 
 from __future__ import annotations
@@ -165,3 +167,35 @@ def test_valid_integer_option_boundaries(args: list[str], monkeypatch: pytest.Mo
 
     with pytest.raises(_ReachedDatasetCreation):
         example.main(args)
+
+
+@pytest.mark.parametrize(
+    ("levels", "message"),
+    [
+        (["2"], "argument --noise: level must lie in [0, 0.75] for 'depolarizing'; got 2.0."),
+        (
+            ["0.1", "-0.1"],
+            "argument --noise: level must lie in [0, 0.75] for 'depolarizing'; got -0.1.",
+        ),
+    ],
+)
+def test_invalid_noise_level(
+    levels: list[str],
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(example, "synthetic", _stop_before_dataset_creation)
+
+    with pytest.raises(SystemExit) as exc_info:
+        example.main(["--credit-card", "--noise", *levels])
+
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_noise_level_boundaries_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(example, "synthetic", _stop_before_dataset_creation)
+
+    with pytest.raises(_ReachedDatasetCreation):
+        example.main(["--noise", "0", "0.75"])
