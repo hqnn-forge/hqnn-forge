@@ -414,6 +414,7 @@ class TestGradientFlow:
             grads.append((xi.grad, layer.qlayer.weights.grad, layer.qlayer.input_scaling.grad))
         torch.testing.assert_close(outs[1], outs[0].to(outs[1].dtype), rtol=1e-5, atol=1e-6)
         for got, want in zip(grads[1], grads[0], strict=True):
+            assert got is not None and want is not None
             torch.testing.assert_close(got, want.to(got.dtype), rtol=1e-4, atol=1e-5)
 
     def test_parameter_shift_matches_backprop(self) -> None:
