@@ -21,7 +21,9 @@ of a start whose rounding, one machine epsilon per solver step, is above
 same refusal by all three counts, ``step_count``,
 ``AnalogRydbergLayer.step_count`` and ``RydbergFeatureMap.step_count``, of a
 start the spread puts past that line (#815), and the stop of their doubling
-before a count past it (#818).
+before a count past it (#818); the refusal of ``hamiltonian`` and
+``rho0`` on different devices (#870); and the refusal, with dephasing, of an
+``n_steps`` whose step ``t / n_steps`` is not a ``float64`` (#884).
 
 Every expected value is obtained another way than the solver obtains it:
 
@@ -44,6 +46,7 @@ import math
 import os
 import random
 import re
+import sys
 import time
 from collections.abc import Callable
 from fractions import Fraction
@@ -2214,6 +2217,163 @@ class TestFeatureMapStepCount:
         counts = [count(r) for r in displaced_registers(register, 0.3, 3, self.SEED)]
         assert max(counts) != count(register)
         assert feature_map.step_count(x, tol=1.0) == 2 * max(counts)
+
+    #: ``(s_g, σ_c / Ω, σ_s / Ω, δ / Ω)`` of #896, #897 and #906 on top of #889's options, or
+    #: all off.
+    GLOBAL = [
+        pytest.param((0.0, 0.0, 0.0, 0.0), id="889"),
+        pytest.param((0.3, 4.0, 0.0, 0.0), id="896"),
+        pytest.param((0.3, 4.0, 2.0, 0.0), id="897"),
+        pytest.param((0.3, 4.0, 2.0, -3.0), id="906"),
+    ]
+
+    def offset_map(
+        self, global_options: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    ) -> tuple[RydbergFeatureMap, torch.Tensor]:
+        """
+        Two atoms 5 µm apart under a ramped drive, with all three options of
+        #889 (``σ = 0.3`` µm, ``σ_Δ = 2Ω``, ``s = 0.2``, ``K = 3``) and, with
+        ``global_options`` other than 0, the two of #896 (``s_g``, ``σ_c / Ω``),
+        the static detuning pattern of #897 (``σ_s / Ω``) and the fixed offset
+        of #906 (``δ / Ω``).
+        """
+        omega = self.OMEGA
+        fluctuation, common, spread, offset = global_options
+        feature_map = RydbergFeatureMap(
+            AtomRegister.chain(2, 5.0),
+            GlobalDrivePulseEncoding(
+                2, omega=omega, levels=None, t_ramp=0.2 * self.T, n_ramp_segments=2
+            ),
+            c6=DEFAULT_C6,
+            gamma=omega,
+            n_steps=1,
+            correlations=True,
+            position_jitter=0.3,
+            detuning_jitter=2 * omega,
+            rabi_spread=0.2,
+            global_rabi_jitter=fluctuation,
+            global_detuning_jitter=common * omega,
+            detuning_spread=spread * omega,
+            global_detuning_offset=offset * omega,
+            jitter_samples=3,
+            jitter_seed=self.SEED,
+        )
+        return feature_map, self.X[:, :2]
+
+    def offset_realisations(
+        self, feature_map: RydbergFeatureMap, x: torch.Tensor
+    ) -> list[tuple[AtomRegister, torch.Tensor, torch.Tensor]]:
+        """
+        ``(register, Ω factors, detunings)`` of each realisation of :meth:`offset_map`.
+
+        Drawn by hand in the documented order: ``u = randn((N,))``, with the
+        option of #897 ``v = randn((N,))`` (#907), ``z = randn((K, N, 2))``,
+        ``w = randn((K, N))``, then, with the options of #896,
+        ``g = randn((K,))`` and ``c = randn((K,))``: the factors
+        ``(1 + s_g g_k)(1 + s u)`` and the detunings
+        ``Δ + σ_Δ w_k + σ_c c_k + σ_s v + δ`` (``δ`` drawn from nothing, #906).
+        """
+        fluctuation = feature_map.global_rabi_jitter
+        common = feature_map.global_detuning_jitter
+        spread = feature_map.detuning_spread
+        offset = feature_map.global_detuning_offset
+        generator = torch.Generator().manual_seed(self.SEED)
+        u = torch.randn((2,), generator=generator, dtype=F64)
+        v = torch.randn((2,), generator=generator, dtype=F64) if spread > 0 else None
+        z = torch.randn((3, 2, 2), generator=generator, dtype=F64)
+        w = torch.randn((3, 2), generator=generator, dtype=F64)
+        g = torch.randn((3,), generator=generator, dtype=F64) if fluctuation > 0 else None
+        c = torch.randn((3,), generator=generator, dtype=F64) if common > 0 else None
+        delta = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
+        positions = feature_map.register.positions
+        return [
+            (
+                AtomRegister(positions + 0.3 * z[k]),
+                (1.0 if g is None else 1 + fluctuation * float(g[k])) * (1 + 0.2 * u),
+                delta
+                + 2 * self.OMEGA * w[k]
+                + (0.0 if c is None else common * float(c[k]))
+                + (0.0 if v is None else spread * v)
+                + offset,
+            )
+            for k in range(3)
+        ]
+
+    @pytest.mark.parametrize("global_options", GLOBAL)
+    def test_the_start_is_the_largest_over_the_realisations_with_offsets(
+        self, global_options: tuple[float, float, float, float]
+    ) -> None:
+        """
+        With detuning offsets and the Rabi-frequency pattern, ``n₀`` is taken
+        over every realisation's Hamiltonian, ``Ω_seg (1 + s u)`` and
+        ``Δ + σ_Δ w_k`` on the ``k``-th displaced register (with #896's
+        options ``Ω_seg (1 + s_g g_k)(1 + s u)`` and ``Δ + σ_Δ w_k + σ_c c_k``,
+        with #897's ``+ σ_s v`` and with #906's ``+ δ``):
+        at ``tol = 1`` the first count tried, ``2 n₀``, comes back, with ``n₀``
+        from ``eigvalsh`` by hand (:func:`resolved_start`).  The offsets and
+        the factors matter: the nominal detunings and Ω alone give another
+        ``n₀``.
+        """
+        feature_map, x = self.offset_map(global_options)
+        realisations = self.offset_realisations(feature_map, x)
+        drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
+
+        def start(cases: list[tuple[AtomRegister, Any, torch.Tensor]]) -> int:
+            counts = []
+            for omega, tau in drive:
+                count = 1
+                for register, factors, delta in cases:
+                    energies = torch.linalg.eigvalsh(
+                        rydberg_hamiltonian(register, omega * factors, delta, c6=DEFAULT_C6)
+                    )
+                    spread = (energies.amax(dim=-1) - energies.amin(dim=-1)).max().item()
+                    count = max(count, math.ceil(2 * tau * (spread + 2 * feature_map.gamma / 2)))
+                counts.append((tau, count))
+            return resolved_start(counts, self.T)
+
+        expected = start(realisations)
+        nominal = math.sqrt(3) * self.OMEGA * torch.sigmoid(x)
+        assert start([(r, 1.0, nominal) for r, _, _ in realisations]) != expected
+        if global_options != (0.0, 0.0, 0.0, 0.0):  # and so do the later options, each
+            fluctuation, common, spread, offset = global_options
+            if offset != 0:
+                earlier = (fluctuation, common, spread, 0.0)
+            elif spread != 0:
+                earlier = (fluctuation, common, 0.0, 0.0)
+            else:
+                earlier = (0.0, 0.0, 0.0, 0.0)
+            without, _ = self.offset_map(earlier)
+            assert start(self.offset_realisations(without, x)) != expected
+        assert feature_map.step_count(x, tol=1.0) == 2 * expected
+
+    @pytest.mark.parametrize("global_options", GLOBAL)
+    def test_with_offsets_the_count_meets_tol_against_the_chained_liouvillian(
+        self, global_options: tuple[float, float, float, float]
+    ) -> None:
+        """
+        :meth:`offset_map` at ``tol = 1e-6``: the features at the count are
+        within ``tol`` of the mean over the realisations of the exponential of
+        the full Liouvillian per segment, chained, at each realisation's Ω
+        factors and offset detunings (as :func:`chained_features`).
+        """
+        tol = 1e-6
+        feature_map, x = self.offset_map(global_options)
+        n = feature_map.step_count(x, tol=tol)
+        drive = trapezoid_segments(self.OMEGA, self.T, 0.2 * self.T, 2)
+        per_realisation = []
+        for register, factors, delta in self.offset_realisations(feature_map, x):
+            rows = []
+            for detunings in delta:
+                rho: torch.Tensor | None = None
+                for omega, tau in drive:
+                    h = rydberg_hamiltonian(register, omega * factors, detunings, c6=DEFAULT_C6)
+                    rho = liouvillian_reference(h, tau, feature_map.gamma, rho)
+                assert rho is not None
+                rows.append(readout(rho, pairs=True))
+            per_realisation.append(torch.stack(rows))
+        exact = torch.stack(per_realisation).mean(dim=0)
+        error = (self.features_at(feature_map, x, n) - exact).abs().max().item()
+        assert error <= tol
 
     def test_without_ramp_or_jitter_it_is_step_count_on_the_maps_hamiltonians(self) -> None:
         """The recipe of ``step_count``'s Notes, bit for bit: one segment, one register."""
@@ -4646,6 +4806,161 @@ class TestInitialStateValidation:
             evolve(self.H, 1.0, 0.5, 10, torch.eye(4))  # type: ignore[misc]
 
 
+def device_refusal(hamiltonian_device: str, rho0_device: str) -> str:
+    """The refusal of ``hamiltonian`` and ``rho0`` on different devices, typed in."""
+    return (
+        f"hamiltonian and rho0 must be on one device, as torch requires of the tensors of one "
+        f"computation; got hamiltonian on {hamiltonian_device} and rho0 on {rho0_device}. "
+        f"Move one with .to(...)."
+    )
+
+
+class _OnMps(torch.Tensor):
+    """A CPU tensor that reports the MPS device, which neither CI nor Linux has."""
+
+    @property
+    def device(self) -> torch.device:  # type: ignore[override]
+        return torch.device("mps")
+
+
+def mps_refusal(name: str) -> str:
+    """The message of the MPS refusal for the argument ``name``, typed in."""
+    return (
+        f"{name} must be on a device with float64, in which the Rydberg model is computed; "
+        f"got a tensor on mps, and MPS has no float64. Pass {name}.cpu() to compute on the CPU."
+    )
+
+
+class TestDevices:
+    """
+    #870: ``hamiltonian`` and ``rho0`` on different devices are refused naming both.
+
+    The rule of :func:`~hqnn_forge.rydberg.rydberg_hamiltonian` (#528, #869),
+    checked before any value is read.  Before, torch refused the pair only
+    at ``U ρ(0) U†``, after the eigendecomposition, with an error naming
+    neither.  CI has no GPU: the refusal reads only ``.device`` and
+    ``.ndim``, so the meta device, which holds no values (reading one
+    raises), exercises it on the CPU.  The state on CUDA is checked where a
+    GPU exists.
+    """
+
+    REGISTER = AtomRegister([[0.0, 0.0], [1.0, 0.1], [0.4, 1.3]])
+
+    def hamiltonians(self) -> torch.Tensor:
+        """Two samples of 3 atoms, ``Ω = 2``, ``C6 = 3``; ``‖H‖₂`` is 4.8 and 4.6."""
+        return torch.stack(
+            [
+                rydberg_hamiltonian(self.REGISTER, 2.0, delta, c6=3.0)
+                for delta in ([0.5, -1.2, 2.1], [0.1, 0.2, 0.3])
+            ]
+        )
+
+    @pytest.mark.parametrize(
+        ("hamiltonian_device", "rho0_device"), [("meta", "cpu"), ("cpu", "meta")]
+    )
+    @pytest.mark.parametrize("batched", [False, True])
+    @pytest.mark.parametrize(("gamma", "n_steps"), [(0.0, None), (0.6, 40)])
+    def test_tensors_on_different_devices_are_refused_naming_both(
+        self,
+        hamiltonian_device: str,
+        rho0_device: str,
+        batched: bool,
+        gamma: float,
+        n_steps: int | None,
+    ) -> None:
+        """
+        Each argument on meta in turn: reading its values (finiteness,
+        Hermiticity, the eigendecomposition) would raise torch's own error
+        there, so this message proves the devices are compared first.
+        """
+        h = self.hamiltonians()
+        h = (h if batched else h[0]).to(hamiltonian_device)
+        rho0 = random_density_matrix(3, seed=1).to(rho0_device)
+        message = device_refusal(hamiltonian_device, rho0_device)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(h, 1.3, gamma=gamma, n_steps=n_steps, rho0=rho0)
+
+    @pytest.mark.parametrize(("gamma", "n_steps"), [(0.0, None), (0.6, 40)])
+    def test_on_one_device_the_state_is_evolved(self, gamma: float, n_steps: int | None) -> None:
+        """
+        The control: the same call with both on the CPU gives the state of
+        the full generator, ``1e-12`` without dephasing and ``1e-5`` with
+        40 steps (the splitting error, 4.9e-6 here).
+        """
+        h = self.hamiltonians()[0]
+        rho0 = random_density_matrix(3, seed=1)
+        rho = checked_evolve(h, 1.3, gamma=gamma, n_steps=n_steps, rho0=rho0)
+        expected = liouvillian_reference(h, 1.3, gamma, rho0)
+        assert torch.allclose(rho, expected, rtol=0, atol=1e-12 if gamma == 0 else 1e-5)
+
+    @pytest.mark.parametrize("name", ["hamiltonian", "rho0"])
+    def test_mps_is_refused_before_the_devices_are_compared(self, name: str) -> None:
+        """
+        An MPS tensor next to a CPU one gets the MPS refusal, which names
+        the fix that works (``.cpu()``), not a move to MPS, which has no
+        ``complex128``.  No runner has MPS: ``_OnMps`` is a CPU tensor whose
+        ``device`` says ``mps``, which is all the check reads.  Following the
+        hint gives one resonant atom's ``⟨n⟩ = sin²(Ωt/2)``.
+        """
+        h = rydberg_hamiltonian(ONE_ATOM, 2.0, [0.0], c6=1.0)
+        ground = torch.tensor([[1.0, 0.0], [0.0, 0.0]], dtype=C128)
+        arguments = {"hamiltonian": h, "rho0": ground}
+        arguments[name] = torch.Tensor._make_subclass(_OnMps, arguments[name])
+        assert arguments[name].device.type == "mps"
+        with pytest.raises(TypeError, match=f"^{re.escape(mps_refusal(name))}$"):
+            evolve(arguments["hamiltonian"], 0.7, rho0=arguments["rho0"])
+        population = readout(evolve(h, 0.7, rho0=ground)).item()
+        assert population == pytest.approx(math.sin(2.0 * 0.7 / 2) ** 2, abs=1e-14)
+
+    @pytest.mark.may_skip  # no CUDA device on the CI runners
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+    def test_on_cuda_the_state_equals_the_cpu_state(self) -> None:
+        """
+        ``ρ(t)`` on CUDA is the CPU's to rounding, and stays on CUDA.
+
+        The two devices decompose ``H`` with different libraries, whose
+        eigenvectors may differ by phases or, in a degenerate eigenspace, by
+        a rotation; ``U = V e^(−iEτ) V†`` does not depend on that choice, so
+        only rounding is left.  On the CPU, eigenvector phases drawn at
+        random change these states by at most ``4e-15``, and a random
+        unitary change of basis by ``1.4e-15`` without dephasing; ``1e-12``,
+        the bound against ``scipy.linalg.expm`` (``TestAgainstScipyExpm``),
+        leaves a factor 250.  Without dephasing the CUDA state is also held
+        to the full generator directly.
+        """
+        cuda = torch.device("cuda", torch.cuda.current_device())
+        h = self.hamiltonians()
+        shared = random_density_matrix(3, seed=1)
+        per_sample = torch.stack([shared, random_density_matrix(3, seed=2)])
+        for gamma, n_steps in ((0.0, None), (0.6, 40)):
+            for rho0 in (None, shared, per_sample):
+                cpu = checked_evolve(h, 1.3, gamma=gamma, n_steps=n_steps, rho0=rho0)
+                on_cuda = checked_evolve(
+                    h.to(cuda),
+                    1.3,
+                    gamma=gamma,
+                    n_steps=n_steps,
+                    rho0=None if rho0 is None else rho0.to(cuda),
+                )
+                assert on_cuda.device == cuda
+                assert torch.allclose(on_cuda.cpu(), cpu, rtol=0, atol=1e-12)
+                if gamma == 0:
+                    for b in range(2):
+                        start = None if rho0 is None else (rho0 if rho0.ndim == 2 else rho0[b])
+                        expected = liouvillian_reference(h[b], 1.3, 0.0, start)
+                        assert torch.allclose(on_cuda[b].cpu(), expected, rtol=0, atol=1e-12)
+
+        name = str(cuda)
+        rho0 = shared.to(cuda)
+        for hamiltonian, start, refusal in (
+            (h.to(cuda), shared, (name, "cpu")),
+            (h, rho0, ("cpu", name)),
+            (h[0].to(cuda), shared, (name, "cpu")),
+        ):
+            with pytest.raises(ValueError, match=f"^{re.escape(device_refusal(*refusal))}$"):
+                evolve(hamiltonian, 1.3, gamma=0.6, n_steps=40, rho0=start)
+
+
 class TestBatch:
     N = 3
     BATCH = 4
@@ -5261,3 +5576,95 @@ class TestValidation:
     def test_gamma_and_n_steps_are_keyword_only(self) -> None:
         with pytest.raises(TypeError, match="positional"):
             evolve(self.H, 1.0, 0.5, 10)  # type: ignore[misc]
+
+
+#: The smallest ``int`` that ``float()`` refuses, ``2^1024 − 2^970`` (#884): the
+#: midpoint between the largest ``float64``, ``2^1024 − 2^971``, and ``2^1024``,
+#: which rounds to even, ``2^1024``, and overflows.
+FLOAT_OVERFLOW = 2**1024 - 2**970
+
+#: The refusal of a step count whose step ``t / n_steps`` is not a float (#884).
+NO_STEP = "the counts that convert to a finite float64 for the step t / n_steps"
+
+#: Step counts from ``2^1024 − 2^970`` on, each of which raised Python's bare
+#: ``OverflowError: int too large to convert to float`` at ``dt = t / steps``.
+BEYOND_THE_FLOAT_RANGE = [
+    pytest.param(FLOAT_OVERFLOW, id="2^1024-2^970"),
+    pytest.param(2**1024, id="2^1024"),
+    pytest.param(10**400, id="10^400"),
+]
+
+
+class _Stepped(Exception):
+    """Raised by a stand-in for ``_propagator`` with the step it is given."""
+
+
+def stepped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the splitting stop at its first propagator, raising :class:`_Stepped` with ``dt``."""
+
+    def first_step(h: torch.Tensor, tau: float) -> torch.Tensor:
+        raise _Stepped(tau)
+
+    monkeypatch.setattr(lindblad, "_propagator", first_step)
+
+
+class TestStepCountsBeyondTheFloatRange:
+    """
+    #884: with ``gamma > 0``, ``n_steps`` from ``2^1024 − 2^970`` on is refused naming it.
+
+    The step is ``dt = t / n_steps``, a Python ``float`` divided by an
+    ``int``, which converts the ``int`` to ``float64`` first, whatever ``t``.
+    Without dephasing ``n_steps`` is not used and takes any count.
+    """
+
+    H = rydberg_hamiltonian(AtomRegister.chain(2, 1.0), 2.0, [0.1, 0.2], c6=1.0)
+
+    def test_float64_holds_every_count_below_2_1024_minus_2_970_and_none_from_it(self) -> None:
+        assert float(FLOAT_OVERFLOW - 1) == sys.float_info.max == 2**1024 - 2**971
+        with pytest.raises(OverflowError, match="^int too large to convert to float$"):
+            float(FLOAT_OVERFLOW)
+        # The step itself, at t = 0 as well: the int is converted before dividing.
+        assert 0.1 / (FLOAT_OVERFLOW - 1) == 0.1 / sys.float_info.max > 0
+        with pytest.raises(OverflowError, match="^int too large to convert to float$"):
+            0.0 / FLOAT_OVERFLOW
+        assert lindblad._FLOAT_OVERFLOW == FLOAT_OVERFLOW
+
+    def test_the_largest_count_takes_its_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        stepped(monkeypatch)
+        with pytest.raises(_Stepped) as reached:
+            evolve(self.H, 0.1, gamma=0.5, n_steps=FLOAT_OVERFLOW - 1)
+        assert reached.value.args == (0.1 / sys.float_info.max,)
+
+    @pytest.mark.parametrize("n_steps", BEYOND_THE_FLOAT_RANGE)
+    def test_a_count_beyond_it_is_refused_naming_n_steps(
+        self, n_steps: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_eigh(*args: object, **kwargs: object) -> None:
+            raise AssertionError("eigh ran before n_steps was checked")
+
+        monkeypatch.setattr(torch.linalg, "eigh", no_eigh)
+        message = (
+            f"n_steps must be less than 2^1024 - 2^970 when gamma > 0, {NO_STEP}; got {n_steps!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.1, gamma=0.5, n_steps=n_steps)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.0, gamma=0.5, n_steps=n_steps)
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        message = (
+            f"n_steps must be less than 2^1024 - 2^970 when gamma > 0, {NO_STEP}; "
+            "got an int of 5001 digits."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            evolve(self.H, 0.1, gamma=0.5, n_steps=10**5000)
+
+    @pytest.mark.parametrize(
+        "n_steps", [*BEYOND_THE_FLOAT_RANGE, pytest.param(10**5000, id="10^5000")]
+    )
+    def test_without_dephasing_any_count_gives_the_exact_state(self, n_steps: int) -> None:
+        rho0 = torch.eye(4, dtype=C128) / 4
+        assert torch.equal(evolve(self.H, 0.1, gamma=0.0, n_steps=n_steps), evolve(self.H, 0.1))
+        assert torch.equal(
+            evolve(self.H, 0.1, n_steps=n_steps, rho0=rho0), evolve(self.H, 0.1, rho0=rho0)
+        )

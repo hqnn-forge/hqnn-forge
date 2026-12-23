@@ -95,6 +95,7 @@ import torch
 import torch.nn as nn
 
 from hqnn_forge.encoding._common import AtomRegisterLike
+from hqnn_forge.encoding.analog_rydberg import _DEFAULT_OMEGA_MAX
 from hqnn_forge.encoding.angle_embedding import (
     DeviceName,
     DiffMethod,
@@ -106,6 +107,7 @@ from hqnn_forge.models._trunk import (
     DEFAULT_ENCODER_ACTIVATION,
     DEFAULT_INIT_STD,
     QuantumTrunk,
+    analog_pulse_config,
     neutral_atom_config,
     validate_dropout_p,
     validate_encoder_activation,
@@ -114,6 +116,7 @@ from hqnn_forge.models._trunk import (
 from hqnn_forge.models.base import BinaryClassifierBase
 from hqnn_forge.models.hybrid_classifier import _PUBLISHED_SHNN
 from hqnn_forge.noise import Channel, NoiseMethod, Position, validate_readout_error
+from hqnn_forge.rydberg.hamiltonian import DEFAULT_C6
 from hqnn_forge.utils.rng import as_seed, seeded_rng
 
 
@@ -189,14 +192,17 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
           encoder ``"auto"`` picks ``default.qubit``/backprop at any size, and
           an explicit choice that resolves to another method raises.  Without
           one, 1 to ``2**n_qubits`` raw features are zero-padded.
-        * ``"analog"``: no gates; the atoms of
-          :func:`hqnn_forge.circuits.rydberg_chain` evolve under a trainable
+        * ``"analog"``: no gates; the atoms of ``atom_register`` (by default
+          :func:`hqnn_forge.circuits.rydberg_chain`) evolve under a trainable
           piecewise-constant Rydberg pulse with ``n_layers`` segments, each
           feature setting one atom's local detuning
-          (:class:`~hqnn_forge.encoding.AnalogRydbergLayer`).  It starts from
-          its own pulse, so ``init_strategy`` must stay ``"restricted"``, and
-          ``entangler`` must stay ``"ring"``; it needs ``default.qubit`` with
-          backprop and no ``shots``.
+          (:class:`~hqnn_forge.encoding.AnalogRydbergLayer`, with ``c6``,
+          ``interactions``, ``omega_max``, ``detuning_max``,
+          ``local_detuning_max``, ``segment_duration``, ``gamma`` and
+          ``n_steps`` passed to it).  It starts from its own pulse, so
+          ``init_strategy`` must stay ``"restricted"``, and ``entangler`` must
+          stay ``"ring"``; it needs ``default.qubit`` with backprop and no
+          ``shots``.
     embedding_rotation:
         Pauli axis of the angle embedding, ``"X"`` (default), ``"Y"`` or ``"Z"``.
         Angle and re-uploading encodings only.  ``"Z"`` raises under angle
@@ -303,14 +309,16 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
         :func:`hqnn_forge.noise.apply_readout_error` with the same pair to
         keep the shift (#488).  Default ``None``.
     atom_register:
-        With ``entangler="rydberg"`` only: the atoms the blockade gates act
-        on, an :class:`~hqnn_forge.rydberg.AtomRegister` or its positions in
-        µm, one ``[x, y]`` row per atom, ``n_qubits`` atoms (atom ``i`` is
-        wire ``i``); one register serves every layer.  ``get_config`` and
-        checkpoints store the positions as a list of ``[x, y]`` lists, so the
-        file still loads with ``weights_only=True``.  Default ``None``: the
-        chain :func:`hqnn_forge.circuits.rydberg_chain` ``(n_qubits)``, 6 µm
-        apart.
+        With ``entangler="rydberg"``: the atoms the blockade gates act on;
+        with ``encoding_type="analog"``: the atoms that evolve under the
+        pulse, the layer's ``register``.  An
+        :class:`~hqnn_forge.rydberg.AtomRegister` or its positions in µm, one
+        ``[x, y]`` row per atom, ``n_qubits`` atoms (atom ``i`` is wire ``i``,
+        and with the analog encoding input column ``i``); one register serves
+        every layer.  ``get_config`` and checkpoints store the positions as a
+        list of ``[x, y]`` lists, so the file still loads with
+        ``weights_only=True``.  Default ``None``: the chain
+        :func:`hqnn_forge.circuits.rydberg_chain` ``(n_qubits)``, 6 µm apart.
     blockade_radius:
         With ``entangler="rydberg"`` only: ``R_b`` in µm, a finite number
         ``> 0``; the interaction graph of the register at this radius must
@@ -338,6 +346,18 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
         ``use_classical_encoder=False``); see
         :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count`.
         Default ``None``.
+    c6, interactions, omega_max, detuning_max, local_detuning_max, segment_duration:
+        With ``encoding_type="analog"`` only: the layer's
+        :class:`~hqnn_forge.encoding.AnalogRydbergLayer` options of the same
+        names, at its defaults unless given: ``C6`` in rad/µs · µm⁶
+        (:data:`~hqnn_forge.rydberg.DEFAULT_C6`), ``interactions=False`` for
+        the non-interacting control, the bound ``Ω_max`` of the Rabi
+        frequency in rad/µs (``4π``), the bounds of the global and of the
+        data-carrying local detuning in rad/µs (``None``: ``√3 · omega_max``
+        each) and the segment duration τ in µs (``None``: ``π/omega_max``).
+        Any other value with another encoding raises, as ``gamma`` does.
+        ``get_config`` and checkpoints store them as ``float``, ``bool`` or
+        ``None``.
 
     Attributes
     ----------
@@ -393,6 +413,12 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
         ccz: bool = False,
         gamma: float = 0.0,
         n_steps: int | None = None,
+        c6: float = DEFAULT_C6,
+        interactions: bool = True,
+        omega_max: float = _DEFAULT_OMEGA_MAX,
+        detuning_max: float | None = None,
+        local_detuning_max: float | None = None,
+        segment_duration: float | None = None,
     ) -> None:
         super().__init__()
         init_seed = as_seed(init_seed)
@@ -402,6 +428,9 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
         # Primitives: _config goes into the checkpoint as it is.
         atom_register, blockade_radius, ccz = neutral_atom_config(
             atom_register, blockade_radius, ccz
+        )
+        pulse = analog_pulse_config(
+            c6, interactions, omega_max, detuning_max, local_detuning_max, segment_duration
         )
         # Building the layers draws from the global RNG (nn.Linear and
         # TorchLayer defaults), all of it overwritten by _initialise_weights.
@@ -441,6 +470,7 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
                 ccz=ccz,
                 gamma=gamma,
                 n_steps=n_steps,
+                **pulse,
             )
 
             # Validated before the classical branch is built, as before the shared
@@ -489,6 +519,7 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
                 ccz=ccz,
                 gamma=gamma,
                 n_steps=n_steps,
+                **pulse,
             )
 
             # ── Classical head ────────────────────────────────────────────────

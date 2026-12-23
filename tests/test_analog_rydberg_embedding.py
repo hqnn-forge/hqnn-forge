@@ -15,9 +15,11 @@ can be tight.
 from __future__ import annotations
 
 import math
+import re
 from functools import reduce
 
 import numpy as np
+import pennylane as qml
 import pytest
 import scipy.linalg
 import torch
@@ -447,6 +449,76 @@ class TestSettings:
             layer(torch.zeros(2, 4, dtype=F64))
         with pytest.raises(ValueError, match="NaN"):
             layer(torch.tensor([[0.0, math.nan, 0.0]], dtype=F64))
+
+
+#: The most segments whose ``(n_segments, 3)`` ``float64`` pulse torch holds,
+#: ``(2^63 − 1) // 24`` (#884).
+MOST_SEGMENTS = 384307168202282325
+
+
+class _Built(Exception):
+    """Raised by a stand-in for ``TorchLayer`` with the weight shapes it is given."""
+
+
+class TestSegmentsBeyondWhatTorchHolds:
+    """
+    #884: ``n_segments`` above ``(2^63 − 1) // 24`` is refused, naming it.
+
+    The weights are ``(n_segments, 3)`` in torch's default dtype, and every
+    run converts them to ``float64``, as :meth:`AnalogRydbergLayer.pulse`
+    returns them: 24 bytes per segment.  The bound is checked against torch
+    first, then at the boundary, where the constructor hands that shape to
+    ``TorchLayer``, and above it, where torch failed with errors naming no
+    argument before.
+    """
+
+    def test_torch_holds_the_most_segments_and_not_one_more(self) -> None:
+        assert 24 * MOST_SEGMENTS <= 2**63 - 1 < 24 * (MOST_SEGMENTS + 1)
+        for dtype in (
+            torch.float16,
+            torch.float32,
+            F64,
+        ):  # the default dtype takes 8 bytes at most
+            held = torch.empty((MOST_SEGMENTS, 3), dtype=dtype, device="meta")
+            assert held.numel() == 3 * MOST_SEGMENTS
+        with pytest.raises(RuntimeError, match="Storage size calculation overflowed"):
+            torch.empty((MOST_SEGMENTS + 1, 3), dtype=F64, device="meta")
+
+    def test_the_most_segments_reach_the_weights(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def torch_layer(qnode: object, weight_shapes: dict[str, tuple[int, ...]]) -> None:
+            raise _Built(weight_shapes)
+
+        monkeypatch.setattr(qml.qnn, "TorchLayer", torch_layer)
+        with pytest.raises(_Built) as built:
+            AnalogRydbergLayer(1, MOST_SEGMENTS)
+        assert built.value.args == ({"weights": (MOST_SEGMENTS, 3)},)
+
+    @pytest.mark.parametrize(
+        "n_segments",
+        [
+            pytest.param(MOST_SEGMENTS + 1, id="most+1"),
+            pytest.param(2**62, id="2^62"),
+            pytest.param(2**63 - 1, id="2^63-1"),
+            pytest.param(np.uint64(2**64 - 1), id="np.uint64(2^64-1)"),
+            pytest.param(2**64, id="2^64"),
+            pytest.param(10**30, id="10^30"),
+        ],
+    )
+    def test_more_segments_are_refused_naming_n_segments(self, n_segments: object) -> None:
+        message = (
+            f"n_segments must be at most (2^63 - 1) // 24 = {MOST_SEGMENTS}, the most segments "
+            f"whose (n_segments, 3) float64 pulse torch holds; got {n_segments!r}."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AnalogRydbergLayer(1, n_segments)  # type: ignore[arg-type]
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        message = (
+            f"n_segments must be at most (2^63 - 1) // 24 = {MOST_SEGMENTS}, the most segments "
+            "whose (n_segments, 3) float64 pulse torch holds; got an int of 5001 digits."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AnalogRydbergLayer(1, 10**5000)
 
 
 class TestNoiseOptions:

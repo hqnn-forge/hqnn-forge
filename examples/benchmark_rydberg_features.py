@@ -8,7 +8,8 @@ The benchmark runner behind #501.
 excitation probabilities of a small simulated atom array.  This script
 trains small classical heads on those features, on the same features with
 the interactions switched off, on the inputs themselves, and on a
-gate-based feature map, on identical folds, and writes one JSON line per
+gate-based feature map, and, when asked, the map's pulse itself with and
+without interactions, on identical folds, and writes one JSON line per
 arm, head, grid point and fold.  It produces records; it draws no
 conclusion.
 
@@ -40,11 +41,27 @@ number of atoms.
     with a linear head on its ``⟨Z_i⟩``).  **Less comparable than every
     other row**: its feature map is trained, the others are fixed.  Its lines
     carry ``"feature_map_trained": true``.
+``A-hybrid``
+    Arm A's map with its pulse trained (#891): a ``HybridBinaryClassifier``
+    with ``encoding_type="analog"`` (#902), whose
+    :class:`~hqnn_forge.encoding.AnalogRydbergLayer` has arm A's register, Ω,
+    ``C6`` and γ at each grid point, its piecewise-constant pulse trained
+    end to end with a linear head on its ``⟨Z_i⟩``, starting from arm A's π
+    pulse ("Trained pulses" below).  Like ``D-hybrid``, its feature map is
+    trained and its head is the classifier's own, and its lines carry
+    ``"feature_map_trained": true``.
+``B-hybrid``
+    The same with ``interactions=False``: arm B's map, trained.
+
+``A-hybrid`` and ``B-hybrid`` run only when ``--arms`` names them (their
+cost, "Trained pulses"); a run without them writes the lines of a run before
+#891.
 
 Heads: ``linear`` (:class:`~hqnn_forge.models.LinearClassifier`, ``d + 1``
 parameters for ``d`` features) and ``mlp``
 (``ClassicalBaseline(d, [hidden])``, ``hidden · (d + 2) + 1`` parameters),
-each on A, B, C and D.
+each on A, B, C and D; ``hybrid``, the trained model's own, on ``D-hybrid``,
+``A-hybrid`` and ``B-hybrid``.
 
 What ``A − B`` measures, and what it does not
 ---------------------------------------------
@@ -70,9 +87,10 @@ times (``n_t = 1`` without the option) and ``w`` features per readout,
 ``hidden · (N + 2) + 1`` for C and D ("Readout times", "Pair
 correlations"): at ``N = 4``, ``hidden = 8`` and one readout, 11 and 97
 with the pairs against 5 and 49.  ``D-hybrid`` has
-more (its circuit weights), and the fixed maps differ in what they compute
-before the first trainable parameter.  Every line records its
-``n_parameters`` and ``feature_dim``.
+more (its circuit weights), ``A-hybrid`` and ``B-hybrid`` ``3K`` more than
+a linear head (their pulse, ``n_parameters_split``), and the fixed maps
+differ in what they compute before the first trainable parameter.  Every
+line records its ``n_parameters`` and ``feature_dim``.
 
 One fold, step by step
 ----------------------
@@ -105,7 +123,9 @@ For a dataset ``(X, y)`` and one outer fold of :func:`stratified_kfold`
    false`` in ``settings``) hands them the features as the map returns
    them instead.  ``D-hybrid`` is never standardised: its inputs are the
    rotation angles of the circuit it trains, which their range
-   ``(−π, π)`` is part of.
+   ``(−π, π)`` is part of.  Nor are ``A-hybrid`` and ``B-hybrid``, by the
+   same rule: their inputs set the local detunings ``√3 Ω σ(x_i)`` of the
+   pulse they train, as in arm A ("Trained pulses").
 
    *Why (#518).*  Under strong dephasing every excitation probability
    tends to ½ (``docs/rydberg-model.md``, "Strong dephasing"), so the
@@ -181,6 +201,11 @@ default γ list starts with ``γ = 0``, the noiseless map.
   never recomputed per geometry, as long as the label is the same: the
   positive control's follows the geometry, so B is trained per label there
   (below).
+* **``A-hybrid`` and ``B-hybrid`` follow arm A's grid** ("Trained pulses"):
+  each grid point and geometry of A has its ``A-hybrid`` line, and
+  ``B-hybrid``, whose layer has no interaction term and so does not see
+  the positions, is trained once per dephasing rate and fold and reused
+  across ``V/Ω`` and the geometries as B is.
 
 Geometry
 --------
@@ -243,8 +268,9 @@ Measurement
 By default every feature is an exact expectation value
 (``"measurement": "exact"``).  With ``--shots S`` the features of A, B and D
 are estimated from ``S`` sampled bitstrings per sample
-(``"measurement": "shots"``).  ``D-hybrid`` is always trained and scored on
-exact expectation values, and arm C has nothing to measure.
+(``"measurement": "shots"``).  ``D-hybrid``, ``A-hybrid`` and ``B-hybrid``
+are always trained and scored on exact expectation values, and arm C has
+nothing to measure.
 
 **Every feature matrix draws from a shot stream of its own** (#523).  A
 matrix is what one fetch from the feature cache returns: the features of one
@@ -367,7 +393,98 @@ formulas are the model page's and are only referred to:
     (σ in µm) in ``K`` registers drawn once, when the map is built, from
     :func:`jitter_seed`; the features are read from the mixture
     ``ρ̄ = (1/K) Σ_k ρ_k(T)``, the detection error after it (*Geometry*).
-    ``K`` has no default, as in the library, and is refused without σ.
+    ``K`` has no default, as in the library, and is refused without σ (and
+    without ``--detuning-jitter``, ``--global-rabi-jitter`` and
+    ``--global-detuning-jitter``).
+``--detuning-jitter σ_Δ --jitter-samples K`` (#889)
+    An offset ``σ_Δ w_ki`` (rad/µs, ``w_ki`` standard normal) added to the
+    detuning of atom ``i`` in each of the same ``K`` realisations, drawn
+    from :func:`jitter_seed`: a Doppler shift, fixed within a shot and random
+    between shots, averaged into ``ρ̄`` as the positions are (*Detuning
+    offsets and Rabi-frequency spread*).  With ``--position-jitter`` too,
+    realisation ``k`` has both, so the cost stays ``K`` evolutions.
+``--rabi-spread s`` (#889)
+    Atom ``i`` driven at ``Ω (1 + s u_i)``, ``u_i`` standard normal, one
+    static pattern drawn from :func:`jitter_seed`, the same in every shot,
+    realisation, grid point and fold: the spread of Ω over the array, which
+    the sources describe as fixed (*Detuning offsets and Rabi-frequency
+    spread*).  It takes no ``K``.
+``--global-rabi-jitter s_g --jitter-samples K`` (#896)
+    Every atom of realisation ``k`` driven at ``Ω (1 + s u_i)(1 + s_g g_k)``,
+    ``g_k`` standard normal, one factor for the whole array in each of the
+    same ``K`` realisations, drawn from :func:`jitter_seed` after the other
+    draws: the global Rabi frequency, fixed within a shot and random between
+    shots, averaged into ``ρ̄`` (*Global shot-to-shot fluctuations*).
+``--global-detuning-jitter σ_c --jitter-samples K`` (#905)
+    Every atom of realisation ``k`` detuned by ``Δ_i + σ_Δ w_ki + σ_c c_k``
+    (rad/µs), ``c_k`` standard normal, one offset for the whole array in
+    each of the same ``K`` realisations, drawn from :func:`jitter_seed` last,
+    after the global factors: the laser's share of the shot-to-shot detuning,
+    common to the atoms, beside ``--detuning-jitter``'s share of each atom
+    (*Global shot-to-shot fluctuations*).  Atom ``i``'s offset
+    ``σ_Δ w_ki + σ_c c_k`` is normal with variance ``σ_Δ² + σ_c²``, and two
+    atoms' offsets have the covariance ``σ_c²``.  Without interactions every
+    ``⟨n_i⟩`` has the same average for any split of one variance; the pair
+    columns of ``--correlations`` and arm A's interacting map do not, and
+    those are what A − B compares.  **Bracketing the split.**  No source
+    splits Aquila's 0.18 rad/µs between the laser and each atom's Doppler
+    shift, so ``--device aquila`` draws all of it per atom and refuses this
+    option ("Device realism").  A run that measures how much its results
+    depend on the split passes the preset's values without ``--device``,
+    with ``--detuning-jitter √(0.18² − σ_c²)`` beside
+    ``--global-detuning-jitter σ_c``, so that each atom's RMS stays the
+    datasheet's, and its own ``--levels`` and ``--jitter-samples``.  Three
+    points bracket it:
+
+    * ``σ_c = 0``, all per atom: ``--device aquila`` itself;
+    * ``σ_c = 0.18/√2 ≈ 0.127`` rad/µs, equal shares: ``--readout-error
+      0.01 0.08 --position-jitter 0.2 --detuning-jitter 0.12728
+      --global-detuning-jitter 0.12728 --rabi-spread 0.02
+      --global-rabi-jitter 0.008 --detuning-spread 0.37 --encoding
+      global-drive --t-ramp 0.05 --n-ramp-segments 32 --shots 100`` (the
+      preset's ``t_ramp`` at every ``Ω <= 15.8`` rad/µs);
+    * ``σ_c = 0.18`` rad/µs, all common: the same with ``--detuning-jitter
+      0 --global-detuning-jitter 0.18``.
+
+    Such a run is not refused at the device's limits, but those are bounds
+    on what it programs (Ω, ``Δ_local``, the times, the register), which
+    the split does not change, and its lines still record
+    ``device_violations`` and ``register_violations`` ("Device limits").
+``--detuning-spread σ_s`` (#897)
+    Atom ``i`` detuned by ``Δ_i + σ_s v_i`` (rad/µs), ``v_i`` standard
+    normal, one static pattern drawn from :func:`jitter_seed` right after
+    the Rabi-frequency pattern, the same in every shot, realisation, grid
+    point and fold: the spread of Δ over the array, which the source
+    describes as fixed (*Detuning spread*).  It takes no ``K``, and like
+    ``--rabi-spread``'s pattern it depends on the seed and ``N`` alone, not
+    on ``--jitter-samples`` or the other options (#907).
+``--global-detuning-offset δ`` (#906)
+    Every atom detuned by ``Δ_i + δ`` (rad/µs, either sign), on top of the
+    offsets above: one fixed ``δ`` in every shot, realisation, segment, grid
+    point and fold, the systematic error of the global detuning, which
+    Aquila's datasheet gives as 0.63 rad/µs and no sign (*Detuning spread*).
+    ``δ`` has the sign of Δ: ``δ > 0`` moves every atom of the one-signed
+    encodings away from resonance, ``δ < 0`` towards it and through it for
+    the atoms below ``−δ``.  It draws nothing, so it takes no ``K`` and no
+    seed and adds no solver run.  **Bracketing the error.**  No source gives
+    its sign, so no preset sets it: ``--device aquila`` sets it to 0 and
+    refuses this option ("Device realism").  A run that measures how much
+    its results depend on it passes the preset's values without
+    ``--device``, with its own ``--levels`` and ``--jitter-samples``, at the
+    two ends of the bracket:
+
+    * ``δ = +0.63`` rad/µs: ``--readout-error 0.01 0.08 --position-jitter
+      0.2 --detuning-jitter 0.18 --rabi-spread 0.02 --global-rabi-jitter
+      0.008 --detuning-spread 0.37 --encoding global-drive --t-ramp 0.05
+      --n-ramp-segments 32 --shots 100 --global-detuning-offset 0.63`` (the
+      preset's ``t_ramp`` at every ``Ω <= 15.8`` rad/µs);
+    * ``δ = −0.63`` rad/µs: the same with ``--global-detuning-offset -0.63``.
+
+    ``δ = 0`` is ``--device aquila`` itself.  Such a run is not refused at
+    the device's limits, but those are bounds on what it programs (Ω,
+    ``Δ_local``, the times, the register), which ``δ``, the device's
+    deviation from the program, does not change, and its lines still record
+    ``device_violations`` and ``register_violations`` ("Device limits").
 ``--encoding global-drive --levels L --t-ramp τ [--n-ramp-segments n]``
     ``Δ_i = Δ_local · h_i``, ``h_i = round(σ(x_i)(L − 1))/(L − 1)``,
     ``Δ_local = √3 Ω`` (*Encoding*), under a global trapezoid ``Ω(t)``
@@ -387,8 +504,36 @@ any of them writes the lines, features and cache keys of a run before
 ``position_jitter``, ``jitter_samples`` and ``jitter_seed`` with their
 defaults, arm D's records ``readout_error`` only with one, and ``seeds``
 records ``jitter_seed`` only with jitter.  ``settings`` gains the new fields,
-at their defaults.  A line's ``evolution_time_us`` is the whole pulse,
-``T + t_ramp`` with a ramp.
+at their defaults.  The same holds for the two options of #889: the map's
+config records ``detuning_jitter`` and ``rabi_spread`` only when they are
+above 0, so a run without them, ``--position-jitter`` runs included, keeps
+the features and cache keys it had (the displacements are still the first
+draw from the seed); every line's ``settings`` records both, at ``0.0``
+without them.  A run under ``--device aquila`` from before #889 does not:
+the preset sets both options now, so its maps have other configs, cache
+keys and displacements (the Rabi-frequency pattern is drawn first).  So
+does ``--global-rabi-jitter`` (#896): recorded in the config only when on,
+and in every line's ``settings``, ``0.0`` without it.  A run under
+``--device aquila`` from before #896 gets other configs and cache keys, as
+the preset sets it now; its pattern, displacements and offsets stay those of
+#889, since the global factors are drawn after them.  So does
+``--detuning-spread`` (#897): recorded in the config only when on, and in
+every line's ``settings``, ``0.0`` without it.  A run under ``--device
+aquila`` from before #897 gets other features, configs and cache keys, as
+the preset sets it now; its Rabi-frequency pattern stays that of #896, and
+its displacements, offsets and global factors are others, since the
+detuning pattern is drawn right after the Rabi-frequency pattern and before
+them (#907).  So does ``--global-detuning-jitter`` (#905): recorded in the
+config only when on, and in every line's ``settings``, ``0.0`` without it.
+A run under ``--device aquila`` keeps its lines, configs and cache keys:
+the preset sets it to ``0.0``, which the map neither draws for nor records,
+and ``settings`` gains the field at ``0.0``, as for every option above.
+So does ``--global-detuning-offset`` (#906): recorded in the config only
+when it is not 0, and in every line's ``settings``, ``0.0`` without it; it
+draws nothing, so a run with it draws what the run without it draws, and a
+run under ``--device aquila``, which sets it to ``0.0``, keeps its lines,
+configs and cache keys as for #905.  A line's ``evolution_time_us`` is the
+whole pulse, ``T + t_ramp`` with a ramp.
 
 **Arm B keeps its definition**: the map of arm A with the same encoding,
 detection error and jitter (the jitter seed included), and
@@ -412,6 +557,25 @@ atoms' inputs, "Pair correlations"), which still holds:
   Hamiltonian only through ``V_ij n_i n_j``, which arm B does not have:
   every displaced register gives the same matrix, and the library evolves
   the register once, bit for bit the map without jitter.
+* *The detuning offsets and the Rabi-frequency pattern act on each atom
+  alone* (#889).  Without interactions realisation ``k`` has
+  ``H_k = Σ_i (Ω (1 + s u_i)/2 X_i − (Δ_i + σ_Δ w_ki) n_i)``, a sum of
+  single-atom terms, so ``⟨n_i⟩`` of each realisation, and their mean, is a
+  function of ``x_i``, ``w_ki`` and ``u_i`` only.  The draws depend on the
+  seed, ``K`` and ``N`` alone, not on the positions, and the displacements
+  are drawn without interactions too, so arm B's offsets are arm A's.
+  The global factor of ``--global-rabi-jitter`` (#896) scales every
+  ``Ω (1 + s u_i)`` of a realisation alike, which keeps ``H_k`` a sum of
+  single-atom terms, and is drawn after the offsets, so it is arm A's too.
+  So are the static offsets of ``--detuning-spread`` (#897): ``σ_s v_i``
+  adds to atom ``i``'s detuning alone, and ``v`` is drawn before the
+  displacements, from the seed and ``N`` alone.  So is the common offset
+  of ``--global-detuning-jitter`` (#905): ``σ_c c_k`` adds to each atom's
+  detuning, a single-atom term for each, and ``c`` is drawn last, after the
+  same draws of the same seed, ``K`` and ``N``, so it is arm A's too.
+  So is the fixed offset of ``--global-detuning-offset`` (#906): ``δ``
+  adds to each atom's detuning, a single-atom term for each, and is a
+  number of the run, not a draw.
 * *The detection error acts per atom*: ``p01 + c ⟨n_i⟩`` is a function of
   ``⟨n_i⟩`` alone.
 
@@ -436,10 +600,15 @@ C has nothing to measure.
 
 **The jitter seed** is a fourth seed of the run, :func:`jitter_seed`: one
 for every map, so A and B share it at every grid point, also where B is
-reused.  The ``K`` displacement patterns are therefore common to the grid
-points and the folds of a run, and the Monte Carlo error of ``ρ̄`` (of order
-``1/√K``) is common to them as well and not in the fold spread; ``K``, not
-the folds, controls it.  It is recorded in ``seeds["jitter_seed"]`` and in
+reused.  The ``K`` displacement patterns (and detuning offsets, global
+factors and common offsets) are therefore common to the grid points and
+the folds of a run, and the Monte
+Carlo error of ``ρ̄`` (of order ``1/√K``) is common to them as well and not
+in the fold spread; ``K``, not the folds, controls it.  So are the
+Rabi-frequency pattern of ``--rabi-spread`` and the detuning pattern of
+``--detuning-spread``: a run is one device, and another ``--seed`` is
+another; ``--jitter-samples`` and the other options do not change it, since
+both patterns are drawn first (#907).  It is recorded in ``seeds["jitter_seed"]`` and in
 ``feature_map["config"]["jitter_seed"]``.
 
 **Device limits.**  Every map of a global drive is checked with
@@ -493,14 +662,58 @@ the same grid point without ``--device``.
 
 **The Aquila preset**, ``--device aquila`` (:func:`device_preset`), sets
 every value the model page documents for the device: the detection error
-``(0.01, 0.08)``; ``σ = 0.2`` µm; ``global-drive`` with ``t_ramp`` the longer
-of the edge at the slew bound, ``Ω/400`` µs rounded up to ``10⁻⁴`` µs
+``(0.01, 0.08)``; ``σ = 0.2`` µm; ``σ_Δ = 0.18`` rad/µs and ``s = 0.02``
+(#889); ``s_g = 0.008`` (#896); ``σ_s = 0.37`` rad/µs (#897); ``σ_c = 0``,
+the 0.18 rad/µs all per atom (#905); ``global-drive`` with ``t_ramp`` the
+longer of the edge at the slew bound, ``Ω/400`` µs rounded up to ``10⁻⁴`` µs
 (:func:`ramp_at_slew_bound`), and Aquila's 0.05 µs between two waveform
 points (#836), which binds at every ``Ω <= 15.8`` rad/µs: ``0.05`` µs, a
 slope of 251.33 rad/µs² at the reference Ω (#838; ``Ω/250`` rounded up
 before, ``0.0503`` µs there), and :data:`AQUILA_RAMP_SEGMENTS` segments per
 edge; and ``--shots 100``.  An
-option it sets is refused beside it.  It still requires ``--levels``, as
+option it sets is refused beside it.  **Why the preset sets the options of
+#889** (decided there): it is defined as every value the model page
+documents for the device, and the page's *Hardware realism* now documents
+both, from the datasheet that gives the preset its ``σ`` and detection
+error (Wurtz et al. 2023, §1.5: the RMS shot-to-shot variance in the
+detuning, 0.18 rad/µs, and the RMS relative Rabi frequency inhomogeneity
+over the user region, 0.02).  They add no solver run: the offsets share the
+``K`` realisations the preset's position jitter already evolves, and the
+pattern is static.  The datasheet does not say how much of the 0.18 rad/µs
+is common to all atoms; the preset draws it per atom (*Detuning offsets and
+Rabi-frequency spread* in ``docs/rydberg-model.md``).  **Why it sets
+``s_g`` and not ``σ_c``** (decided in #896): the datasheet gives the RMS
+relative shot-to-shot variance in the Rabi frequency, 0.008, as a row of its
+own (§1.5), and Bernien et al. (2017, Supplementary §2.2) describe that
+fluctuation as one of "the global Rabi frequency", so it is a documented
+value of the device and the preset sets it.  It adds no solver run either:
+its factors share the same ``K`` realisations.  No source gives the share
+of the 0.18 rad/µs that is common to the atoms (the laser's, against each
+atom's Doppler shift, §1.4), so the preset keeps drawing the 0.18 rad/µs per
+atom, as before; splitting it would need a figure nobody measured.  **Why
+it sets ``σ_c`` to 0 and refuses ``--global-detuning-jitter``** (decided in
+#905): the preset is taken whole, and a split under its name would change
+its own ``σ_Δ`` (0.18 → ``√(0.18² − σ_c²)``), so ``device: aquila`` would
+no longer name one set of maps, and it would put that unmeasured figure
+under the device's name.  The bracket stays one command away, without
+``--device`` (``--global-detuning-jitter`` above).  **Why it sets
+``σ_s``** (decided in #897): the datasheet gives the RMS detuning
+inhomogeneity over the user region, 0.37 rad/µs, as a row of its own
+(§1.5), from the "imperfect holography of the Rydberg lasers" that also
+makes the Rabi frequency differ across the array (§1.4), so it is a
+documented value of the device, of the same kind as the 0.02 the preset
+already sets, and the preset sets it.  It adds no
+solver run: the pattern is static.  **Why it sets ``δ`` to 0 and refuses
+``--global-detuning-offset``** (decided in #906): the row after the
+inhomogeneity, the 0.63 rad/µs "Systematic error in global detuning from
+specified value", is common to the atoms and a fixed error of unknown sign,
+not a spread (*Detuning spread* in ``docs/rydberg-model.md``), so the
+source gives no value of ``δ`` to set, only its size.  It is refused beside
+``--device`` as #905's option is, so a line's ``device`` always means the
+preset's values; the bracket ``δ = ±0.63`` is one command away, without
+``--device`` (``--global-detuning-offset`` above).  A run that wants the
+preset of before #889, #896 or #897 gives its options without ``--device``,
+which then does not check the device's limits.  It still requires ``--levels``, as
 above, and ``--jitter-samples``: ``K`` is the number of Monte Carlo
 realisations, a numerical choice like ``levels`` is a resolution nobody
 verified, not a value of the device.  The pulse is the same at every grid
@@ -568,7 +781,8 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   of ``random_state``), whose displacements move the atoms and with them
   ``W`` through ``V ∝ 1/r⁶``: over ``random_state`` 0 to 9 it was 512 to
   768 at ``V/Ω = 10``, 1024 to 1536 at 30 and 3072 to 5120 at 100, 512 to
-  5120 in all, while up to ``V/Ω = 3`` every seed gave the counts above.
+  5120 in all, while up to ``V/Ω = 3`` every seed gave the counts above
+  (before #889; the next item gives the counts with its options).
   **These figures hold at ``ΩT = π`` only** (decided in #810).  Runs at
   other Ω, ``ΩT`` (``--omega-t``) or rates are not covered by this check;
   ``step_count`` gives their count.  A longer pulse at 200 steps takes
@@ -591,8 +805,64 @@ and the inputs (the 0.05 µs edge since then: the last item of the list):
   hold for the 0.05 µs edge.  That is at ``random_state`` 0; over 1 to 9,
   arm A's count at ``0.0503`` µs was 256 more at one or two grid points of
   ``V/Ω >= 30`` with 1, 2, 3 and 5, and the same elsewhere (#851).
+* *The options of #889.*  The preset adds ``σ_Δ = 0.18`` rad/µs and
+  ``s = 0.02``, and with ``s > 0`` the Rabi-frequency pattern is the first
+  draw from the seed, so the displacements of a seed are others than
+  before.  Re-measured as above at the 0.05 µs edge with both options:
+  the error of ``n`` segments at ``γ = 0``, with ``σ = 0.2`` µm (``K = 2``)
+  and both options, on 64 random inputs in ``(−π, π)``, was 1.53e-4 at 16
+  and 3.83e-5 at 32, so 32 is still the first power of two within ``tol``;
+  the features at 200 steps on the 14 random inputs and two at the bounds
+  were off the Richardson value of 3200 and 6400 by at most 4.3e-7,
+  2.7e-6 and 5.6e-5 at ``γ/Ω`` 0.1, 1 and 10 over the whole grid (a third
+  of ``|F_100 − F_200|`` gave the same to two digits), and the two errors
+  together stay below ``1e-4`` (``3.83e-5 + 5.6e-5``).  ``step_count(X,
+  tol=1e-4)`` in arm A at ``random_state`` 0 returned the counts above at
+  every grid point; over ``random_state`` 0 to 9 it was 512 to 768 at
+  ``V/Ω = 10``, 1024 to 1536 at 30 and 3072 to 4608 at 100, and up to
+  ``V/Ω = 3`` the counts above at every seed.
+* *The option of #896.*  The preset adds ``s_g = 0.008``, drawn after the
+  options of #889, so the pattern, the displacements and the offsets of a
+  seed are those of the item above.  Re-measured as there, on the same
+  inputs, with ``σ = 0.2`` µm (``K = 2``) and all three options: the error
+  of ``n`` segments at ``γ = 0`` was 1.52e-4 at 16 and 3.80e-5 at 32 (1.53e-4
+  and 3.83e-5 with ``s_g = 0``), so 32 is still the first power of two
+  within ``tol``; the features at 200 steps were off the Richardson value of
+  3200 and 6400 by at most 4.5e-7, 2.8e-6 and 5.6e-5 at ``γ/Ω`` 0.1, 1 and
+  10 over the whole grid (a third of ``|F_100 − F_200|`` gave the same to
+  three digits), and the two errors together stay below ``1e-4``
+  (``3.80e-5 + 5.57e-5``).  ``step_count(X, tol=1e-4)`` in arm A returned
+  the same count as with ``s_g = 0`` at every grid point of ``γ/Ω`` 0.1, 1
+  and 10 and every ``random_state`` from 0 to 9, so the counts and ranges
+  of the item above hold with it.
+* *The option of #897.*  The preset adds ``σ_s = 0.37`` rad/µs, drawn
+  right after the Rabi-frequency pattern (#907), so the pattern of a seed
+  is that of the items above and its displacements, offsets and global
+  factors are others.  Re-measured with and without it, every other option
+  of the preset on, ``σ = 0.2`` µm (``K = 2``) and ``--correlations``, at
+  ``random_state`` 0, on inputs of ``np.random.default_rng(0)`` (other
+  inputs than the items above): the error of ``n`` segments at ``γ = 0``
+  over the default grid, on 64 random inputs in ``(−π, π)``, was 1.34e-4 at
+  16 and 3.36e-5 at 32 (1.33e-4 and 3.34e-5 with ``σ_s = 0``), so 32 is
+  still the first power of two within ``tol``; on 14 random inputs and two
+  at the bounds the features at 200 steps were off the Richardson value of
+  3200 and 6400 by at most 3.8e-7, 2.2e-6 and 5.12e-5 at ``γ/Ω`` 0.1, 1 and
+  10 over the whole grid (3.8e-7, 2.3e-6 and 5.07e-5 with ``σ_s = 0``; a
+  third of ``|F_100 − F_200|`` gave the same to three digits), and the two
+  errors together stay below ``1e-4`` (``3.36e-5 + 5.12e-5``).
+  ``step_count(X, tol=1e-4)`` in arm A returned the counts above at every
+  grid point at ``random_state`` 0; over 0 to 9 (210 counts at ``γ/Ω`` 0.1,
+  1 and 10) it was 512 to 768 at ``V/Ω = 10``, 1024 to 1536 at 30 and 3328
+  to 4608 at 100, and up to ``V/Ω = 3`` the counts above at every seed.  It
+  differs from the count without ``σ_s`` at 25 of the 210, all at ``V/Ω >=
+  10`` and ``random_state`` 2 to 8, by 256 to 768 either way: the
+  displacements of those seeds are others.
 
-**Cost.**  Jitter evolves arm A ``K`` times (not arm B).  The ramp evolves
+**Cost.**  Position jitter evolves arm A ``K`` times (not arm B); detuning
+jitter and the global Rabi-frequency and detuning jitters evolve both arms
+``K`` times, the same ``K`` realisations as the position jitter's when it is on, and the
+Rabi-frequency and detuning spreads and the global detuning offset cost
+nothing.  The ramp evolves
 each register through ``2n + 1`` segments, 65 instead of one for the preset,
 with ``n_steps`` steps on the plateau and fewer on each edge segment when
 ``γ > 0``: ``200 + 64 · 2 = 328`` steps for the preset instead of the square
@@ -600,8 +870,10 @@ pulse's 200, and 65 eigendecompositions instead of one.
 
 **Not pooled.**  :func:`summarise` and ``examples/summarise_rydberg_benchmark.py``
 refuse a row whose lines differ in the detection error, the jitter
-(``σ`` or ``K``) or the encoding (:func:`feature_realism`), as they refuse
-lines measured differently.
+(``σ`` or ``K``), the encoding, the detuning jitter, the Rabi-frequency
+spread, the global Rabi-frequency jitter, the detuning spread, the global
+detuning jitter or the global detuning offset (:func:`feature_realism`), as
+they refuse lines measured differently.
 
 Readout times
 -------------
@@ -866,10 +1138,156 @@ affine map of these features at each time (*Quantum reservoir learning* in
   B's, or what ``A − B`` checks that is added elsewhere belongs on this
   list.
 
+Trained pulses
+--------------
+``A-hybrid`` and ``B-hybrid`` (#891, ``--arms … A-hybrid B-hybrid``) ask what
+training the pulse adds over arm A's fixed π pulse at the same geometry, and
+what the interactions add once the pulse is trained.  Each is
+``HybridBinaryClassifier(N, N, K, use_classical_encoder=False,
+encoding_type="analog", device_name="default.qubit", diff_method="backprop")``
+with the layer options of the grid point (#899, #902; :func:`build_model`):
+an :class:`~hqnn_forge.encoding.AnalogRydbergLayer` (#420, with the dephasing
+of #699), whose ``K`` piecewise-constant segments each train a Rabi frequency
+``Ω_k``, a global detuning ``Δ_k`` and a phase ``φ_k``, and a linear head on
+its ``⟨Z_i⟩``, trained together,
+``z(x) = Σ_i w_i ⟨Z_i⟩(x) + b`` with ``3K + N + 1`` parameters.  Without an
+encoder the inputs enter the layer as given, there is no dropout, and
+``init_seed`` sets the classifier's initialisation: the raw pulse at 0, the
+layer's own start, Xavier-uniform head weights and a zero bias, with the
+global RNG left as it was.  The data enter as in arm A: input ``x_i``
+sets the local detuning ``√3 Ω σ(x_i)`` of atom ``i`` in every segment.
+
+*The layer at a grid point* (:func:`trained_pulse`, which derives each
+value).  At ``(V/Ω, γ/Ω)`` of a geometry the layer gets arm A's register
+(:func:`atom_register`, nearest neighbours at ``a = R_b (V/Ω)^(−1/6)`` µm),
+``C6`` and dephasing rate ``γ = (γ/Ω) Ω``, and these settings:
+
+``n_segments``: ``K = circuit_layers`` (default 2)
+    The ``n_layers`` of ``D-hybrid``'s classifier, which
+    ``HybridBinaryClassifier(encoding_type="analog")`` reads as its segment
+    count: the two trained classifiers get the same depth argument.  At
+    ``K = 2`` the pulse has ``3K = 6`` parameters, of which 5 can change an
+    output (a common shift of every ``φ_k`` changes none, *Only phase
+    differences matter* in :mod:`hqnn_forge.encoding.analog_rydberg`), and
+    one phase difference is trainable, which ``K = 1`` would not have.  The
+    cost grows with ``K`` (each segment is a propagator, or a splitting
+    run, per sample): one epoch of 150 rows of the ``--quick`` grid point
+    took 0.61, 0.76, 1.05 and 1.62 s at ``K`` = 1, 2, 4 and 8 under
+    dephasing (0.02 to 0.08 s without).
+``segment_duration``: ``τ = T/K``
+    So the pulse lasts ``Kτ = T = ΩT/Ω``, arm A's pulse.
+``omega_max``: ``Ω_max = 2Ω`` (:data:`PULSE_OMEGA_MAX_RATIO`)
+    The layer starts every segment at ``Ω_max σ(0) = Ω_max/2``, so at ``2Ω``
+    it starts at arm A's Ω, with as much room above it as below.  At ``Ω``
+    the bound would be open (``Ω_k < Ω_max``), arm A's pulse unreachable and
+    the start ``Ω/2``.
+``detuning_max``: ``√3 Ω_max = 2√3 Ω``
+    The layer's own rule for its ``omega_max``.  It holds ``−δ_max``, so a
+    global detuning can bring any atom's local detuning
+    ``δ ∈ (0, √3 Ω)`` to resonance, ``Δ_k + δ = 0``.
+``local_detuning_max``: ``δ_max = √3 Ω``
+    Arm A's ``Δ_max``, so an input sets the same detuning as in arm A.  The
+    layer's own default, ``√3 Ω_max``, would not.
+``n_steps``: ``ceil(n_steps/K)`` per segment with ``γ > 0``
+    No splitting step is longer than arm A's ``T/n_steps``, and with ``K``
+    dividing ``n_steps`` (the default 200 and ``--quick``'s 40 at ``K = 2``)
+    every step is arm A's: the error figures of ``--n-steps`` above hold at
+    the untrained pulse.  Training moves ``Ω_k`` up to ``2Ω`` and ``|Δ_k|`` up
+    to ``2√3 Ω``, which widens the spectrum the step has to resolve;
+    :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.step_count` gives a count
+    for a tolerance at trained weights.  ``None`` at ``γ = 0``, where each
+    segment is exact.
+Inputs: not standardised
+    ``D-hybrid``'s rule (step 4): the inputs are the arguments of the
+    encoding the model trains, here ``σ(x_i)`` in the local detuning, and
+    they are arm A's inputs.
+
+**The untrained layer is arm A's map.**  Its raw pulse starts at 0:
+``Ω_k = Ω``, ``Δ_k = 0`` and ``φ_k = 0``, so every segment's Hamiltonian is
+arm A's, the ``K`` segments compose to arm A's evolution (with ``γ > 0``
+step for step, ``K`` dividing ``n_steps``), and its readout is
+``⟨Z_i⟩ = 1 − 2⟨n_i⟩`` of arm A's features (B's for ``B-hybrid``): on 32
+random inputs at four grid points, ``γ/Ω`` from 0 to 10 and each geometry,
+it agreed within 1e-12.  Training starts there.
+
+*What the comparisons measure.*  Both arms use the fold's rows, validation
+split, SMOTE rows and seeds (``init_seed`` of the head, ``batch_seed``,
+``tune_seed``) and the same tuning budget, as ``D-hybrid`` does, and like
+``D-hybrid`` they train their feature map, and their head is the
+classifier's own:
+
+* ``A-hybrid − B-hybrid`` **is like for like**: the same model, parameter
+  count (``3K + N + 1``), seeds and start but for the interaction term (B's
+  map against A's), at every grid point.  It measures what the
+  interactions add once the pulse is trained.  As for ``A − B``, ``B-hybrid``
+  is a classical model: each of its ``⟨Z_i⟩`` is a function of ``x_i`` and
+  the shared pulse alone (*What* ``A − B`` *measures*).
+* ``A-hybrid − A`` with A's ``linear`` head pairs the same register, Ω,
+  ``C6``, γ, inputs and starting map, each read by a linear head on ``N``
+  values.  It is **not** like for like: ``A-hybrid`` trains ``3K`` more
+  parameters, its head reads ``⟨Z_i⟩`` unstandardised where A's reads its
+  standardised ``⟨n_i⟩``, and pulse and head are trained together.  It
+  measures what training the pulse adds over the fixed π pulse, with
+  those differences.  Against A's ``mlp`` head, B, C, D and ``D-hybrid``
+  the trained arms are compared as ``D-hybrid`` is, not like for like.
+* The trained arms are the idealised model of ``docs/rydberg-model.md``,
+  exact and read once at the end of their pulse, at the nominal register:
+  ``--shots``, the options of "Device realism", ``--readout-times`` and
+  ``--correlations`` do not reach them, as they do not reach ``D-hybrid``.
+  With any of those, ``A-hybrid − A`` also holds the difference in
+  measurement and model.  Nor are they checked against a device:
+  ``Ω_max = 2Ω`` is 25.1 rad/µs at the reference Ω, above Aquila's 15.8.
+
+*The library's classifier, and lines from before #902.*  The arms are
+built with ``HybridBinaryClassifier`` itself, as ``D-hybrid`` is, since its
+analog encoding takes the register, ``C6``, ``interactions`` and bounds of
+its layer (#899): ``trained_pulse``'s ``register`` is its ``atom_register``,
+``n_segments`` its ``n_layers``, and the other options keep their names.
+When the arms were added (#891) it built its layer on
+:func:`hqnn_forge.circuits.rydberg_chain` at the layer's defaults, so the
+script had its own class, ``AnalogHybridClassifier``: the same layer and
+head with the same initialisation from ``init_seed``.  Lines written then
+record ``"model": {"class": "AnalogHybridClassifier", "config": {"layer":
+…, "init_seed": …}}``, ``layer`` being the line's ``feature_map["config"]``;
+lines written since record ``"class": "HybridBinaryClassifier"`` and its
+``get_config()``.  Every other field is the same: a ``--quick --arms A B C D
+A-hybrid B-hybrid`` run before and after the change wrote the same lines
+but for ``model`` and the timings, scores and tuning included.
+
+*Reuse, cache and records.*  ``B-hybrid`` is trained once per ``γ/Ω`` and
+fold and reused at every other ``V/Ω`` and geometry, as arm B is (*The
+grid*): its layer's Hamiltonian has no interaction term, so the positions
+do not enter, and a layer at another spacing gives the same outputs and
+gradients bit for bit.  A reused line records ``reused_from_v_over_omega``
+and ``reused_from_geometry`` and zero seconds, and its ``model`` is the
+source's, its ``atom_register`` included.  **The feature cache does not
+apply**: a trained arm has no fixed map, so, as for ``D-hybrid``, nothing
+is stored or read (``feature_cache_hit`` false, ``feature_environment``
+null, ``feature_seconds`` 0), and its ``separation`` is of the inputs.  A line
+records the layer's settings as ``feature_map`` (:func:`pulse_config`,
+``"feature_map": "AnalogRydbergLayer"``), ``evolution_time_us`` as ``Kτ``,
+``n_steps`` as the steps over the whole pulse, ``K · ceil(n_steps/K)``, and
+``n_parameters_split``, ``{"pulse": 3K, "head": N + 1}``, counted on the
+model's two parts, its ``quantum_layer`` and ``head``
+(:func:`parameter_split`).
+
+*Cost.*  The layer trains through
+:func:`~hqnn_forge.rydberg.evolve` on every minibatch, and under dephasing
+through the Lindblad solver one sample at a time (``default.mixed`` does not
+batch its state preparation).  ``--quick`` (one fold at ``γ = 0.1 Ω``, 40
+steps, 6 epochs, 2 trials on 2 tuning folds) took 33 to 37 s of wall time
+with them against 4.2 s without (#891, 16 cores), almost all of it each
+trained arm's final fit, 3.5 to 4.0 s, and its tuning, 12 to 13 s, against
+0.13 and 0.41 s for ``D-hybrid``.  A default run has 21 grid points with
+dephasing, 5 times the steps, about 4 times the rows and up to 100 epochs,
+per fold, hence the arms run only when named.
+
 Feature cache
 -------------
 A fixed map has nothing to fit, so its features are a function of the input
-matrix, the map's settings and the code that computes them.  They are
+matrix, the map's settings and the code that computes them.  (The trained
+arms, ``D-hybrid``, ``A-hybrid`` and ``B-hybrid``, have no fixed map and no
+entries.)  They are
 computed once and stored under ``--cache-dir``, keyed by the SHA-256
 (:func:`cache_key`) of five parts:
 
@@ -886,13 +1304,15 @@ computed once and stored under ``--cache-dir``, keyed by the SHA-256
   that :func:`hqnn_forge.experiment.compare_environment` compares, i.e. the
   Python version and implementation, the version of ``hqnn_forge`` and those
   of PennyLane, pennylane-lightning, torch, NumPy, scikit-learn and SciPy
-  (:func:`key_environment`);
+  (:func:`key_environment`), read once while this script is imported, after
+  its imports (:data:`ENVIRONMENT`, #874);
 * ``code``: a SHA-256 over the name and content of every ``*.py`` file of
   the installed ``hqnn_forge`` package and of this script
   (:func:`code_fingerprint`);
 * ``distributions``: the name and version of every installed distribution
-  (:func:`installed_distributions`, #542), read when the cache is built, as
-  the environment is.
+  (:func:`installed_distributions`, #542), read when the environment is
+  (:data:`DISTRIBUTIONS`), and also before the imports
+  (:data:`DISTRIBUTIONS_BEFORE_IMPORTS`, #887).
 
 A later request with the same inputs and settings under the same versions
 and code (another head, another tuning trial, a repeated run) reads the
@@ -922,7 +1342,39 @@ an edit undone before the second digest (a checkout of another branch and
 back while the imports run): both digests hash the files as they were, the
 process may have read the other version.  In a
 process that imported ``hqnn_forge`` before this script (as the tests do),
-the package was read before either digest too.  A package without source
+the package was read before either digest too.  The versions and the
+distributions are read once after the imports, beside the second digest
+(:data:`ENVIRONMENT`, :data:`DISTRIBUTIONS`): an upgrade installed while the
+datasets load or the features are computed does not rename the entries of
+the modules the process has imported (#874).  The distributions are also
+read before the imports, beside the first digest
+(:data:`DISTRIBUTIONS_BEFORE_IMPORTS`; the versions of the environment are
+among them).  An upgrade installed while the imports run makes the two
+readings differ, and a directory is refused with a message that names the
+distributions and ``--no-cache``; ``--prune-cache`` stops with one that says
+why (#887).  The imports do not change ``sys.path``, so the two readings
+look in the same places.  A module imported only during the run is loaded
+from the version installed when the run imports it: those of sympy, mpmath
+and triton, distributions none of whose modules is imported when the
+versions are read (#542), and 331 of torch 2.15, ``torch._dynamo`` among
+them, on top of the torch imported with this script.  The first optimiser
+of a head imports all of them (below torch 2.4,
+``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo``, and with it sympy
+and mpmath, with this script).  So before :meth:`FeatureCache.fetch` stores an entry, it
+reads the distributions again (on the same ``sys.path`` entries,
+:data:`DISTRIBUTIONS_PATH`) when a module was imported since its last look,
+and where the distribution of a module imported since that look (the first
+time, since the import of this script) differs from :data:`DISTRIBUTIONS`,
+it stores nothing and stops the
+run with a message that names it and ``--no-cache`` (#887, #892); the lines
+and entries written before stay.  A module counts by its full name, and
+belongs to the distributions of its top-level name.  An upgrade of a
+distribution none of whose modules is imported after the reading (one that
+is not imported, or one whose modules were all imported with this script)
+is not refused.  In a ``--quick`` run every module imported after the
+script's import comes in between arm A's last entry and arm B's first, so a
+torch upgrade installed before arm B's first entry is refused there, and
+one installed later is not.  A package without source
 files, or with a module that is not source, cannot be fingerprinted and is
 refused; ``--no-cache`` runs there.  Entries of other versions or code stay
 in the directory under their own names until pruned.  ``--prune-cache``
@@ -971,10 +1423,17 @@ a library that is not installed as a distribution, such as a system BLAS
 that a NumPy or torch built from source links against (the wheels bundle
 theirs, which therefore changes with their versions); a change of a
 distribution that keeps its version string (an editable or git install of a
-development version); and an upgrade between the import of this script and
-the moment the cache is built, whose versions are read then while the
-process computes with the modules it has already imported (#874).  Every entry
-therefore also stores the full ``environment()`` it was computed in, and
+development version); an upgrade undone before the second reading or
+before :meth:`FeatureCache.fetch` looks again (installed and uninstalled
+while the imports run, say), which the readings do not tell from no upgrade;
+one of a distribution whose modules were imported before the first reading
+(by a ``.pth`` file at start-up, or in a process that imported them before
+this script, as the tests do); a file of a distribution that the run loads
+other than as a new entry of ``sys.modules`` (a data file, a shared library
+opened with :mod:`ctypes`, a module imported again after its removal from
+``sys.modules``), after an upgrade of that distribution; and a distribution
+on a ``sys.path`` entry added after the import.  Every
+entry therefore also stores the full ``environment()`` it was computed in, and
 each line of an arm with a fixed map records it as ``feature_environment``,
 beside the ``environment`` of the run that wrote the line.  The two differ
 only on a hit from another platform.  The distributions are not on the
@@ -1057,7 +1516,8 @@ What a line records
 point (``geometry``, ``grid_shape`` as ``[rows, cols]`` for a grid and
 ``null`` otherwise, ``v_over_omega``, ``gamma_over_omega``, ``spacing_um``,
 ``omega``, ``omega_t``, ``evolution_time_us`` (the whole pulse, ``T`` or
-``T + t_ramp``), ``n_steps``; all ``null`` for arms C, D and ``D-hybrid``)
+``T + t_ramp``), ``n_steps``; all ``null`` for arms C, D and ``D-hybrid``;
+for ``A-hybrid`` and ``B-hybrid`` their layer's, "Trained pulses")
 and the map's ``get_config()`` (``feature_map``, for a global drive with its
 ``device_violations`` and ``register_violations``, "Device realism",
 with ``--readout-times`` its ``readout_times``, "Readout times", and its
@@ -1092,8 +1552,10 @@ every seed (``seeds``, with jitter also ``jitter_seed``); ``feature_dim``
 ``raw_constant_columns`` (raw column indices only centred in step 2 despite
 nonzero computed variance) and ``feature_constant_columns`` (the analogous
 indices for step 4, empty when that standardisation is off);
-``n_parameters`` (trainable) and ``n_frozen_parameters``; the model's class
-and config; the chosen ``hyperparameters`` and the ``tuning`` candidates
+``n_parameters`` (trainable) and ``n_frozen_parameters``, and for
+``A-hybrid`` and ``B-hybrid`` also ``n_parameters_split`` (``pulse`` and
+``head``, "Trained pulses"), a field the other arms' lines do not have; the
+model's class and config; the chosen ``hyperparameters`` and the ``tuning`` candidates
 with their scores, the analogous ``raw_constant_columns`` and
 ``feature_constant_columns`` per tuning fold, its ``pca`` per tuning fold
 (the tuning folds' fits give the inputs every trial is trained and scored
@@ -1162,6 +1624,7 @@ Usage
     python examples/benchmark_rydberg_features.py --quick
     python examples/benchmark_rydberg_features.py \\
         --dataset positive-control iranian-churn --data-path data/raw --download
+    python examples/benchmark_rydberg_features.py --quick --arms A B C D A-hybrid B-hybrid
 
 ``--quick`` runs the predefined QUICK smoke-test configuration (one fold,
 one small grid point) on the positive control, explicitly selecting
@@ -1169,8 +1632,9 @@ one small grid point) on the positive control, explicitly selecting
 and training options; only ``--out``, ``--cache-dir``, ``--no-cache``,
 ``--seed``, ``--standardise``/``--no-standardise``, ``--max-separation-rows``,
 ``--separation-seed``, ``--geometry``, ``--grid-cols``, the device options
-of "Device realism", ``--omega-t``, ``--readout-times`` and ``--correlations``
-still apply.  With several
+of "Device realism", ``--omega-t``, ``--readout-times``, ``--correlations``
+and ``--arms`` still apply; the last example adds the trained analog arms
+to the four of :data:`DEFAULT_ARMS`.  With several
 geometries it runs the control once per geometry, as above.  ``--quick
 --device aquila --levels L --jitter-samples K`` is one fold of the preset, to
 time a run under it, and ``--quick --readout-times …`` one of several
@@ -1195,12 +1659,13 @@ import numbers
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 import warnings
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, TextIO
@@ -1209,7 +1674,9 @@ from typing import Any, Final, NamedTuple, TextIO
 # and hqnn_forge below (whose modules import PennyLane), and once after them
 # (CODE_SHA256).  So the functions that take it stand between the
 # standard-library imports and the others.  An edit saved while those imports
-# run gives two digests, and FeatureCache refuses a directory (#574).
+# run gives two digests, and FeatureCache refuses a directory (#574).  The
+# installed distributions are read here and after the imports too
+# (DISTRIBUTIONS), for an upgrade installed while they run (#887).
 
 #: Suffixes of modules Python imports without source: their code does not enter
 #: :func:`code_fingerprint`, so a package that holds one is refused.
@@ -1336,6 +1803,55 @@ def _code_before_imports() -> str | None:
 CODE_SHA256_BEFORE_IMPORTS: str | None = _code_before_imports()
 
 
+def _distribution_name(name: str) -> str:
+    """``name`` normalised as PEP 503: lowercase, every run of ``-``, ``_`` and ``.`` one ``-``."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]:
+    """
+    The name and version of every installed distribution, the
+    ``distributions`` part of the cache key (#542).
+
+    Parameters
+    ----------
+    path:
+        Where to look.  Default: ``sys.path``, the distributions this
+        process can import.
+
+    Returns
+    -------
+    dict
+        Normalised name (:func:`_distribution_name`) → version, sorted by
+        name, for every distribution :func:`importlib.metadata.distributions`
+        finds.  Where one name is installed twice, the first on the path
+        counts, as for :func:`importlib.metadata.version`; a distribution
+        without a name in its metadata is left out.  Unlike :func:`key_environment`, nothing
+        is selected: the distributions a feature is computed with are not
+        known in advance (PennyLane computes through autoray; sympy and
+        triton are imported only during a run), so all of them enter, and an
+        upgrade of one that computes nothing (ruff, say) is a miss too.
+    """
+    found = (
+        importlib.metadata.distributions()
+        if path is None
+        else importlib.metadata.distributions(path=list(path))
+    )
+    versions: dict[str, str] = {}
+    for dist in found:
+        name = dist.metadata.get("Name")
+        if name:
+            versions.setdefault(_distribution_name(name), dist.version)
+    return dict(sorted(versions.items()))
+
+
+#: :func:`installed_distributions` before the imports of numpy, torch and
+#: ``hqnn_forge``, the first of the two readings that :data:`DISTRIBUTIONS`
+#: is compared with, as :data:`CODE_SHA256_BEFORE_IMPORTS` is for the code
+#: (#887).
+DISTRIBUTIONS_BEFORE_IMPORTS: Final[dict[str, str]] = installed_distributions()
+
+
 import numpy as np
 import numpy.typing as npt
 import torch
@@ -1349,7 +1865,10 @@ from hqnn_forge.data import (
     load_taiwanese_bankruptcy,
 )
 from hqnn_forge.diagnostics import separation_measures
-from hqnn_forge.encoding import AUTO_BACKPROP_MAX_QUBITS, QuantumEncodingLayer
+from hqnn_forge.encoding import (
+    AUTO_BACKPROP_MAX_QUBITS,
+    QuantumEncodingLayer,
+)
 from hqnn_forge.evaluation import pr_auc
 from hqnn_forge.experiment import COMPARED_VERSIONS, environment, plain_data
 from hqnn_forge.models import (
@@ -1384,8 +1903,23 @@ FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
 RowArray = npt.NDArray[np.intp]
 
+#: The trained analog arms (#891): the pulse of arm A's and of arm B's map trained end to end
+#: with a linear head, at every grid point ("Arms" and *Trained pulses* in the module docstring).
+TRAINED_PULSE_ARMS: tuple[str, ...] = ("A-hybrid", "B-hybrid")
 #: Arms that can be selected with ``--arms``; ``D`` includes the ``D-hybrid`` row.
-ARMS: tuple[str, ...] = ("A", "B", "C", "D")
+ARMS: tuple[str, ...] = ("A", "B", "C", "D", *TRAINED_PULSE_ARMS)
+#: The arms of a run without ``--arms``: those of every run before #891.  The trained analog
+#: arms run only when named (*Trained pulses*, "Cost").
+DEFAULT_ARMS: tuple[str, ...] = ("A", "B", "C", "D")
+#: Arms that build an atom register at every grid point, and with it a Hamiltonian of
+#: :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms at most.
+REGISTER_ARMS: frozenset[str] = frozenset({"A", "B", *TRAINED_PULSE_ARMS})
+#: Arms without interactions, whose lines do not depend on ``V/Ω`` or the geometry: computed once
+#: per ``γ/Ω`` and fold and reused at every other ``V/Ω`` and geometry ("The grid").
+NONINTERACTING_ARMS: tuple[str, ...] = ("B", "B-hybrid")
+#: ``Ω_max/Ω`` of a trained pulse: its untrained segments, at ``Ω_max/2``, are arm A's Ω
+#: (*Trained pulses* in the module docstring).
+PULSE_OMEGA_MAX_RATIO: Final = 2.0
 #: The two heads of every fixed representation.
 HEADS: tuple[str, ...] = ("linear", "mlp")
 #: Datasets by name; the position seeds the dataset's folds, so it is fixed.
@@ -1459,6 +1993,18 @@ DEVICES: dict[str, DeviceLimits] = {"aquila": AQUILA_LIMITS}
 AQUILA_READOUT_ERROR: Final = (0.01, 0.08)
 #: Aquila's shot-to-shot position spread in µm: *Hardware realism* in ``docs/rydberg-model.md``.
 AQUILA_POSITION_JITTER: Final = 0.2
+#: Aquila's RMS shot-to-shot variance in the detuning, in rad/µs (Wurtz et al. 2023, §1.5):
+#: *Hardware realism* in ``docs/rydberg-model.md`` (#889).
+AQUILA_DETUNING_JITTER: Final = 0.18
+#: Aquila's RMS relative Rabi frequency inhomogeneity over the user region (Wurtz et al. 2023,
+#: §1.5), a static pattern: *Hardware realism* in ``docs/rydberg-model.md`` (#889).
+AQUILA_RABI_SPREAD: Final = 0.02
+#: Aquila's RMS relative shot-to-shot variance in the Rabi frequency (Wurtz et al. 2023, §1.5),
+#: a fluctuation of the global Ω: *Hardware realism* in ``docs/rydberg-model.md`` (#896).
+AQUILA_GLOBAL_RABI_JITTER: Final = 0.008
+#: Aquila's RMS detuning inhomogeneity over the user region, in rad/µs (Wurtz et al. 2023,
+#: §1.5), a static pattern: *Hardware realism* in ``docs/rydberg-model.md`` (#897).
+AQUILA_DETUNING_SPREAD: Final = 0.37
 #: Shots per sample of the Aquila preset: "about 100 shots are typical" (*Hardware realism*).
 AQUILA_SHOTS: Final = 100
 #: Segments per edge of the Aquila preset's ramp ("Device realism", *Step counts*): the
@@ -1550,6 +2096,27 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
     * ``readout_error``: ``(0.01, 0.08)``, ground read as excited and
       excited read as ground;
     * ``position_jitter``: ``0.2`` µm;
+    * ``detuning_jitter``: ``0.18`` rad/µs, the "RMS shot-to-shot variance
+      in the detuning" of Aquila's datasheet, and ``rabi_spread``: ``0.02``,
+      its "RMS relative Rabi frequency inhomogeneity over the user region"
+      (Wurtz et al. 2023, §1.5; #889, see "Device realism" in the module
+      docstring for why the preset sets them);
+    * ``global_rabi_jitter``: ``0.008``, its "RMS relative shot-to-shot
+      variance in the Rabi frequency" (§1.5; #896), a fluctuation of the
+      global Ω;
+    * ``detuning_spread``: ``0.37`` rad/µs, its "RMS detuning inhomogeneity
+      over the user region" (§1.5; #897), a static pattern;
+    * ``global_detuning_jitter``: ``0.0`` (#905): no source splits the
+      0.18 rad/µs between the laser and the atoms, so all of it is drawn per
+      atom, and setting it makes ``--global-detuning-jitter`` refused beside
+      the preset; the map neither draws for it nor records it at ``0.0``,
+      so the preset's configs and cache keys are those of before;
+    * ``global_detuning_offset``: ``0.0`` (#906): the "Systematic error in
+      global detuning from specified value", 0.63 rad/µs (§1.5), is given
+      without a sign, so the preset sets no ``δ``, and setting it to ``0.0``
+      makes ``--global-detuning-offset`` refused beside the preset; the map
+      does not record it at ``0.0``, so the preset's configs and cache keys
+      are those of before;
     * ``encoding``: ``"global-drive"`` with ``t_ramp`` the longer of the
       edge at the slew bound, :func:`ramp_at_slew_bound` of Ω and
       ``omega_slew_max`` = 400 rad/µs², and ``min_time_step``, the 0.05 µs
@@ -1581,6 +2148,12 @@ def device_preset(device: str, omega: float) -> dict[str, Any]:
     return {
         "readout_error": AQUILA_READOUT_ERROR,
         "position_jitter": AQUILA_POSITION_JITTER,
+        "detuning_jitter": AQUILA_DETUNING_JITTER,
+        "rabi_spread": AQUILA_RABI_SPREAD,
+        "global_rabi_jitter": AQUILA_GLOBAL_RABI_JITTER,
+        "detuning_spread": AQUILA_DETUNING_SPREAD,
+        "global_detuning_jitter": 0.0,
+        "global_detuning_offset": 0.0,
         "encoding": "global-drive",
         "t_ramp": max(ramp_at_slew_bound(omega, limits.omega_slew_max), limits.min_time_step),
         "n_ramp_segments": AQUILA_RAMP_SEGMENTS,
@@ -1593,20 +2166,26 @@ class Settings:
     """
     Every setting of a run; recorded in each line as ``settings``.
 
-    The counts (``n_atoms``, ``shots``, ``hidden``, ``circuit_layers``,
-    ``n_splits``, ``max_folds``, ``validation_folds``, ``max_epochs``,
-    ``batch_size``, ``patience``, ``n_trials``, ``inner_folds`` and
-    ``max_separation_rows``) are each a :class:`numbers.Integral` other than
-    ``bool`` (a NumPy integer is stored as given), or ``None`` where stated,
-    within the bound given below.  A count whose bound binds only with an arm
-    or with tuning must still be an integer without it (#638).
+    The counts (``n_atoms``, ``n_steps``, ``shots``, ``hidden``,
+    ``circuit_layers``, ``n_splits``, ``max_folds``, ``validation_folds``,
+    ``max_epochs``, ``batch_size``, ``patience``, ``n_trials``,
+    ``inner_folds``, ``n_samples`` and ``max_separation_rows``) and the seeds
+    (``random_state``, ``separation_seed``) are each a
+    :class:`numbers.Integral` other than ``bool`` (a NumPy integer is stored
+    as given), or ``None`` where stated, within the bound given below.  A
+    count whose bound binds only with an arm or with tuning must still be an
+    integer without it (#638); a field used only with some settings, such as
+    ``n_steps`` (``γ > 0``) or ``n_samples`` (the positive control), is
+    checked without them too (#871).
 
     Attributes
     ----------
     n_atoms:
         Atoms ``N >= 1`` of the array: the number of PCA components, of inputs
         and of qubits of arm D.  At most :data:`~hqnn_forge.rydberg.MAX_ATOMS`
-        (10) with arm A or B, the Rydberg maps' limit, and at most
+        (10) with arm A, B, ``A-hybrid`` or ``B-hybrid``, the limit of the
+        Rydberg maps and of :class:`~hqnn_forge.encoding.AnalogRydbergLayer`,
+        and at most
         :data:`~hqnn_forge.encoding.AUTO_BACKPROP_MAX_QUBITS` (12) with arm
         D: both of its circuits run on ``default.qubit`` with backprop, and
         12 qubits is where the library stops choosing that pair for memory.
@@ -1619,7 +2198,10 @@ class Settings:
         every arm, checked by :func:`positive_control` when it is loaded:
         each PCA fit takes the covariance of its ``2^N − 1`` columns.
     omega:
-        Rabi frequency Ω in rad/µs.  Default: the reference ``4π``.
+        Rabi frequency Ω in rad/µs, a finite number ``> 0`` (no ``bool``),
+        as the pulse encodings take it and as :func:`ramp_at_slew_bound`
+        needs it for the edge of :func:`device_preset`.  Default: the
+        reference ``4π``.
     omega_t:
         Pulse area ``ΩT`` in rad, the same at every grid point, a finite
         number ``> 0`` (no ``bool``), stored as a float; ``--omega-t``.
@@ -1629,7 +2211,11 @@ class Settings:
         (*A longer pulse* and the items after it under "Readout times" in the
         module docstring, #810).
     c6:
-        ``C6`` in rad/µs · µm⁶.
+        ``C6`` in rad/µs · µm⁶, a finite number ``> 0`` (no ``bool``).
+        Default :data:`~hqnn_forge.rydberg.DEFAULT_C6`.  The feature map
+        takes any finite ``C6``, but every register's spacing is a multiple
+        of the blockade radius ``(C6/Ω)^(1/6)`` (:func:`spacing`), which
+        needs ``C6 > 0``.
     v_over_omega, gamma_over_omega:
         The values whose product is the grid, each finite; ``V/Ω > 0``,
         ``γ/Ω >= 0``.
@@ -1642,11 +2228,11 @@ class Settings:
         Columns of the grid geometry, ``None`` for the default shape of
         :func:`grid_shape`; only with ``"grid"`` in ``geometries``.
     n_steps:
-        Solver steps of every map with ``γ > 0``: the square pulse's count
-        over the whole pulse ``T``, which a global drive's plateau keeps and
-        its short edge segments scale down (*Step counts* in the module
-        docstring).  Not scaled with ``omega_t``: ``200 · omega_t/π`` keeps
-        the step of the default (#810).
+        Solver steps of every map with ``γ > 0``, ``>= 1``: the square
+        pulse's count over the whole pulse ``T``, which a global drive's
+        plateau keeps and its short edge segments scale down (*Step counts*
+        in the module docstring).  Not scaled with ``omega_t``:
+        ``200 · omega_t/π`` keeps the step of the default (#810).
     shots:
         ``None`` for exact features, or the bitstrings per sample (``>= 1``),
         each feature matrix drawn from a stream of its own ("Measurement" in the
@@ -1660,10 +2246,42 @@ class Settings:
         two floats.  "Device realism" in the module docstring.
     position_jitter, jitter_samples:
         ``σ`` in µm, a finite number ``>= 0`` (default ``0.0``: fixed
-        positions), and ``K``, the number of displaced registers, an integer
-        ``>= 1``, required with ``σ > 0`` and refused with ``σ = 0``, as by
+        positions), and ``K``, the number of realisations, an integer
+        ``>= 1``, required with ``σ > 0``, ``detuning_jitter > 0``,
+        ``global_rabi_jitter > 0`` or ``global_detuning_jitter > 0`` and
+        refused without any, as by
         :class:`~hqnn_forge.rydberg.RydbergFeatureMap`.  The displacements
         are drawn from :func:`jitter_seed`.
+    detuning_jitter, rabi_spread:
+        ``σ_Δ`` in rad/µs and ``s`` (dimensionless), each a finite number
+        ``>= 0`` (default ``0.0``: off), the map's options of the same names
+        (#889): an offset ``σ_Δ w_ki`` of each atom's detuning in each of the
+        ``K`` realisations, and one static pattern ``Ω (1 + s u_i)`` of the
+        atoms' Rabi frequencies, both drawn from :func:`jitter_seed`.
+    global_rabi_jitter:
+        ``s_g`` (dimensionless), a finite number ``>= 0`` (default ``0.0``:
+        off), the map's option of the same name (#896): every atom of
+        realisation ``k`` driven at ``Ω (1 + s u_i)(1 + s_g g_k)``, one
+        ``g_k`` for the array, drawn from :func:`jitter_seed` and averaged
+        over the same ``K`` realisations.
+    detuning_spread:
+        ``σ_s`` in rad/µs, a finite number ``>= 0`` (default ``0.0``: off),
+        the map's option of the same name (#897): one static pattern
+        ``Δ_i + σ_s v_i`` of the atoms' detunings, drawn from
+        :func:`jitter_seed` right after the Rabi-frequency pattern, and not
+        averaged.
+    global_detuning_jitter:
+        ``σ_c`` in rad/µs, a finite number ``>= 0`` (default ``0.0``: off),
+        the map's option of the same name (#905): every atom of realisation
+        ``k`` detuned by ``Δ_i + σ_Δ w_ki + σ_c c_k``, one ``c_k`` for the
+        array, drawn from :func:`jitter_seed` and averaged over the same
+        ``K`` realisations.  ``--device aquila`` sets it to ``0.0``.
+    global_detuning_offset:
+        ``δ`` in rad/µs, a finite number of either sign (no ``bool``;
+        default ``0.0``: off), the map's option of the same name (#906):
+        every atom detuned by ``Δ_i + δ``, one fixed ``δ`` for the array and
+        the run, drawn from nothing, so it needs no ``jitter_samples``.
+        ``--device aquila`` sets it to ``0.0``.
     encoding:
         A value of :data:`ENCODINGS`: ``"square"`` (default,
         :class:`~hqnn_forge.rydberg.PulseEncoding`) or ``"global-drive"``
@@ -1711,15 +2329,23 @@ class Settings:
         a block of ``N + N(N−1)/2`` ("Pair correlations" in the module
         docstring).  A ``bool``, as the map takes it.
     arms:
-        A subset of :data:`ARMS`.
+        A non-empty subset of :data:`ARMS`.  Default :data:`DEFAULT_ARMS`,
+        ``("A", "B", "C", "D")``: the trained analog arms ``A-hybrid`` and
+        ``B-hybrid`` run only when named (*Trained pulses* in the module
+        docstring).
     hidden:
         Hidden width of the MLP head, ``>= 1``.
     standardise:
-        Whether every head except ``D-hybrid``'s sees its features
-        standardised on the fold's real training rows (step 4 of the
-        module docstring) or as the map returns them.  Default ``True``.
+        Whether every head except those of ``D-hybrid``, ``A-hybrid`` and
+        ``B-hybrid`` sees its features standardised on the fold's real
+        training rows (step 4 of the module docstring) or as the map returns
+        them.  Default ``True``.
     circuit_layers:
-        Variational layers of arm D's circuit, ``>= 1`` with arm D.
+        Variational layers of arm D's circuit, ``>= 1`` with arm D, and the
+        pulse segments ``K`` of ``A-hybrid`` and ``B-hybrid``, ``>= 1`` with
+        them: the ``n_layers`` of ``D-hybrid``'s classifier, which
+        ``HybridBinaryClassifier(encoding_type="analog")`` reads as its
+        segments (*Trained pulses* in the module docstring).
     n_splits, max_folds:
         Outer folds, ``>= 2``, and how many of them are run, in
         ``[1, n_splits]`` (``None``: all).
@@ -1740,20 +2366,22 @@ class Settings:
         ``>= 2`` with ``n_trials >= 1``, and its search space; its values are
         held to the bounds above.
     n_samples:
-        Samples of the positive control.
+        Samples of the positive control, ``>= 1``.
     drop_duplicates:
         Load Iranian Churn without the 300 rows that repeat an earlier one
         (``Data`` in the module docstring).  No effect on the other
         datasets.  Default ``False``, the file as published.
     random_state:
-        Root seed of every split, draw, initialisation and batch order.
+        Root seed of every split, draw, initialisation and batch order,
+        ``>= 0``, as :class:`numpy.random.SeedSequence` takes it.
     max_separation_rows:
         Maximum rows used to compute separation measures (pairwise distances
         and linear kernel), an integer ``>= 3``, or ``None`` to use all rows.
         Default 2000.  ``--max-separation-rows 0`` is ``None``.
     separation_seed:
         Seed for the class-stratified subsample draw when eligible rows
-        exceed ``max_separation_rows``. Default 0.
+        exceed ``max_separation_rows``, ``>= 0``, as
+        :func:`numpy.random.default_rng` takes it. Default 0.
     """
 
     n_atoms: int = 4
@@ -1769,6 +2397,12 @@ class Settings:
     readout_error: tuple[float, float] | None = None
     position_jitter: float = 0.0
     jitter_samples: int | None = None
+    detuning_jitter: float = 0.0
+    rabi_spread: float = 0.0
+    global_rabi_jitter: float = 0.0
+    detuning_spread: float = 0.0
+    global_detuning_jitter: float = 0.0
+    global_detuning_offset: float = 0.0
     encoding: str = "square"
     levels: int | str | None = None
     t_ramp: float | None = None
@@ -1776,7 +2410,7 @@ class Settings:
     device: str | None = None
     readout_times: tuple[float, ...] | None = None
     correlations: bool = False
-    arms: tuple[str, ...] = ARMS
+    arms: tuple[str, ...] = DEFAULT_ARMS
     hidden: int = 8
     standardise: bool = True
     circuit_layers: int = 2
@@ -1800,16 +2434,29 @@ class Settings:
     separation_seed: int = 0
 
     def __post_init__(self) -> None:
-        # First: T = omega_t / omega enters the checks of the ramp and the readout times.
+        # First: T = omega_t / omega enters the checks of the ramp and the readout times, and
+        # omega the device preset's edge (#871).
         if not _positive_real(self.omega_t):
             raise ValueError(
                 f"omega_t, the pulse area ΩT, must be a finite number > 0 (rad); "
                 f"got {self.omega_t!r}."
             )
         object.__setattr__(self, "omega_t", float(self.omega_t))
+        if not _positive_real(self.omega):
+            raise ValueError(
+                f"omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); "
+                f"got {self.omega!r}."
+            )
+        # > 0, not only finite as the feature map takes it: every register's spacing is the
+        # blockade radius (C6/Ω)^(1/6) scaled by (V/Ω)^(-1/6) (spacing), which needs C6 > 0.
+        if not _positive_real(self.c6):
+            raise ValueError(
+                f"c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); "
+                f"got {self.c6!r}."
+            )
         # The limit of the Rydberg maps, arm D's register and arm D's depth bind only where
         # those arms run.
-        bounds = [MAX_ATOMS] if {"A", "B"} & set(self.arms) else []
+        bounds = [MAX_ATOMS] if REGISTER_ARMS & set(self.arms) else []
         if "D" in self.arms:
             bounds.append(AUTO_BACKPROP_MAX_QUBITS)
         # A count is a numbers.Integral, not a bool (#638): NaN and floats fail the type check,
@@ -1817,20 +2464,25 @@ class Settings:
         # an arm or with tuning leaves the type check in place.
         if not _positive_integer(self.n_atoms) or (bounds and self.n_atoms > min(bounds)):
             raise ValueError(
-                f"n_atoms must be >= 1, <= {MAX_ATOMS} with arm A or B and "
-                f"<= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms!r}."
+                f"n_atoms must be >= 1, <= {MAX_ATOMS} with arm A or B (or A-hybrid or "
+                f"B-hybrid) and <= {AUTO_BACKPROP_MAX_QUBITS} with arm D; got {self.n_atoms!r}."
             )
         if self.shots is not None and not _positive_integer(self.shots):
             raise ValueError(f"shots must be >= 1 or None; got {self.shots!r}.")
+        # Also without a grid point of γ > 0, where the feature map would check it (#871).
+        if not _positive_integer(self.n_steps):
+            raise ValueError(f"n_steps must be >= 1; got {self.n_steps!r}.")
         if not isinstance(self.correlations, bool):
             # A TypeError, as the map raises it; named before any dataset is loaded.
             raise TypeError(f"correlations must be a bool; got {self.correlations!r}.")
         if not _positive_integer(self.hidden):
             raise ValueError(f"hidden must be >= 1; got {self.hidden!r}.")
+        # Arm D's depth, and the pulse segments of the trained analog arms (Trained pulses).
         layers = self.circuit_layers
-        if not _integer(layers) or ("D" in self.arms and layers < 1):
+        if not _integer(layers) or ({"D", *TRAINED_PULSE_ARMS} & set(self.arms) and layers < 1):
             raise ValueError(
-                f"circuit_layers must be an integer, >= 1 with arm D; got {layers!r}."
+                f"circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; "
+                f"got {layers!r}."
             )
         # Also where tuning overrides them: a refused default should not depend on --trials.
         defaults = self.defaults
@@ -1865,8 +2517,8 @@ class Settings:
                 f"grid_cols is the shape of the grid geometry; got grid_cols={self.grid_cols} "
                 f"with geometries {self.geometries}."
             )
-        # Like the atom limits, the shapes bind only where a Rydberg map is built.
-        if {"A", "B"} & set(self.arms):
+        # Like the atom limits, the shapes bind only where a register is built.
+        if REGISTER_ARMS & set(self.arms):
             if "ring" in geometries and self.n_atoms < 3:
                 raise ValueError(
                     f"the ring geometry needs n_atoms >= 3 (a ring of {self.n_atoms} is a "
@@ -1916,6 +2568,16 @@ class Settings:
                 f"max_separation_rows must be an integer >= {MIN_SEPARATION_ROWS} or None; "
                 f"got {rows!r}."
             )
+        # Each is otherwise checked only where it is used (#871): n_samples when the positive
+        # control is drawn, a seed where a SeedSequence or a generator is made from it.
+        if not _positive_integer(self.n_samples):
+            raise ValueError(f"n_samples must be >= 1; got {self.n_samples!r}.")
+        for name, seed in (
+            ("random_state", self.random_state),
+            ("separation_seed", self.separation_seed),
+        ):
+            if not (_integer(seed) and seed >= 0):
+                raise ValueError(f"{name} must be an integer >= 0; got {seed!r}.")
         self._check_realism()
 
     def _check_realism(self) -> None:
@@ -1930,24 +2592,60 @@ class Settings:
         tuple of two floats.
         """
         object.__setattr__(self, "readout_error", validate_readout_error(self.readout_error))
-        sigma = self.position_jitter
-        if not (
-            isinstance(sigma, numbers.Real)
-            and not isinstance(sigma, bool)
-            and math.isfinite(sigma)
-            and sigma >= 0
+        for name, unit in (
+            ("position_jitter", "µm"),
+            ("detuning_jitter", "rad/µs"),
+            ("rabi_spread", "dimensionless"),
+            ("global_rabi_jitter", "dimensionless"),
+            ("detuning_spread", "rad/µs"),
+            ("global_detuning_jitter", "rad/µs"),
         ):
-            raise ValueError(f"position_jitter must be a finite number >= 0 (µm); got {sigma!r}.")
-        count = self.jitter_samples
-        if sigma == 0 and count is not None:
+            value = getattr(self, name)
+            if not (
+                isinstance(value, numbers.Real)
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and float(value) >= 0
+            ):
+                raise ValueError(f"{name} must be a finite number >= 0 ({unit}); got {value!r}.")
+        # Either sign (#906): a fixed error of the global detuning whose sign no source gives.
+        offset = self.global_detuning_offset
+        if not (
+            isinstance(offset, numbers.Real)
+            and not isinstance(offset, bool)
+            and math.isfinite(offset)
+        ):
             raise ValueError(
-                f"jitter_samples is the number of displaced registers of the position jitter; "
-                f"got jitter_samples={count!r} with position_jitter={sigma!r}."
+                f"global_detuning_offset must be a finite number (rad/µs); got {offset!r}."
             )
-        if sigma > 0 and count is None:
+        sigma = self.position_jitter
+        delta_sigma = self.detuning_jitter
+        fluctuation = self.global_rabi_jitter
+        common = self.global_detuning_jitter
+        count = self.jitter_samples
+        averaged = [
+            name
+            for name, value in (
+                ("position_jitter", sigma),
+                ("detuning_jitter", delta_sigma),
+                ("global_rabi_jitter", fluctuation),
+                ("global_detuning_jitter", common),
+            )
+            if value > 0
+        ]
+        if not averaged and count is not None:
             raise ValueError(
-                f"jitter_samples is required with position_jitter > 0: no number of displaced "
-                f"registers is assumed; got position_jitter={sigma!r} without it."
+                f"jitter_samples is the number of realisations of the position jitter, the "
+                f"detuning jitter, the global Rabi-frequency jitter and the global detuning "
+                f"jitter; got jitter_samples={count!r} with position_jitter={sigma!r}, "
+                f"detuning_jitter={delta_sigma!r}, global_rabi_jitter={fluctuation!r} and "
+                f"global_detuning_jitter={common!r}."
+            )
+        if averaged and count is None:
+            option = averaged[0]
+            raise ValueError(
+                f"jitter_samples is required with {option} > 0: no number of realisations is "
+                f"assumed; got {option}={getattr(self, option)!r} without it."
             )
         if count is not None and not _positive_integer(count):
             raise ValueError(f"jitter_samples must be an integer >= 1; got {count!r}.")
@@ -2628,7 +3326,9 @@ def run_seeds(random_state: int) -> dict[str, int]:
 
 def jitter_seed(random_state: int) -> int:
     """
-    The seed of the position jitter's displacements: a fourth seed of the run.
+    The seed of the map's draws (displacements, detuning offsets, Rabi-frequency
+    pattern, global Rabi-frequency factors, detuning pattern, common detuning offsets): a
+    fourth seed of the run.
 
     The fourth child of the seed sequence ``[random_state, 2^16]`` whose first
     three children are :func:`run_seeds`: ``spawn`` numbers its children
@@ -3110,8 +3810,21 @@ def feature_map(
     ``γ = (γ/Ω) · Ω``.  ``n_steps`` is passed only with ``γ > 0``.  With
     ``settings.readout_error`` the map reads through it, and with
     ``settings.position_jitter`` it averages ``settings.jitter_samples``
-    displaced registers drawn from :func:`jitter_seed` of the run; without
-    them the map is the one of every run before #775, argument for argument.
+    displaced registers drawn from :func:`jitter_seed` of the run, with
+    ``settings.detuning_jitter`` the same number of detuning offsets (the
+    same realisations), and with ``settings.rabi_spread`` it drives the atoms
+    at one static pattern of Rabi frequencies, from the same seed (#889);
+    with ``settings.global_rabi_jitter`` it scales the Ω of every atom of
+    each of the same realisations by ``1 + s_g g_k`` (#896); with
+    ``settings.detuning_spread`` it offsets the atoms' detunings by one static
+    pattern ``σ_s v_i``, from the same seed (#897); with
+    ``settings.global_detuning_jitter`` it offsets the detuning of every atom
+    of each of the same realisations by ``σ_c c_k`` (#905); with
+    ``settings.global_detuning_offset`` it adds the fixed ``δ`` to every
+    atom's detuning, which draws nothing and so is passed without the seed
+    when it is the only option (#906); without them the map is the one of
+    every run before #775, argument for argument (a map without the options
+    of #889, #896, #897, #905 and #906 is passed none of them).
     With ``settings.readout_times`` it reads at each of them (#804); without,
     ``readout_times=None``, which its ``get_config()`` leaves out, is the map
     of before #805.  ``correlations`` is ``settings.correlations`` (#820),
@@ -3121,15 +3834,25 @@ def feature_map(
     readout times and correlations, the jitter seed included.
     """
     gamma = gamma_over_omega * settings.omega
-    jitter: dict[str, Any] = (
-        {}
-        if settings.position_jitter == 0
-        else {
-            "position_jitter": settings.position_jitter,
-            "jitter_samples": settings.jitter_samples,
-            "jitter_seed": jitter_seed(settings.random_state),
-        }
-    )
+    jitter: dict[str, Any] = {}
+    if settings.position_jitter > 0:
+        jitter["position_jitter"] = settings.position_jitter
+    if settings.detuning_jitter > 0:
+        jitter["detuning_jitter"] = settings.detuning_jitter
+    if settings.rabi_spread > 0:
+        jitter["rabi_spread"] = settings.rabi_spread
+    if settings.global_rabi_jitter > 0:
+        jitter["global_rabi_jitter"] = settings.global_rabi_jitter
+    if settings.detuning_spread > 0:
+        jitter["detuning_spread"] = settings.detuning_spread
+    if settings.global_detuning_jitter > 0:
+        jitter["global_detuning_jitter"] = settings.global_detuning_jitter
+    if jitter:
+        jitter["jitter_samples"] = settings.jitter_samples
+        jitter["jitter_seed"] = jitter_seed(settings.random_state)
+    # After the seed: the offset draws nothing, and the map refuses a seed with it alone.
+    if settings.global_detuning_offset != 0:
+        jitter["global_detuning_offset"] = settings.global_detuning_offset
     return RydbergFeatureMap(
         atom_register(settings, geometry, v_over_omega),
         pulse_encoding(settings),
@@ -3229,6 +3952,138 @@ def frozen_circuit(
     return layer
 
 
+def trained_pulse(
+    settings: Settings,
+    v_over_omega: float,
+    gamma_over_omega: float,
+    *,
+    interactions: bool,
+    geometry: str = "chain",
+) -> dict[str, Any]:
+    """
+    The :class:`~hqnn_forge.encoding.AnalogRydbergLayer` of a trained analog arm at a grid point.
+
+    ``A-hybrid`` with ``interactions=True``, ``B-hybrid`` without (#891),
+    whose model :func:`build_model` builds as ``HybridBinaryClassifier`` with
+    ``encoding_type="analog"`` and these settings (#902).  Units: ħ = 1, Ω,
+    Δ, γ and ``C6/r⁶`` in rad/µs, lengths in µm, times in µs.  Arm A's map
+    at the grid point (:func:`feature_map`, the square pulse of
+    :func:`pulse_encoding`) evolves for ``T = ΩT/Ω`` under::
+
+        H(x) = Ω/2 Σ_i X_i − Σ_i Δ_max σ(x_i) n_i + Σ_{i<j} V_ij n_i n_j,
+        V_ij = C6/|r_i − r_j|⁶,        Δ_max = √3 Ω
+
+    and the layer's segment ``k`` of ``K``, each lasting τ, under::
+
+        H_k(x) = Ω_k/2 Σ_i (cos φ_k X_i − sin φ_k Y_i) − Σ_i (Δ_k + δ_max σ(x_i)) n_i
+                 + Σ_{i<j} V_ij n_i n_j,
+        Ω_k = Ω_max σ(u_k),        Δ_k = Δ_glob,max tanh(v_k),        φ_k = w_k
+
+    with the same sign conventions (``−Δ n``: a positive detuning lowers
+    ``|r⟩``; ``docs/rydberg-model.md``) and the raw pulse ``(u_k, v_k, w_k)``
+    trained.  The arguments, each from the quantity arm A's map is built
+    from at the grid point:
+
+    * ``register``: :func:`atom_register` of ``geometry`` and ``V/Ω``, arm
+      A's, nearest neighbours ``a = R_b (V/Ω)^(−1/6)`` µm apart with
+      ``R_b = (C6/Ω)^(1/6)`` (:func:`spacing`);
+    * ``c6``: ``settings.c6``, rad/µs · µm⁶, arm A's;
+    * ``gamma``: ``γ = (γ/Ω) · Ω`` rad/µs, arm A's dephasing rate of every
+      atom (``L_i = √γ n_i``);
+    * ``local_detuning_max``: ``δ_max = Δ_max = √3 Ω`` rad/µs, the bound of
+      arm A's square pulse (``PulseEncoding.delta_max``), so that input
+      ``x_i`` sets the same detuning ``δ_max σ(x_i)`` of atom ``i`` as in arm
+      A; the inputs are those of arm A, not standardised (as ``D-hybrid``'s);
+    * ``n_segments``: ``K = settings.circuit_layers``, the ``n_layers`` of
+      ``D-hybrid``'s classifier;
+    * ``segment_duration``: ``τ = T/K`` µs, so the pulse lasts ``Kτ = T``,
+      arm A's;
+    * ``omega_max``: ``Ω_max = 2Ω`` rad/µs (:data:`PULSE_OMEGA_MAX_RATIO`);
+    * ``detuning_max``: ``Δ_glob,max = √3 Ω_max = 2√3 Ω`` rad/µs, the layer's
+      own rule for its ``omega_max``;
+    * ``n_steps``: with ``γ > 0``, ``ceil(n_steps/K)`` splitting steps per
+      segment, so no step is longer than arm A's ``T/n_steps``; ``None`` at
+      ``γ = 0``, where the evolution is exact.
+
+    **The untrained layer is arm A's map.**  Its raw pulse starts at 0 (the
+    classifier's start for the analog encoding, whatever ``init_seed``):
+    ``Ω_k = Ω_max σ(0) = Ω``,
+    ``Δ_k = 0`` and ``φ_k = 0``, so ``H_k(x) = H(x)`` in every segment.  At
+    ``γ = 0`` the ``K`` propagators then compose to
+    ``(e^(−iHτ))^K = e^(−iHT)``, arm A's; with ``γ > 0`` and ``K`` dividing
+    ``n_steps`` each segment takes ``n_steps/K`` steps of
+    ``τ/(n_steps/K) = T/n_steps``, arm A's step, and chaining the segments
+    through ``rho0`` repeats arm A's splitting step for step.  Its readout is
+    ``⟨Z_i⟩ = 1 − 2 ⟨n_i⟩``, with ``⟨n_i⟩`` arm A's feature ``i``.  Training
+    starts from arm A's map; without interactions, from arm B's.
+
+    Returns
+    -------
+    dict
+        The keyword arguments of ``AnalogRydbergLayer``, ``register`` an
+        :class:`~hqnn_forge.rydberg.AtomRegister`; :func:`pulse_config` gives
+        them as plain data.  ``HybridBinaryClassifier`` takes them under the
+        same names but ``register`` (its ``atom_register``) and ``n_segments``
+        (its ``n_layers``), and builds the layer of ``n_qubits`` atoms from
+        its own ``n_qubits``.
+    """
+    square = PulseEncoding(settings.n_atoms, omega=settings.omega, t=settings.evolution_time)
+    segments = settings.circuit_layers
+    omega_max = PULSE_OMEGA_MAX_RATIO * settings.omega
+    gamma = gamma_over_omega * settings.omega  # the expression of feature_map
+    return {
+        "n_qubits": settings.n_atoms,
+        "n_segments": segments,
+        "register": atom_register(settings, geometry, v_over_omega),
+        "c6": settings.c6,
+        "interactions": interactions,
+        "omega_max": omega_max,
+        "detuning_max": math.sqrt(3.0) * omega_max,
+        "local_detuning_max": square.delta_max,
+        "segment_duration": square.t / segments,
+        "gamma": gamma,
+        "n_steps": math.ceil(settings.n_steps / segments) if gamma > 0 else None,
+    }
+
+
+def pulse_config(options: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    :func:`trained_pulse` as plain data: the register as its positions, ``[x, y]`` per atom in µm.
+
+    Recorded as ``feature_map["config"]`` of the lines of ``A-hybrid`` and
+    ``B-hybrid``, with ``readout`` ``"all"``.
+    """
+    return {
+        **options,
+        "register": options["register"].positions.tolist(),
+        "readout": "all",
+    }
+
+
+def parameter_split(model: HybridBinaryClassifier) -> dict[str, int]:
+    """
+    The trainable parameters of a trained arm's model by part: ``{"pulse": 3K, "head": N + 1}``.
+
+    Counted on the classifier's two parts, ``quantum_layer`` (the raw pulse
+    ``(u_k, v_k, w_k)`` of each of the ``K`` segments) and ``head`` (``N``
+    weights and a bias); without a classical encoder their sum is
+    :meth:`~hqnn_forge.models.HybridBinaryClassifier.count_parameters`, which
+    is checked.  Recorded as a line's ``n_parameters_split`` (*Trained
+    pulses* in the module docstring).
+    """
+    split = {
+        "pulse": sum(p.numel() for p in model.quantum_layer.parameters() if p.requires_grad),
+        "head": sum(p.numel() for p in model.head.parameters() if p.requires_grad),
+    }
+    if sum(split.values()) != model.count_parameters():
+        raise ValueError(
+            f"the model has {model.count_parameters()} trainable parameters, "
+            f"{sum(split.values())} of them in its quantum layer and head; "
+            "a trained arm's model has no others."
+        )
+    return split
+
+
 @dataclass(frozen=True)
 class Representation:
     """
@@ -3238,8 +4093,9 @@ class Representation:
     ----------
     arm, kind:
         ``"A"``/``"rydberg"``, ``"B"``/``"rydberg-noninteracting"``,
-        ``"C"``/``"inputs"``, ``"D"``/``"frozen-circuit"`` or
-        ``"D-hybrid"``/``"inputs"``.
+        ``"C"``/``"inputs"``, ``"D"``/``"frozen-circuit"``,
+        ``"D-hybrid"``/``"inputs"``, or ``"A-hybrid"``/``"inputs"`` and
+        ``"B-hybrid"``/``"inputs"``: a trained arm's model takes the inputs.
     heads:
         The models trained on it.
     v_over_omega, gamma_over_omega:
@@ -3252,7 +4108,9 @@ class Representation:
         ``get_config()`` (or arm D's circuit settings) with the shots, and
         with shots the run's ``shot_seed`` and ``"shot_stream"``, from which
         each matrix's stream is seeded (:func:`shot_stream_seed`).  ``None``
-        for the inputs themselves.
+        for the inputs themselves.  For ``A-hybrid`` and ``B-hybrid`` the
+        layer's settings (:func:`pulse_config`), which nothing is cached
+        under: they have no ``compute``.
     compute:
         Inputs ``(n, N)`` to features ``(n, d)``, float64; ``None`` for the
         inputs themselves.
@@ -3261,7 +4119,13 @@ class Representation:
     standardise:
         Whether the heads see the features standardised (step 4 of the
         module docstring) when ``Settings.standardise`` is on.  ``False``
-        for ``D-hybrid``, whose inputs are its circuit's rotation angles.
+        for ``D-hybrid``, whose inputs are its circuit's rotation angles,
+        and for ``A-hybrid`` and ``B-hybrid``, whose inputs set the local
+        detunings as in arm A.
+    layer:
+        The :func:`trained_pulse` of ``A-hybrid`` and ``B-hybrid``, from
+        which :func:`build_model` builds their ``HybridBinaryClassifier``;
+        ``None`` for the other arms.
     """
 
     arm: str
@@ -3275,6 +4139,7 @@ class Representation:
     compute: Callable[[FloatArray], FloatArray] | None = None
     n_frozen_parameters: int = 0
     standardise: bool = True
+    layer: Mapping[str, Any] | None = None
 
 
 def _rydberg_representation(
@@ -3402,11 +4267,32 @@ def _circuit_representation(
     )
 
 
+def _pulse_representation(
+    settings: Settings, arm: str, v: float, gamma: float, geometry: str = "chain"
+) -> Representation:
+    """``A-hybrid`` or ``B-hybrid`` at one grid point: :func:`trained_pulse`, nothing to cache."""
+    layer = trained_pulse(settings, v, gamma, interactions=arm == "A-hybrid", geometry=geometry)
+    return Representation(
+        arm=arm,
+        kind="inputs",
+        heads=("hybrid",),
+        v_over_omega=v,
+        gamma_over_omega=gamma,
+        geometry=geometry,
+        grid_shape=settings.grid_shape if geometry == "grid" else None,
+        config={"feature_map": "AnalogRydbergLayer", "config": pulse_config(layer)},
+        standardise=False,
+        layer=layer,
+    )
+
+
 def representations(settings: Settings) -> list[Representation]:
     """
     Every representation of a run, in output order: A and B at each grid
     point of each geometry (geometry varying slowest), then C, D and
-    D-hybrid, as far as ``settings.arms`` selects them.
+    D-hybrid, then ``A-hybrid`` and ``B-hybrid`` at each grid point of each
+    geometry, as far as ``settings.arms`` selects them.  The trained analog
+    arms come last, so the lines of the other arms keep their order.
     """
     seeds = run_seeds(settings.random_state)
     result: list[Representation] = []
@@ -3426,6 +4312,11 @@ def representations(settings: Settings) -> list[Representation]:
         result.append(
             Representation(arm="D-hybrid", kind="inputs", heads=("hybrid",), standardise=False)
         )
+    for geometry in settings.geometries:
+        for v, gamma in grid(settings):
+            for arm in TRAINED_PULSE_ARMS:
+                if arm in settings.arms:
+                    result.append(_pulse_representation(settings, arm, v, gamma, geometry))
     return result
 
 
@@ -3446,44 +4337,6 @@ def key_environment(env: Mapping[str, Any]) -> dict[str, Any]:
     return {key: env[key] for key in (*COMPARED_VERSIONS, "packages")}
 
 
-def installed_distributions(path: Sequence[str] | None = None) -> dict[str, str]:
-    """
-    The name and version of every installed distribution, the
-    ``distributions`` part of the cache key (#542).
-
-    Parameters
-    ----------
-    path:
-        Where to look.  Default: ``sys.path``, the distributions this
-        process can import.
-
-    Returns
-    -------
-    dict
-        Normalised name (lowercase, every run of ``-``, ``_`` and ``.`` one
-        ``-``, as PEP 503) → version, sorted by name, for every distribution
-        :func:`importlib.metadata.distributions` finds.  Where one name is
-        installed twice, the first on the path counts, as for
-        :func:`importlib.metadata.version`; a distribution without a name in
-        its metadata is left out.  Unlike :func:`key_environment`, nothing
-        is selected: the distributions a feature is computed with are not
-        known in advance (PennyLane computes through autoray; sympy and
-        triton are imported only during a run), so all of them enter, and an
-        upgrade of one that computes nothing (ruff, say) is a miss too.
-    """
-    found = (
-        importlib.metadata.distributions()
-        if path is None
-        else importlib.metadata.distributions(path=list(path))
-    )
-    versions: dict[str, str] = {}
-    for dist in found:
-        name = dist.metadata.get("Name")
-        if name:
-            versions.setdefault(re.sub(r"[-_.]+", "-", name).lower(), dist.version)
-    return dict(sorted(versions.items()))
-
-
 def _code_at_import() -> str | None:
     """:func:`code_fingerprint` of the files as they are now, or ``None`` where it cannot be had."""
     try:
@@ -3500,6 +4353,68 @@ def _code_at_import() -> str | None:
 #: :class:`FeatureCache` then refuses a directory (#574), as it does where
 #: this is ``None``: the code cannot be fingerprinted.
 CODE_SHA256: str | None = _code_at_import()
+
+#: The :func:`hqnn_forge.experiment.environment` of this process, read once
+#: while this script is imported, after the imports and beside
+#: :data:`CODE_SHA256`: the versions of the modules the process has imported
+#: and computes with.  :mod:`importlib.metadata` reads the ``*.dist-info`` on
+#: disk at the time of the call, so a reading when the cache is built would
+#: see an upgrade installed in between (while the datasets load) and name the
+#: entries of the old modules after the new versions (#874).
+ENVIRONMENT: Final[dict[str, Any]] = plain_data(environment())
+
+#: The entries of ``sys.path`` that :data:`DISTRIBUTIONS` is read on: those
+#: of this process after the imports.  A later reading for the comparison of
+#: :meth:`FeatureCache.fetch` looks there again, not on entries added since
+#: (``import setuptools`` adds the directory of the distributions it vendors).
+DISTRIBUTIONS_PATH: Final[tuple[str, ...]] = tuple(sys.path)
+
+#: :func:`installed_distributions` of this process, read once while this
+#: script is imported, beside :data:`ENVIRONMENT` and for the same reason
+#: (#874).  An upgrade installed while the imports run makes it differ from
+#: :data:`DISTRIBUTIONS_BEFORE_IMPORTS`, and :class:`FeatureCache` then
+#: refuses a directory (#887).  The versions of :data:`ENVIRONMENT` are among
+#: these (``hqnn_forge``'s is that of the distribution ``hqnn-forge``, read
+#: when the package is imported), so the comparison covers them too.
+DISTRIBUTIONS: Final[dict[str, str]] = installed_distributions(DISTRIBUTIONS_PATH)
+
+#: The full names of the modules imported when :data:`DISTRIBUTIONS` is read,
+#: submodules included (``torch.nn`` as well as ``torch``).  A module not
+#: among them is imported, if at all, during the run, after the versions were
+#: read: those of sympy, mpmath and triton, and 331 of torch 2.15,
+#: ``torch._dynamo`` among them, by the first optimiser of a head (below
+#: torch 2.4, ``hqnn_forge.rydberg.lindblad`` imports ``torch._dynamo``, and
+#: with it sympy and mpmath, with this script).  :meth:`FeatureCache.fetch`
+#: refuses to store features where such a module was imported since its last
+#: check and its distribution differs from :data:`DISTRIBUTIONS` (#887), also
+#: where the distribution was imported with the script (#892).
+MODULES_AT_IMPORT: Final[frozenset[str]] = frozenset(sys.modules.copy())
+
+
+def _version_changes(
+    before: Mapping[str, str],
+    after: Mapping[str, str],
+    names: Iterable[str],
+    when: tuple[str, str],
+) -> str:
+    """
+    ``"<name>: <version> <when[0]>, <version> <when[1]>"`` for each of
+    ``names`` in sorted order, joined by ``"; "``; a version missing from
+    ``before`` or ``after`` reads ``not installed``.
+    """
+
+    def text(version: str | None) -> str:
+        return "not installed" if version is None else version
+
+    return "; ".join(
+        f"{name}: {text(before.get(name))} {when[0]}, {text(after.get(name))} {when[1]}"
+        for name in sorted(names)
+    )
+
+
+def _changed(before: Mapping[str, str], after: Mapping[str, str]) -> set[str]:
+    """The names whose version differs between two readings, or that only one of them has."""
+    return {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
 
 
 def cache_key(
@@ -3716,12 +4631,15 @@ class FeatureCache:
         Where the entries are; created if missing.
     env:
         The environment of the features computed through this cache.
-        Default: :func:`hqnn_forge.experiment.environment` of the running
-        process.
+        Default: :data:`ENVIRONMENT`, read once when this script was
+        imported: the process computes with the modules it has imported,
+        whatever is installed afterwards (#874).
     distributions:
         The installed distributions, name → version.  Default:
-        :func:`installed_distributions` of the running process, read here,
-        when ``env`` is.
+        :data:`DISTRIBUTIONS`, read once when this script was imported, as
+        ``env`` is.  Where either default is taken, the versions read at the
+        import are checked: here against :data:`DISTRIBUTIONS_BEFORE_IMPORTS`,
+        and by :meth:`fetch` against those installed when it stores an entry.
     code_sha256:
         The code digest.  Default: :data:`CODE_SHA256`, read once when this
         script was imported: the process computes with the code it has
@@ -3737,7 +4655,13 @@ class FeatureCache:
         ``None``) and can be now: a digest read that late is not used.  Also
         if they changed while the script imported its dependencies
         (:data:`CODE_SHA256_BEFORE_IMPORTS` differs from :data:`CODE_SHA256`,
-        #574).  None of these applies to a ``code_sha256`` given here.
+        #574).  None of these applies to a ``code_sha256`` given here.  Also
+        with a directory, if a distribution was installed, upgraded or removed
+        while the script imported its dependencies
+        (:data:`DISTRIBUTIONS_BEFORE_IMPORTS` differs from
+        :data:`DISTRIBUTIONS`, #887): the process may compute with either
+        version.  The message names each such distribution with both versions.
+        This does not apply where ``env`` and ``distributions`` are both given.
     """
 
     def __init__(
@@ -3749,11 +4673,15 @@ class FeatureCache:
         code_sha256: str | None = None,
     ) -> None:
         self.directory = None if directory is None else Path(directory)
-        self.environment: dict[str, Any] = plain_data(environment() if env is None else env)
+        self.environment: dict[str, Any] = plain_data(ENVIRONMENT if env is None else env)
         self.distributions: dict[str, Any] = plain_data(
-            installed_distributions() if distributions is None else distributions
+            DISTRIBUTIONS if distributions is None else distributions
         )
         self.code_sha256 = code_sha256
+        # the versions read at the import name the entries: they are checked (#887)
+        self._read_at_import = env is None or distributions is None
+        # modules whose distributions fetch has found unchanged since the import
+        self._checked_modules: set[str] = set(MODULES_AT_IMPORT)
         if self.directory is not None:
             if self.code_sha256 is None:
                 if CODE_SHA256 is None:
@@ -3785,6 +4713,21 @@ class FeatureCache:
                         "(cache_dir=None)."
                     )
                 self.code_sha256 = CODE_SHA256
+            if self._read_at_import and DISTRIBUTIONS_BEFORE_IMPORTS != DISTRIBUTIONS:
+                # an upgrade installed while the imports ran: the process may compute with
+                # the modules of either version, so neither names its entries.
+                changes = _version_changes(
+                    DISTRIBUTIONS_BEFORE_IMPORTS,
+                    DISTRIBUTIONS,
+                    _changed(DISTRIBUTIONS_BEFORE_IMPORTS, DISTRIBUTIONS),
+                    ("before the imports", "after them"),
+                )
+                raise RuntimeError(
+                    f"the installed distributions changed while the script imported its "
+                    f"dependencies ({changes}), so the feature cache cannot tell which "
+                    f"versions this process computes with; run again, or with --no-cache "
+                    f"(cache_dir=None)."
+                )
             self.directory.mkdir(parents=True, exist_ok=True)
 
     def path(self, inputs: FloatArray, labels: IntArray, config: Mapping[str, Any]) -> Path | None:
@@ -3826,6 +4769,14 @@ class FeatureCache:
             If ``compute(inputs)`` is not a finite matrix with
             ``inputs.shape[0]`` rows.  The message names ``config`` and the
             first check that fails; no entry and no ``.part`` file is written.
+        RuntimeError
+            Before an entry is stored, where the cache keys by the versions
+            read at the import, if a distribution of which the process
+            imported a module only after them, and since the last such check,
+            differs from :data:`DISTRIBUTIONS` now
+            (:meth:`_check_imported_since`, #887, #892).  The message names each
+            such distribution with both versions; no entry and no ``.part``
+            file is written.
         """
         path = self.path(inputs, labels, config)
         if path is not None:
@@ -3863,6 +4814,8 @@ class FeatureCache:
                 f"invalid features for {inputs.shape[0]} input rows ({error}); nothing was stored"
             ) from error
         if path is not None:
+            if self._read_at_import:
+                self._check_imported_since()
             partial = path.with_name(f"{path.stem}.{os.getpid()}.part")
             with partial.open("wb") as fh:
                 np.savez(
@@ -3875,6 +4828,65 @@ class FeatureCache:
                 )
             os.replace(partial, path)
         return CachedFeatures(features, seconds, False, self.environment)
+
+    def _check_imported_since(self) -> None:
+        """
+        Refuse to store features computed with a module imported after the
+        versions in the key were read, of a distribution installed in another
+        version since (#887, #892).
+
+        A module is imported after the reading if its full name is in
+        ``sys.modules`` and not in :data:`MODULES_AT_IMPORT`.  It belongs to
+        the distributions that provide its top-level name (by
+        :func:`importlib.metadata.packages_distributions`), so a submodule
+        such as ``torch._dynamo`` belongs to torch, which was imported with
+        the script, and a module of a namespace package that several
+        distributions share (``nvidia.*``, say) to each of them.  It was
+        loaded from the files installed when it was imported, some time
+        between the reading and now.  If its distribution has the version
+        :data:`DISTRIBUTIONS` holds, both at the reading and now
+        (:func:`installed_distributions` on :data:`DISTRIBUTIONS_PATH`), the
+        key names it; otherwise the process may compute with the other, on
+        top of the modules of the version imported with the script, and the
+        features are not stored under either name.  A distribution none of
+        whose modules was imported since computes with the modules loaded
+        before the reading (#874), or with none, so an upgrade of it is not
+        refused.
+
+        The installed distributions are read again only when a module was
+        imported since the last check: modules checked once (and those of
+        :data:`MODULES_AT_IMPORT`) are not checked again.
+
+        Raises
+        ------
+        RuntimeError
+            Naming each such distribution, its version at the import and now.
+        """
+        imported = set(sys.modules.copy())  # a snapshot: another thread may import meanwhile
+        new = imported - self._checked_modules
+        if not new:
+            return
+        now = installed_distributions(DISTRIBUTIONS_PATH)
+        changed = _changed(DISTRIBUTIONS, now)
+        if changed:
+            providers = importlib.metadata.packages_distributions()
+            owners = {
+                _distribution_name(dist)
+                for name in new
+                for dist in providers.get(name.partition(".")[0], ())
+            }
+            since = changed & owners
+            if since:
+                changes = _version_changes(
+                    DISTRIBUTIONS, now, since, ("at the script's import", "now")
+                )
+                raise RuntimeError(
+                    f"this process imported modules after the script's import whose "
+                    f"distributions changed since then ({changes}), so the feature cache "
+                    f"cannot tell which versions computed these features, and nothing was "
+                    f"stored; run again, or with --no-cache (cache_dir=None)."
+                )
+        self._checked_modules |= new
 
     def prune(self) -> PruneReport:
         """
@@ -4022,7 +5034,12 @@ def _head_features(
 
 
 def build_model(
-    head: str, n_features: int, settings: Settings, init_seed: int
+    head: str,
+    n_features: int,
+    settings: Settings,
+    init_seed: int,
+    *,
+    layer: Mapping[str, Any] | None = None,
 ) -> BinaryClassifierBase:
     """
     A fresh model for ``n_features`` columns, initialised from ``init_seed``.
@@ -4037,8 +5054,42 @@ def build_model(
         ``circuit_layers`` layers, without a classical encoder (the inputs
         already lie in ``(−π, π)``), on ``default.qubit`` with backprop:
         ``3 · circuit_layers · n_features`` rotation angles and a linear
-        head of ``n_features + 1``.
+        head of ``n_features + 1``.  With ``layer``, the
+        :func:`trained_pulse` of ``A-hybrid`` or ``B-hybrid``, the same
+        classifier with ``encoding_type="analog"`` and that pulse's layer
+        (#899, #902): ``layer["register"]`` as its ``atom_register``,
+        ``layer["n_segments"]`` (``K = circuit_layers``) as its ``n_layers``,
+        and ``c6``, ``interactions``, ``omega_max``, ``detuning_max``,
+        ``local_detuning_max``, ``segment_duration``, ``gamma`` and
+        ``n_steps`` under their own names; ``3K`` raw pulse values, which
+        start at 0, and the same head (*Trained pulses* in the module
+        docstring, :func:`parameter_split`).
     """
+    if layer is not None:
+        if head != "hybrid" or n_features != layer["n_qubits"]:
+            raise ValueError(
+                f"a trained pulse is the model of head 'hybrid' on its {layer['n_qubits']} "
+                f"inputs; got head {head!r} on {n_features}."
+            )
+        return HybridBinaryClassifier(
+            n_features,
+            n_features,
+            layer["n_segments"],
+            use_classical_encoder=False,
+            encoding_type="analog",
+            device_name="default.qubit",
+            diff_method="backprop",
+            atom_register=layer["register"],
+            c6=layer["c6"],
+            interactions=layer["interactions"],
+            omega_max=layer["omega_max"],
+            detuning_max=layer["detuning_max"],
+            local_detuning_max=layer["local_detuning_max"],
+            segment_duration=layer["segment_duration"],
+            gamma=layer["gamma"],
+            n_steps=layer["n_steps"],
+            init_seed=init_seed,
+        )
     if head == "linear":
         return LinearClassifier(n_features, init_seed=init_seed)
     if head == "mlp":
@@ -4158,12 +5209,15 @@ def tune(
     candidates: Sequence[Mapping[str, Any]],
     settings: Settings,
     tune_seed: int,
+    *,
+    layer: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[float]]:
     """
     The candidate with the best mean MCC over the tuning folds (the first, on ties).
 
     Returns the chosen configuration and every candidate's score, in order.
-    Each trial builds a fresh model from ``tune_seed``.
+    Each trial builds a fresh model from ``tune_seed`` (:func:`build_model`,
+    with ``layer`` for a trained analog arm).
     """
     scores: list[float] = []
     for candidate in candidates:
@@ -4173,7 +5227,7 @@ def tune(
                 np.mean(
                     [
                         fit_and_score(
-                            build_model(head, matrix.shape[1], settings, tune_seed),
+                            build_model(head, matrix.shape[1], settings, tune_seed, layer=layer),
                             matrix,
                             split,
                             config,
@@ -4267,7 +5321,13 @@ def read_records(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
 
 
 def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
-    """The physical settings of a line; ``None`` throughout for an arm without a Rydberg map."""
+    """
+    The physical settings of a line; ``None`` throughout for an arm without a grid point.
+
+    For ``A-hybrid`` and ``B-hybrid`` the layer's: ``evolution_time_us`` is
+    its ``K τ`` and ``n_steps`` its steps over the whole pulse,
+    ``K · ceil(n_steps/K)`` (*Trained pulses* in the module docstring).
+    """
     if rep.v_over_omega is None or rep.gamma_over_omega is None or rep.config is None:
         return dict.fromkeys(
             (
@@ -4282,9 +5342,17 @@ def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
                 "n_steps",
             )
         )
-    # The whole pulse: T, or T + t_ramp with the ramped edges of a global drive.
-    encoding = rep.config["config"]["encoding"]
-    duration = settings.evolution_time + encoding.get("t_ramp", 0.0)
+    if rep.layer is not None:
+        # A trained pulse (Trained pulses): K segments of τ, and its splitting steps over the
+        # whole pulse, K · ceil(n_steps / K) (n_steps when K divides it); None at γ = 0.
+        segments, steps = rep.layer["n_segments"], rep.layer["n_steps"]
+        duration = segments * rep.layer["segment_duration"]
+        n_steps = None if steps is None else segments * steps
+    else:
+        # The whole pulse: T, or T + t_ramp with the ramped edges of a global drive.
+        encoding = rep.config["config"]["encoding"]
+        duration = settings.evolution_time + encoding.get("t_ramp", 0.0)
+        n_steps = rep.config["config"]["n_steps"]
     return {
         "geometry": rep.geometry,
         "grid_shape": None if rep.grid_shape is None else list(rep.grid_shape),
@@ -4294,7 +5362,7 @@ def _grid_fields(rep: Representation, settings: Settings) -> dict[str, Any]:
         "omega": settings.omega,
         "omega_t": settings.omega_t,
         "evolution_time_us": duration,
-        "n_steps": rep.config["config"]["n_steps"],
+        "n_steps": n_steps,
     }
 
 
@@ -4352,7 +5420,16 @@ def run_dataset(
     }
     env = cache.environment
     run = run_seeds(settings.random_state)
-    if settings.position_jitter > 0:  # recorded only with jitter: other runs keep their seeds
+    # Recorded only with an option that draws from it: other runs keep their seeds.
+    drawing = (
+        settings.position_jitter,
+        settings.detuning_jitter,
+        settings.rabi_spread,
+        settings.global_rabi_jitter,
+        settings.detuning_spread,
+        settings.global_detuning_jitter,
+    )
+    if any(value > 0 for value in drawing):
         run["jitter_seed"] = jitter_seed(settings.random_state)
     split_seed, per_fold = fold_seeds(settings.random_state, name, settings.n_splits)
     outer = stratified_kfold(y, settings.n_splits, random_state=split_seed)
@@ -4401,14 +5478,15 @@ def run_dataset(
             },
         }
 
-        arm_b_cache: dict[float, list[dict[str, Any]]] = {}
+        # The lines of B and B-hybrid by arm and γ/Ω, reused at every other V/Ω and geometry.
+        arm_b_cache: dict[tuple[str, float], list[dict[str, Any]]] = {}
         for rep in reps:
             if (
-                rep.arm == "B"
+                rep.arm in NONINTERACTING_ARMS
                 and rep.gamma_over_omega is not None
-                and rep.gamma_over_omega in arm_b_cache
+                and (rep.arm, rep.gamma_over_omega) in arm_b_cache
             ):
-                for cached_record in arm_b_cache[rep.gamma_over_omega]:
+                for cached_record in arm_b_cache[(rep.arm, rep.gamma_over_omega)]:
                     yield {
                         **cached_record,
                         **_grid_fields(rep, settings),
@@ -4461,6 +5539,7 @@ def run_dataset(
                         candidates,
                         settings,
                         seeds["tune_seed"],
+                        layer=rep.layer,
                     )
                     tuning_seconds = time.perf_counter() - start
                     tuning = {
@@ -4479,7 +5558,9 @@ def run_dataset(
                         "shot_stream_seeds": [matrix_shot_seed(rep, s) for s in tuning_splits],
                     }
                 hyperparameters = {**settings.defaults, **chosen}
-                model = build_model(head, head_matrix.shape[1], settings, seeds["init_seed"])
+                model = build_model(
+                    head, head_matrix.shape[1], settings, seeds["init_seed"], layer=rep.layer
+                )
                 fit = fit_and_score(
                     model,
                     head_matrix,
@@ -4506,6 +5587,12 @@ def run_dataset(
                     "feature_dim": int(matrix.shape[1]),
                     "feature_constant_columns": feature_constant_columns,
                     "n_parameters": model.count_parameters(),
+                    # A trained pulse's count by part, 3K + N + 1; the other arms' lines as before.
+                    **(
+                        {"n_parameters_split": parameter_split(model)}
+                        if rep.layer is not None and isinstance(model, HybridBinaryClassifier)
+                        else {}
+                    ),
                     "n_frozen_parameters": rep.n_frozen_parameters,
                     "model": {"class": type(model).__name__, "config": model.get_config()},
                     "hyperparameters": hyperparameters,
@@ -4524,10 +5611,10 @@ def run_dataset(
                     "environment": env,
                 }
                 yield record
-                if rep.arm == "B":
+                if rep.arm in NONINTERACTING_ARMS:
                     arm_b_records.append(record)
-            if rep.arm == "B" and rep.gamma_over_omega is not None:
-                arm_b_cache[rep.gamma_over_omega] = arm_b_records
+            if rep.arm in NONINTERACTING_ARMS and rep.gamma_over_omega is not None:
+                arm_b_cache[(rep.arm, rep.gamma_over_omega)] = arm_b_records
 
 
 def _mean_seconds(rows: Sequence[Mapping[str, Any]], name: str, width: int) -> str:
@@ -4701,9 +5788,17 @@ def _check_one_measurement(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, 
     )
 
 
-def feature_realism(record: Mapping[str, Any]) -> tuple[Any, Any, Any, Any]:
+#: :func:`feature_realism`: ``(readout_error, position_jitter, jitter_samples, encoding,
+#: detuning_jitter, rabi_spread, global_rabi_jitter, detuning_spread, global_detuning_jitter,
+#: global_detuning_offset)``.
+Realism = tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any, Any]
+
+
+def feature_realism(record: Mapping[str, Any]) -> Realism:
     """
-    The device model of a line's features: ``(readout_error, position_jitter, jitter_samples, encoding)``.
+    The device model of a line's features: ``(readout_error, position_jitter, jitter_samples,
+    encoding, detuning_jitter, rabi_spread, global_rabi_jitter, detuning_spread,
+    global_detuning_jitter, global_detuning_offset)``.
 
     Read from the map's settings in the line's ``feature_map``
     (``feature_map["config"]``, the map's ``get_config()`` or arm D's
@@ -4716,14 +5811,29 @@ def feature_realism(record: Mapping[str, Any]) -> tuple[Any, Any, Any, Any]:
       ``("global-drive", levels, t_ramp, n_ramp_segments)`` for a
       :class:`~hqnn_forge.rydberg.GlobalDrivePulseEncoding` (``levels``
       ``None`` for the continuous pattern), and ``None`` for a line with no
-      pulse (arms C, D and ``D-hybrid``).
+      pulse (arms C, D and ``D-hybrid``);
+    * ``detuning_jitter``, ``rabi_spread``: ``σ_Δ`` in rad/µs and ``s``, or
+      ``0.0`` each without them (#889); appended after the first four, so
+      those are the entries of before;
+    * ``global_rabi_jitter``: ``s_g``, or ``0.0`` without it (#896);
+    * ``detuning_spread``: ``σ_s`` in rad/µs, or ``0.0`` without it (#897);
+    * ``global_detuning_jitter``: ``σ_c`` in rad/µs, or ``0.0`` without it
+      (#905).  Lines that split one variance differently between
+      ``detuning_jitter`` and it are other models;
+    * ``global_detuning_offset``: ``δ`` in rad/µs, of either sign, or ``0.0``
+      without it (#906), appended last.  ``+δ`` and ``−δ`` are two models.
 
     **A key the line does not have is the model without the option**, unlike
     the ``not recorded`` of :func:`feature_measurement`: a line written
     before the map had the option (``readout_error`` #730, the jitter #731,
-    the global drive #732) was computed without it, and arm D records
-    ``readout_error`` only with one.  So a line without the keys and a line
-    with their defaults have the same value.  The jitter's seed is left out:
+    the global drive #732, the detuning jitter and Rabi-frequency spread
+    #889, the global Rabi-frequency jitter #896, the detuning spread #897,
+    the global detuning jitter #905, the global detuning offset #906) was
+    computed without it, arm D records ``readout_error`` only with one, and
+    the map records the options of #889, #896, #897, #905 and #906 only when
+    they are on.
+    So a line without the keys and a line with their defaults have the same
+    value.  The jitter's seed is left out:
     another ``--seed`` draws other displacements of the same model, as it
     draws other folds of the same data.
     """
@@ -4747,18 +5857,26 @@ def feature_realism(record: Mapping[str, Any]) -> tuple[Any, Any, Any, Any]:
         config.get("position_jitter", 0.0),
         config.get("jitter_samples"),
         pulse,
+        config.get("detuning_jitter", 0.0),
+        config.get("rabi_spread", 0.0),
+        config.get("global_rabi_jitter", 0.0),
+        config.get("detuning_spread", 0.0),
+        config.get("global_detuning_jitter", 0.0),
+        config.get("global_detuning_offset", 0.0),
     )
 
 
-def realism_text(value: tuple[Any, Any, Any, Any]) -> str:
+def realism_text(value: Realism) -> str:
     """
     A :func:`feature_realism` in words, for a refusal.
 
     ``readout_error [0.01, 0.08], position_jitter 0.2, jitter_samples 8,
-    encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32``;
-    ``none`` for a readout without error, a ``K`` not given or no pulse.
+    encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32,
+    detuning_jitter 0.18, rabi_spread 0.02, global_rabi_jitter 0.008, detuning_spread
+    0.37, global_detuning_jitter 0, global_detuning_offset 0``; ``none`` for a readout without
+    error, a ``K`` not given or no pulse.
     """
-    error, sigma, count, pulse = value
+    error, sigma, count, pulse, delta_sigma, spread, fluctuation, offsets, common, shift = value
     if isinstance(pulse, tuple):
         kind, levels, t_ramp, segments = pulse
         levels_text = CONTINUOUS if levels is None else levels
@@ -4770,7 +5888,10 @@ def realism_text(value: tuple[Any, Any, Any, Any]) -> str:
         pulse_text = "none" if pulse is None else str(pulse)
     return (
         f"readout_error {'none' if error is None else list(error)}, position_jitter "
-        f"{sigma:g}, jitter_samples {'none' if count is None else count}, encoding {pulse_text}"
+        f"{sigma:g}, jitter_samples {'none' if count is None else count}, encoding {pulse_text}, "
+        f"detuning_jitter {delta_sigma:g}, rabi_spread {spread:g}, "
+        f"global_rabi_jitter {fluctuation:g}, detuning_spread {offsets:g}, "
+        f"global_detuning_jitter {common:g}, global_detuning_offset {shift:g}"
     )
 
 
@@ -4787,7 +5908,7 @@ def _check_one_realism(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]
     lines of arms C and ``D-hybrid`` have no device model, and those of one
     run all have the run's.
     """
-    per_row: dict[tuple[Any, ...], dict[tuple[Any, Any, Any, Any], int]] = {}
+    per_row: dict[tuple[Any, ...], dict[Realism, int]] = {}
     for key, lines in rows.items():
         found = per_row[key] = {}
         for record in lines:
@@ -4807,10 +5928,12 @@ def _check_one_realism(rows: Mapping[tuple[Any, ...], Sequence[Mapping[str, Any]
     row += "" if gamma is None else f" γ/Ω={gamma:g}"
     raise ValueError(
         f"dataset {dataset!r}{label} has lines of {len(first)} device models (readout_error, "
-        f"position_jitter, jitter_samples, encoding) in row {row}: {found_text} (rows with "
-        f"more than one: {len(mixed)} of {len(per_row)}).  Its mean and spread would pool "
-        "lines whose features come from different models; summarise each run's lines on "
-        "their own."
+        f"position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
+        "global_rabi_jitter, detuning_spread, global_detuning_jitter, global_detuning_offset) "
+        f"in row {row}: "
+        f"{found_text} (rows with more than one: {len(mixed)} of {len(per_row)}).  "
+        "Its mean and spread would pool lines whose features come from different models; "
+        "summarise each run's lines on their own."
     )
 
 
@@ -4894,7 +6017,9 @@ def feature_pulse(record: Mapping[str, Any]) -> tuple[float, Any] | None:
     ``feature_map`` (``feature_map["config"]["encoding"]["t"]``).  Together
     they fix the pulse, ``Ω = ΩT/T``: two runs that differ only in
     ``--omega-t`` differ in both, and a ``Settings`` of another Ω at the same
-    ``ΩT`` in ``T`` (#810).  ``None`` for a line whose config has no encoding:
+    ``ΩT`` in ``T`` (#810).  For ``A-hybrid`` and ``B-hybrid`` (#891) ``T`` is
+    their layer's whole pulse, ``n_segments · segment_duration``
+    (:func:`trained_pulse`).  ``None`` for a line whose config has neither:
     arms C, D and ``D-hybrid``, which read no Rydberg map.  **A line without
     ``omega_t`` (missing or ``null``) has ``ΩT = π``**, as every run before
     #810 did, the command line having no option for it; so it joins a
@@ -4902,10 +6027,13 @@ def feature_pulse(record: Mapping[str, Any]) -> tuple[float, Any] | None:
     """
     config = (record.get("feature_map") or {}).get("config") or {}
     encoding = config.get("encoding")
-    if encoding is None:
-        return None
     omega_t = record.get("omega_t")
-    return (math.pi if omega_t is None else float(omega_t), encoding.get("t"))
+    area = math.pi if omega_t is None else float(omega_t)
+    if encoding is None:
+        if "segment_duration" in config:
+            return (area, config["n_segments"] * config["segment_duration"])
+        return None
+    return (area, encoding.get("t"))
 
 
 def pulse_text(value: tuple[float, Any] | None) -> str:
@@ -5081,7 +6209,9 @@ def summarise(records: Sequence[Mapping[str, Any]]) -> str:
         If the lines of one row differ in :func:`feature_measurement`,
         ``(measurement, shots, shot_stream)`` (:func:`_check_one_measurement`),
         in :func:`feature_realism`, ``(readout_error, position_jitter,
-        jitter_samples, encoding)`` (:func:`_check_one_realism`), in
+        jitter_samples, encoding, detuning_jitter, rabi_spread,
+        global_rabi_jitter, detuning_spread, global_detuning_jitter,
+        global_detuning_offset)`` (:func:`_check_one_realism`), in
         :func:`feature_readout`, ``readout_times`` (:func:`_check_one_readout`),
         in :func:`feature_pulse`, ``(omega_t, T)`` (:func:`_check_one_pulse`),
         or in :func:`feature_correlations`, ``correlations``
@@ -5362,6 +6492,18 @@ def _realism(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict[
         "readout_error": None if args.readout_error is None else tuple(args.readout_error),
         "position_jitter": 0.0 if args.position_jitter is None else args.position_jitter,
         "jitter_samples": args.jitter_samples,
+        "detuning_jitter": 0.0 if args.detuning_jitter is None else args.detuning_jitter,
+        "rabi_spread": 0.0 if args.rabi_spread is None else args.rabi_spread,
+        "global_rabi_jitter": (
+            0.0 if args.global_rabi_jitter is None else args.global_rabi_jitter
+        ),
+        "detuning_spread": 0.0 if args.detuning_spread is None else args.detuning_spread,
+        "global_detuning_jitter": (
+            0.0 if args.global_detuning_jitter is None else args.global_detuning_jitter
+        ),
+        "global_detuning_offset": (
+            0.0 if args.global_detuning_offset is None else args.global_detuning_offset
+        ),
         "encoding": "square" if args.encoding is None else args.encoding,
         "levels": args.levels,
         "t_ramp": args.t_ramp,
@@ -5373,6 +6515,12 @@ def _realism(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict[
     given = {
         "readout_error": args.readout_error,
         "position_jitter": args.position_jitter,
+        "detuning_jitter": args.detuning_jitter,
+        "rabi_spread": args.rabi_spread,
+        "global_rabi_jitter": args.global_rabi_jitter,
+        "detuning_spread": args.detuning_spread,
+        "global_detuning_jitter": args.global_detuning_jitter,
+        "global_detuning_offset": args.global_detuning_offset,
         "encoding": args.encoding,
         "t_ramp": args.t_ramp,
         "n_ramp_segments": args.n_ramp_segments,
@@ -5411,9 +6559,11 @@ def _parser() -> argparse.ArgumentParser:
             "ignoring conflicting grid, model, dataset-selection, and training options; "
             "only --out, --cache-dir, --no-cache, --seed, --standardise/--no-standardise, "
             "--max-separation-rows, --separation-seed, --geometry, --grid-cols, the device "
-            "options (--readout-error, --position-jitter, --jitter-samples, --encoding, "
-            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t, --readout-times and "
-            "--correlations still apply"
+            "options (--readout-error, --position-jitter, --jitter-samples, "
+            "--detuning-jitter, --rabi-spread, --global-rabi-jitter, --detuning-spread, "
+            "--global-detuning-jitter, --global-detuning-offset, --encoding, "
+            "--levels, --t-ramp, --n-ramp-segments, --device), --omega-t, --readout-times, "
+            "--correlations and --arms (to add A-hybrid and B-hybrid) still apply"
         ),
     )
     parser.add_argument(
@@ -5536,7 +6686,77 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="K",
-        help="displaced registers K of --position-jitter, an integer >= 1; only with it",
+        help=(
+            "realisations K of --position-jitter, --detuning-jitter, --global-rabi-jitter and "
+            "--global-detuning-jitter, an integer >= 1; only with one of them"
+        ),
+    )
+    parser.add_argument(
+        "--detuning-jitter",
+        type=float,
+        default=None,
+        metavar="SIGMA_DELTA",
+        help=(
+            "standard deviation in rad/µs of an offset of each atom's detuning, drawn for "
+            "each of the --jitter-samples realisations from the run's seed (Doppler shifts, "
+            "random from shot to shot); omit for none (0)"
+        ),
+    )
+    parser.add_argument(
+        "--rabi-spread",
+        type=float,
+        default=None,
+        metavar="S",
+        help=(
+            "relative standard deviation of the atoms' Rabi frequencies, one static pattern "
+            "Omega (1 + S u_i) drawn from the run's seed and the same in every shot; omit for "
+            "a uniform Omega (0)"
+        ),
+    )
+    parser.add_argument(
+        "--global-rabi-jitter",
+        type=float,
+        default=None,
+        metavar="S_G",
+        help=(
+            "relative standard deviation of the global Rabi frequency, one factor "
+            "(1 + S_G g_k) for every atom of each of the --jitter-samples realisations, drawn "
+            "from the run's seed (laser intensity, random from shot to shot); omit for none (0)"
+        ),
+    )
+    parser.add_argument(
+        "--detuning-spread",
+        type=float,
+        default=None,
+        metavar="SIGMA_S",
+        help=(
+            "standard deviation in rad/µs of the atoms' detuning offsets, one static pattern "
+            "Delta_i + SIGMA_S v_i drawn from the run's seed right after the Rabi-frequency "
+            "pattern and the same in every shot; omit for none (0)"
+        ),
+    )
+    parser.add_argument(
+        "--global-detuning-jitter",
+        type=float,
+        default=None,
+        metavar="SIGMA_C",
+        help=(
+            "standard deviation in rad/µs of a detuning offset common to the atoms, one "
+            "offset SIGMA_C c_k for every atom of each of the --jitter-samples realisations, "
+            "drawn from the run's seed (the laser's share of the shot-to-shot detuning, beside "
+            "--detuning-jitter's share of each atom); omit for none (0)"
+        ),
+    )
+    parser.add_argument(
+        "--global-detuning-offset",
+        type=float,
+        default=None,
+        metavar="DELTA",
+        help=(
+            "fixed offset in rad/µs of every atom's detuning, either sign, the same in every "
+            "shot (the systematic error of the global detuning, 0.63 with no sign given on "
+            "Aquila: bracket it with 0.63 and -0.63); draws nothing; omit for none (0)"
+        ),
     )
     parser.add_argument(
         "--encoding",
@@ -5578,7 +6798,10 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "preset of a device's documented values: aquila sets --readout-error 0.01 0.08, "
-            "--position-jitter 0.2, --encoding global-drive with --t-ramp the longer of the "
+            "--position-jitter 0.2, --detuning-jitter 0.18, --rabi-spread 0.02, "
+            "--global-rabi-jitter 0.008, --detuning-spread 0.37, --global-detuning-jitter 0 "
+            "(the 0.18 all per atom), --global-detuning-offset 0, --encoding "
+            "global-drive with --t-ramp the longer of the "
             "slew bound (Omega/400, rounded up to 1e-4 µs) and the 0.05 µs between two "
             "waveform points, which is 0.05 µs at every Omega <= 15.8 (Omega/250 before "
             f"#838), and --n-ramp-segments {AQUILA_RAMP_SEGMENTS}, "
@@ -5627,8 +6850,12 @@ def _parser() -> argparse.ArgumentParser:
         "--arms",
         nargs="+",
         choices=ARMS,
-        default=list(default.arms),
-        help="arms to run (D also runs D-hybrid)",
+        default=None,
+        help=(
+            f"arms to run (D also runs D-hybrid); omit for {' '.join(DEFAULT_ARMS)}. A-hybrid "
+            "and B-hybrid, the trained analog pulses at arm A's and arm B's grid points, run "
+            "only when named (module docstring, Trained pulses)"
+        ),
     )
     parser.add_argument(
         "--hidden",
@@ -5646,7 +6873,10 @@ def _parser() -> argparse.ArgumentParser:
         "--circuit-layers",
         type=int,
         default=default.circuit_layers,
-        help="variational layers of arm D's gate-based circuit, both when frozen and in D-hybrid",
+        help=(
+            "variational layers of arm D's gate-based circuit, both when frozen and in "
+            "D-hybrid, and pulse segments of A-hybrid and B-hybrid"
+        ),
     )
     parser.add_argument(
         "--folds",
@@ -5754,9 +6984,11 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
     ``--no-cache``, ``--seed``, ``--standardise``/``--no-standardise``,
     ``--max-separation-rows``, ``--separation-seed``, ``--geometry``,
     ``--grid-cols``, the device options of "Device realism", ``--omega-t``,
-    ``--readout-times`` and ``--correlations`` still apply (so ``--quick
-    --device aquila`` times a preset run, and ``--quick --readout-times …`` a
-    run of ``K`` times).  With
+    ``--readout-times``, ``--correlations`` and ``--arms`` still apply (so
+    ``--quick --device aquila`` times a preset run, ``--quick --readout-times
+    …`` a run of ``K`` times, and ``--quick --arms A B C D A-hybrid B-hybrid``
+    one with the trained analog arms).  Without ``--arms`` the arms are
+    :data:`DEFAULT_ARMS`, with ``--quick`` too.  With
     ``positive-control`` among the datasets and several geometries, the
     control is run once per geometry (:func:`labels_of`).
 
@@ -5801,6 +7033,18 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
                 "of hqnn_forge or of this script changed while the script imported its "
                 "dependencies; run it again"
             )
+        if DISTRIBUTIONS_BEFORE_IMPORTS != DISTRIBUTIONS:
+            changes = _version_changes(
+                DISTRIBUTIONS_BEFORE_IMPORTS,
+                DISTRIBUTIONS,
+                _changed(DISTRIBUTIONS_BEFORE_IMPORTS, DISTRIBUTIONS),
+                ("before the imports", "after them"),
+            )
+            parser.error(
+                "--prune-cache cannot tell stale entries from current ones: the installed "
+                f"distributions changed while the script imported its dependencies ({changes}); "
+                "run it again"
+            )
         cache = FeatureCache(args.cache_dir)
         report = cache.prune()
         print(
@@ -5843,6 +7087,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             omega_t=args.omega_t,
             readout_times=readout_times,
             correlations=args.correlations,
+            arms=QUICK.arms if args.arms is None else tuple(args.arms),
             **realism,
         )
         names = ["positive-control"]
@@ -5858,7 +7103,7 @@ def main(argv: Sequence[str] | None = None) -> list[dict[str, Any]]:
             **{"shots": args.shots, **realism},
             readout_times=readout_times,
             correlations=args.correlations,
-            arms=tuple(args.arms),
+            arms=DEFAULT_ARMS if args.arms is None else tuple(args.arms),
             hidden=args.hidden,
             standardise=args.standardise,
             circuit_layers=args.circuit_layers,

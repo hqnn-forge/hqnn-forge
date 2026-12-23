@@ -439,6 +439,167 @@ class TestGrid:
             AtomRegister.grid(2, 2, -1.0)
 
 
+#: The end of the refusal of a count above ``2^53`` (#868).
+INEXACT = "the largest count up to which every integer is exact in float64"
+
+#: Counts above ``2^53``, one per way torch failed or erred before #868:
+#: ``2^53 + 1`` rounds to ``2^53``, one atom too few; ``2^62`` and ``2^63 − 1``
+#: (rounded to ``2^63`` on the way) overflow its size calculation, ``2^64`` and
+#: ``10^30`` its conversion to ``int64``.
+BEYOND_2_53 = [
+    pytest.param(2**53 + 1, id="2^53+1"),
+    pytest.param(2**62, id="2^62"),
+    pytest.param(2**63 - 1, id="2^63-1"),
+    pytest.param(np.uint64(2**64 - 1), id="np.uint64(2^64-1)"),
+    pytest.param(2**64, id="2^64"),
+    pytest.param(10**30, id="10^30"),
+]
+
+
+class _Built(Exception):
+    """Raised by :class:`_Spy` in place of a register, holding the positions' shape and device."""
+
+
+class _Spy(AtomRegister):
+    """An :class:`AtomRegister` whose constructor raises :class:`_Built` with what it is given."""
+
+    def __init__(self, positions: Any) -> None:
+        raise _Built(tuple(positions.shape), positions.device.type)
+
+
+class TestCountsBeyondWhatTheRegisterBuilds:
+    """
+    #868: ``chain``, ``ring`` and ``grid`` refuse a count they cannot build, naming it.
+
+    A count above ``2^53`` (``n_atoms``, ``rows``, ``cols``) is not exact in
+    ``float64`` or has indices that are not, and ``rows · cols`` above ``2^59 − 1`` atoms
+    has more positions than torch holds.  Both bounds are checked against
+    torch and float64 first, then at the boundary, where the constructor
+    builds the positions in full (on the meta device, so that nothing is
+    allocated).
+    """
+
+    def test_float64_holds_every_integer_up_to_2_53_and_not_one_more(self) -> None:
+        assert float(2**53) == 2**53
+        assert float(2**53 + 1) == 2**53
+        # chain's and ring's numbering, at a count of 2^53 + 1: the end rounds to
+        # 2^53, so arange builds one atom too few (2 here, not 3).
+        assert torch.arange(2**53 - 2, 2**53 + 1, dtype=torch.float64).numel() == 2
+        assert torch.arange(2**53 - 2, 2**53, dtype=torch.float64).numel() == 2
+        # At a count of 2^53 + 2: two atoms with the index 2^53.
+        numbered = torch.arange(2**53 - 1, 2**53 + 2, dtype=torch.float64)
+        assert numbered.tolist() == [2**53 - 1, 2**53, 2**53]
+        # Its length is computed in float64 too: 2^53 + 3 rounds to 2^53 + 4.
+        assert torch.arange(2**53, 2**53 + 3, dtype=torch.float64).numel() == 4
+        assert register_module._MOST_INDICES == 2**53
+
+    def test_torch_holds_2_59_minus_1_positions_and_not_one_more(self) -> None:
+        """An ``(n, 2)`` ``float64`` tensor has ``16 n`` bytes, counted in ``int64``."""
+        assert 16 * (2**59 - 1) <= 2**63 - 1 < 16 * 2**59
+        held = torch.empty((2**59 - 1, 2), dtype=torch.float64, device="meta")
+        assert held.numel() == 2**60 - 2
+        with pytest.raises(RuntimeError, match="Storage size calculation overflowed"):
+            torch.empty((2**59, 2), dtype=torch.float64, device="meta")
+        assert register_module._MOST_POSITIONS == 2**59 - 1
+
+    @pytest.mark.parametrize(
+        ("build", "count"),
+        [
+            pytest.param(
+                lambda: _Spy.chain(np.int64(2**53), 5.0),  # type: ignore[arg-type]
+                2**53,
+                id="chain",
+            ),
+            pytest.param(lambda: _Spy.ring(2**53, 5.0), 2**53, id="ring"),
+            pytest.param(lambda: _Spy.grid(2**53, 1, 5.0), 2**53, id="grid-rows"),
+            pytest.param(lambda: _Spy.grid(1, 2**53, 5.0), 2**53, id="grid-cols"),
+            # 2^59 − 1 = 179951 · 3203431780337, each factor below 2^53:
+            # torch.arange(2**59 - 1) would have 2^59 elements, one atom too many.
+            pytest.param(lambda: _Spy.grid(179951, 3203431780337, 5.0), 2**59 - 1, id="grid-both"),
+            # 2^53 + 1 = 3 · 3002399751580331: torch.arange(2**53 + 1) would have 2^53.
+            pytest.param(lambda: _Spy.grid(3, 3002399751580331, 5.0), 2**53 + 1, id="grid-2^53+1"),
+        ],
+    )
+    def test_the_bounds_themselves_are_built_in_full(
+        self, build: Callable[[], AtomRegister], count: int
+    ) -> None:
+        """Every one of the ``count`` atoms gets its position: ``(count, 2)``, no more, no less."""
+        with torch.device("meta"), pytest.raises(_Built) as built:
+            build()
+        assert built.value.args == ((count, 2), "meta")
+
+    @pytest.mark.parametrize("count", BEYOND_2_53)
+    def test_chain_names_n_atoms(self, count: Any) -> None:
+        message = f"n_atoms must be at most 2^53 = 9007199254740992, {INEXACT}; got {count!r}."
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.chain(count, 5.0)
+
+    @pytest.mark.parametrize("count", BEYOND_2_53)
+    def test_ring_names_n_atoms(self, count: Any) -> None:
+        message = f"n_atoms must be at most 2^53 = 9007199254740992, {INEXACT}; got {count!r}."
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.ring(count, 5.0)
+
+    @pytest.mark.parametrize("name", ["rows", "cols"])
+    @pytest.mark.parametrize("count", BEYOND_2_53)
+    def test_grid_names_rows_or_cols(self, name: str, count: Any) -> None:
+        shape = {"rows": 1, "cols": 1, name: count}
+        message = f"{name} must be at most 2^53 = 9007199254740992, {INEXACT}; got {count!r}."
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.grid(shape["rows"], shape["cols"], 5.0)
+
+    @pytest.mark.parametrize(
+        ("rows", "cols"),
+        [
+            pytest.param(2**53, 64, id="2^59"),
+            pytest.param(179951, 3203431780337 + 1, id="2^59-1+179951"),
+            pytest.param(2**32, 2**32, id="2^64"),
+            pytest.param(2**53, 2**53, id="2^106"),
+        ],
+    )
+    def test_grid_names_both_when_only_their_product_is_too_many(
+        self, rows: int, cols: int
+    ) -> None:
+        assert rows <= 2**53 and cols <= 2**53 and rows * cols > 2**59 - 1
+        message = (
+            "rows * cols must be at most 2^59 - 1 = 576460752303423487, the most atoms whose "
+            f"float64 positions torch holds; got rows={rows}, cols={cols} ({rows * cols} atoms)."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.grid(rows, cols, 5.0)
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        message = (
+            f"n_atoms must be at most 2^53 = 9007199254740992, {INEXACT}; "
+            "got an int of 5001 digits."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            AtomRegister.chain(10**5000, 5.0)
+
+    def test_the_other_counts_keep_no_upper_bound(self) -> None:
+        """
+        The bound is the register's, not ``_positive_integer``'s (#868).
+
+        At ``gamma = 0`` the evolution is exact and does not use ``n_steps``,
+        and a ``chunk_size`` above the batch is one chunk: both give the
+        features they give without the count, bit for bit, at ``10^30``.
+        """
+        assert register_module._positive_integer(10**30, "n_steps") == 10**30
+        omega = OMEGA_REF
+        register = AtomRegister.chain(2, AtomRegister.blockade_radius(DEFAULT_C6, omega))
+        X = torch.tensor([[1.0, -1.0], [0.5, 2.0]], dtype=torch.float64)
+
+        def features(n_steps: int | None, chunk_size: int | None) -> torch.Tensor:
+            feature_map = RydbergFeatureMap(
+                register, PulseEncoding(2, omega=omega), c6=DEFAULT_C6, gamma=0.0, n_steps=n_steps
+            )
+            return feature_map.transform(X, chunk_size=chunk_size)
+
+        exact = features(None, None)
+        assert torch.equal(features(10**30, None), exact)
+        assert torch.equal(features(None, 10**30), exact)
+
+
 class TestInteractionMatrix:
     def test_a_3_4_5_triangle_by_hand(self) -> None:
         """Distances 3, 4 and 5 µm: ``V = C6 / 729``, ``C6 / 4096``, ``C6 / 15625``."""
@@ -627,8 +788,11 @@ class TestIntegersTooLongToWriteOut:
                     gamma=0.0,
                     jitter_seed=TOO_LONG,
                 ),
-                "jitter_seed is used only with position_jitter > 0; got jitter_seed=an int of "
-                "5001 digits with position_jitter=0.0.",
+                "jitter_seed is used only with position_jitter > 0, detuning_jitter > 0, "
+                "rabi_spread > 0, global_rabi_jitter > 0, global_detuning_jitter > 0 or "
+                "detuning_spread > 0; got jitter_seed=an int of 5001 digits with "
+                "position_jitter=0.0, detuning_jitter=0.0, rabi_spread=0.0, "
+                "global_rabi_jitter=0.0, global_detuning_jitter=0.0 and detuning_spread=0.0.",
                 id="jitter_seed without jitter",
             ),
             pytest.param(

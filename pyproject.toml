@@ -85,6 +85,15 @@ dev = [
     # hqnn_forge itself stays pure NumPy. 1.13 is the first release that installs
     # alongside numpy>=2.0. pennylane brings scipy too, but only by coincidence.
     "scipy>=1.13",
+    # tests/test_amplitude_embedding.py imports packaging.version.Version to
+    # compare PennyLane versions, and the check_floors.py and check_dist_contents.py
+    # scripts that tests/ loads parse requirements with it; hqnn_forge itself never
+    # imports it. 22.0 is the first release that rejects a non-PEP 440 version in a
+    # requirement: 21.3 and older parse "uv_build>=invalid.version" as a legacy
+    # specifier, which tests/test_check_dist_contents.py expects to fail. The
+    # test-lowest job does not install this floor. pytest and PennyLane bring
+    # packaging too, but only by coincidence.
+    "packaging>=22.0",
     # Independent reference for the Rydberg solver in tests/test_rydberg_reference.py
     # (mesolve); hqnn_forge itself never imports it. The test-lowest job installs
     # these floors next to the newest scipy, which pennylane brings there: 5.1.1 is
