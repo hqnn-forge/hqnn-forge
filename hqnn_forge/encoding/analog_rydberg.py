@@ -264,6 +264,7 @@ from hqnn_forge.rydberg.lindblad import (
     _largest_trace_distance,
     _non_negative_number,
     _propagator,
+    _solver_steps,
     _spread,
     _starting_count,
     _target,
@@ -271,7 +272,12 @@ from hqnn_forge.rydberg.lindblad import (
     evolve,
     readout,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _positive_integer
+from hqnn_forge.rydberg.register import (
+    AtomRegister,
+    _finite_number,
+    _held_count,
+    _positive_integer,
+)
 
 __all__ = ["AnalogRydbergLayer", "build_analog_rydberg_qnode"]
 
@@ -507,7 +513,8 @@ def _pulse_settings(
     omega_max = _finite_number(omega_max, "omega_max", positive=True)
     default_detuning = math.sqrt(3) * omega_max
     gamma = _non_negative_number(gamma, "gamma")
-    steps = None if n_steps is None else _positive_integer(n_steps, "n_steps")
+    # Each segment takes steps of segment_duration / n_steps.
+    steps = _solver_steps(n_steps, gamma)
     if gamma > 0 and steps is None:
         raise ValueError(
             "n_steps is required when gamma > 0: each segment is evolved by evolve's "
@@ -576,8 +583,10 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         Number of atoms ``N``, 1 to :data:`~hqnn_forge.rydberg.MAX_ATOMS`;
         also the input width.
     n_segments:
-        Number of pulse segments ``K``, an integer ``>= 1``.  ``weights`` has
-        shape ``(n_segments, 3)``; ``n_layers`` is the same number.
+        Number of pulse segments ``K``, an integer from 1 to
+        ``(2^63 − 1) // 24``, the most segments whose ``(K, 3)`` ``float64``
+        pulse (:meth:`pulse`) torch holds (#884).  ``weights`` has shape
+        ``(n_segments, 3)``; ``n_layers`` is the same number.
     register:
         Atom positions in µm, an :class:`~hqnn_forge.rydberg.AtomRegister` of
         ``n_qubits`` atoms.  Default: :func:`hqnn_forge.circuits.rydberg_chain`,
@@ -627,8 +636,10 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         integer ``>= 1``.  Required when ``gamma > 0``, without a default:
         the step that is small enough depends on γ and on the spread of the
         energies of every ``H_k``, so on the weights.  :meth:`step_count`
-        gives a count for a tolerance at the weights the layer holds.  Not
-        used when ``gamma = 0``.
+        gives a count for a tolerance at the weights the layer holds.  With
+        ``gamma > 0`` less than ``2^1024 − 2^970``, as
+        :func:`~hqnn_forge.rydberg.evolve` takes it.  Not used when
+        ``gamma = 0``, where any count is accepted.
 
     Attributes
     ----------
@@ -649,10 +660,11 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
     ValueError
         For more than :data:`~hqnn_forge.rydberg.MAX_ATOMS` atoms, a register
         of another size than ``n_qubits``, a bound or duration that is not a
-        finite number ``> 0``, ``n_segments < 1``, ``shots``, a device or
-        differentiation method other than the above, or an unknown
-        ``readout`` or noise option; for ``gamma`` not a finite number
-        ``>= 0``, ``n_steps`` not an integer ``>= 1`` or missing with
+        finite number ``> 0``, ``n_segments`` not an integer from 1 to
+        ``(2^63 − 1) // 24``, ``shots``, a device or differentiation method
+        other than the above, or an unknown ``readout`` or noise option; for
+        ``gamma`` not a finite number ``>= 0``, ``n_steps`` not an integer
+        ``>= 1``, or missing or at least ``2^1024 − 2^970`` with
         ``gamma > 0``, or ``noise_method="trajectories"`` with
         ``noise_position="all"``, ``noise_level > 0`` and ``gamma > 0``.
 
@@ -714,7 +726,16 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
     ) -> None:
         super().__init__()
         n_qubits = _positive_integer(n_qubits, "n_qubits")
-        n_segments = _positive_integer(n_segments, "n_segments")
+        # The weights are (n_segments, 3) in torch's default dtype, 8 bytes at most,
+        # and every run converts them to float64 (_bounded_pulse), as pulse()
+        # returns them: 24 bytes per segment.
+        n_segments = _held_count(
+            _positive_integer(n_segments, "n_segments"),
+            n_segments,
+            "n_segments",
+            24,
+            "segments whose (n_segments, 3) float64 pulse",
+        )
         if n_qubits > MAX_ATOMS:
             raise ValueError(
                 f"AnalogRydbergLayer simulates a dense 2^n state and accepts at most "

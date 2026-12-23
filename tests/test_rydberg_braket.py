@@ -374,6 +374,12 @@ class TestProgram:
             position_jitter=0.2,
             jitter_samples=4,
             jitter_seed=7,
+            detuning_jitter=0.18,
+            rabi_spread=0.02,
+            global_rabi_jitter=0.008,
+            global_detuning_jitter=0.1,
+            detuning_spread=0.37,
+            global_detuning_offset=-0.63,
         )
         assert ir(export(modelled, X)[0][0]) == plain
         assert ir(export(feature_map(register, c6=DEFAULT_C6 / 2), X)[0][0]) == plain

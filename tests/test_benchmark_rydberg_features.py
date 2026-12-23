@@ -21,6 +21,12 @@ What the numbers are checked against:
   feature cache's key (#522), and over files written by the test, for the
   digests before and after the script's imports (#574); ``compare_environment``
   for which entries of the environment the key holds;
+* a scan of the ``*.dist-info/METADATA`` files on the path, for the
+  distributions in the key (#542), and of ones the test writes ahead of
+  site-packages and replaces after the script's import, for the versions read
+  at that import (#874), and while it imports its dependencies or before a
+  feature map imports a module the test installs, for the refusals of #887
+  and #892;
 * a matrix standardised by hand, scikit-learn's ``StandardScaler`` and the
   standardisation of ``g`` for features ``½ + ε g``, for
   ``standardise_features`` (#518).
@@ -68,8 +74,10 @@ import torch.nn as nn
 import hqnn_forge
 from hqnn_forge import benchmark, experiment
 from hqnn_forge.benchmark import fingerprint, sample_configs
+from hqnn_forge.circuits import rydberg_chain
 from hqnn_forge.data import load_iranian_churn
 from hqnn_forge.diagnostics import separation_measures
+from hqnn_forge.encoding import AnalogRydbergLayer
 from hqnn_forge.evaluation import matthews_corrcoef, pr_auc
 from hqnn_forge.experiment import (
     COMPARED_VERSIONS,
@@ -415,15 +423,24 @@ class TestGrid:
             # arm D runs default.qubit with backprop, bounded at AUTO_BACKPROP_MAX_QUBITS (12)
             (
                 dict(n_atoms=13, arms=("D",)),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 13.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 13."
+                ),
             ),
             (
                 dict(n_atoms=13, arms=("C", "D")),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 13.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 13."
+                ),
             ),
             (
                 dict(n_atoms=11, arms=("A", "D")),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 11.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 11."
+                ),
             ),
             (dict(max_epochs=math.nan), "max_epochs must be >= 1; got nan."),
             (dict(batch_size=math.nan), "batch_size must be >= 1; got nan."),
@@ -539,15 +556,24 @@ class TestGrid:
             # #638: every count field, NaN, a float and True
             (
                 dict(n_atoms=math.nan),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got nan.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got nan."
+                ),
             ),
             (
                 dict(n_atoms=2.5),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 2.5.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got 2.5."
+                ),
             ),
             (
                 dict(n_atoms=True),
-                "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got True.",
+                (
+                    "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+                    "with arm D; got True."
+                ),
             ),
             (dict(shots=math.nan), "shots must be >= 1 or None; got nan."),
             (dict(shots=2.5), "shots must be >= 1 or None; got 2.5."),
@@ -559,20 +585,23 @@ class TestGrid:
             (dict(hidden=0), "hidden must be >= 1; got 0."),
             (
                 dict(circuit_layers=math.nan),
-                "circuit_layers must be an integer, >= 1 with arm D; got nan.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got nan.",
             ),
             (
                 dict(circuit_layers=2.5),
-                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 2.5.",
             ),
             (
                 dict(circuit_layers=True),
-                "circuit_layers must be an integer, >= 1 with arm D; got True.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got True.",
             ),
-            (dict(circuit_layers=0), "circuit_layers must be an integer, >= 1 with arm D; got 0."),
+            (
+                dict(circuit_layers=0),
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 0.",
+            ),
             (
                 dict(circuit_layers=2.5, arms=("A", "C")),
-                "circuit_layers must be an integer, >= 1 with arm D; got 2.5.",
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 2.5.",
             ),
             (dict(n_splits=math.nan), "n_splits must be >= 2; got nan."),
             (dict(n_splits=2.5), "n_splits must be >= 2; got 2.5."),
@@ -651,6 +680,73 @@ class TestGrid:
                 dict(gamma_over_omega=(-0.1,)),
                 "gamma_over_omega needs finite values >= 0; got (-0.1,).",
             ),
+            # #871: omega and c6 finite and > 0: NaN, inf (the float a real field refuses), True,
+            # a value below the bound and a string
+            (
+                dict(omega=math.nan),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got nan.",
+            ),
+            (
+                dict(omega=math.inf),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got inf.",
+            ),
+            (
+                dict(omega=True),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got True.",
+            ),
+            (
+                dict(omega=0.0),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got 0.0.",
+            ),
+            (
+                dict(omega=-1.0),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got -1.0.",
+            ),
+            (
+                dict(omega="1.0"),
+                "omega, the Rabi frequency Ω, must be a finite number > 0 (rad/µs); got '1.0'.",
+            ),
+            (
+                dict(c6=math.nan),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got nan.",
+            ),
+            (
+                dict(c6=math.inf),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got inf.",
+            ),
+            (
+                dict(c6=True),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got True.",
+            ),
+            (
+                dict(c6=0.0),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got 0.0.",
+            ),
+            (
+                dict(c6=-1.0),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got -1.0.",
+            ),
+            (
+                dict(c6="1.0"),
+                "c6, the coefficient C6, must be a finite number > 0 (rad/µs · µm⁶); got '1.0'.",
+            ),
+            # #871: n_steps and n_samples counts >= 1, the seeds integers >= 0
+            (dict(n_steps=math.nan), "n_steps must be >= 1; got nan."),
+            (dict(n_steps=2.5), "n_steps must be >= 1; got 2.5."),
+            (dict(n_steps=True), "n_steps must be >= 1; got True."),
+            (dict(n_steps=0), "n_steps must be >= 1; got 0."),
+            (dict(n_samples=math.nan), "n_samples must be >= 1; got nan."),
+            (dict(n_samples=2.5), "n_samples must be >= 1; got 2.5."),
+            (dict(n_samples=True), "n_samples must be >= 1; got True."),
+            (dict(n_samples=0), "n_samples must be >= 1; got 0."),
+            (dict(random_state=math.nan), "random_state must be an integer >= 0; got nan."),
+            (dict(random_state=2.5), "random_state must be an integer >= 0; got 2.5."),
+            (dict(random_state=True), "random_state must be an integer >= 0; got True."),
+            (dict(random_state=-1), "random_state must be an integer >= 0; got -1."),
+            (dict(separation_seed=math.nan), "separation_seed must be an integer >= 0; got nan."),
+            (dict(separation_seed=2.5), "separation_seed must be an integer >= 0; got 2.5."),
+            (dict(separation_seed=True), "separation_seed must be an integer >= 0; got True."),
+            (dict(separation_seed=-1), "separation_seed must be an integer >= 0; got -1."),
         ],
     )
     def test_refused_settings_name_the_setting_and_the_value(
@@ -660,7 +756,10 @@ class TestGrid:
         #540, #605: values ``train_model`` or Adam would take late, or not at all, are refused
         here.  #638: so are counts that torch, PennyLane or scikit-learn would refuse late, a
         ``bool`` taken as a count, and grid values that the feature map refuses only once
-        their grid point is reached.
+        their grid point is reached.  #871: so are an ``omega`` or ``c6`` that the register's
+        spacing, the pulse or the device preset would refuse, or fail on, only at the first grid
+        point, and a solver step count, sample count or seed that is checked only where it is
+        used.
         """
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             bench.Settings(**changes)
@@ -725,6 +824,10 @@ class TestGrid:
             ("n_trials", np.int64(1)),
             ("inner_folds", np.int64(2)),
             ("max_separation_rows", np.int64(500)),
+            ("n_steps", np.int64(50)),
+            ("n_samples", np.int64(200)),
+            ("random_state", np.int64(3)),
+            ("separation_seed", np.int64(4)),
         ],
     )
     def test_numpy_integer_counts_are_accepted(self, key: str, value: np.int64) -> None:
@@ -2013,7 +2116,10 @@ class TestCommandLine:
         loaded = self._spy_on_loading(monkeypatch)
         out = tmp_path / "results.jsonl"
         out.write_text("an earlier run\n", encoding="utf-8")
-        message = "n_atoms must be >= 1, <= 10 with arm A or B and <= 12 with arm D; got 13."
+        message = (
+            "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid) and <= 12 "
+            "with arm D; got 13."
+        )
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             bench.main(["--arms", "C", "D", "--n-atoms", "13", "--out", str(out), "--no-cache"])
         assert loaded == []
@@ -2558,6 +2664,54 @@ def _distributions_by_hand(path: Sequence[str] | None = None) -> dict[str, str]:
                 name = re.sub(r"[-_.]+", "-", fields["Name"]).lower()
                 found.setdefault(name, fields["Version"])
     return dict(sorted(found.items()))
+
+
+def _install(site: Path, name: str, version: str, *modules: str) -> None:
+    """
+    Install distribution ``name`` at ``version`` in ``site`` as an installer
+    leaves it, metadata only: a ``<name>-<version>.dist-info`` holding the
+    ``METADATA`` that names both, after removing the one of another version.
+    With ``modules``, the distribution also holds each module, which sets
+    ``VERSION = "<version>"``, and declares their top-level names in
+    ``top_level.txt``.  A module ``a.b`` is the file ``a/b.py``, and a module
+    ``a`` with such a submodule the package ``a/__init__.py`` (#892).
+    """
+    for old in site.glob(f"{name}-*.dist-info"):
+        for file in old.iterdir():
+            file.unlink()
+        old.rmdir()
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8"
+    )
+    if modules:
+        tops = dict.fromkeys(m.partition(".")[0] for m in modules)
+        (info / "top_level.txt").write_text("".join(f"{t}\n" for t in tops), encoding="utf-8")
+    for module in modules:
+        parts = module.split(".")
+        if any(other.startswith(f"{module}.") for other in modules):
+            file = site.joinpath(*parts, "__init__.py")
+        else:
+            file = site.joinpath(*parts[:-1], f"{parts[-1]}.py")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"VERSION = {version!r}\n", encoding="utf-8")
+
+
+#: :class:`FeatureCache`'s refusal of versions that changed between the two readings (#887).
+VERSIONS_CHANGED_DURING_THE_IMPORTS = (
+    "the installed distributions changed while the script imported its dependencies "
+    "({changes}), so the feature cache cannot tell which versions this process computes "
+    "with; run again, or with --no-cache (cache_dir=None)."
+)
+
+#: :meth:`FeatureCache.fetch`'s refusal of a distribution changed since the script's
+#: import, a module of which was imported after it (#887, #892).
+IMPORTED_AND_CHANGED_SINCE = (
+    "this process imported modules after the script's import whose distributions changed "
+    "since then ({changes}), so the feature cache cannot tell which versions computed "
+    "these features, and nothing was stored; run again, or with --no-cache (cache_dir=None)."
+)
 
 
 def _change_id(change: dict[str, Any]) -> str:
@@ -3130,12 +3284,18 @@ class TestCache:
         assert cache.fetch(self.inputs, self.labels, rebuilt, compute).hit is True
 
     def test_the_key_is_the_hash_of_the_data_the_config_the_versions_and_the_code(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
         The key by hand: canonical JSON of the five parts, hashed; without
-        ``distributions`` the four parts of the key from before #542.
+        ``distributions`` the four parts of the key from before #542.  The
+        cache is that of the script imported here, which reads the versions
+        at its import (#874), beside the scan by hand: in a whole test
+        session, setuptools, imported after ``bench``, puts the distributions
+        it vendors on ``sys.path``.
         """
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        fresh = _script()
         config = {"config": _map_by_hand(4, 1.0, 0.5, 50).get_config()}
         env = environment()
         four = {
@@ -3153,7 +3313,7 @@ class TestCache:
         assert distributions["autoray"] == importlib.metadata.version("autoray")
         text = json.dumps({**four, "distributions": distributions}, sort_keys=True)
         expected = hashlib.sha256(text.encode()).hexdigest()
-        path = bench.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
+        path = fresh.FeatureCache(tmp_path).path(self.inputs, self.labels, config)
         assert path == tmp_path / f"{expected}.npz"
         data = fingerprint(self.inputs, self.labels)
         assert bench.cache_key(data, config, env, _code_by_hand(), distributions) == expected
@@ -3220,13 +3380,15 @@ class TestCache:
         """
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
-        here_dists = bench.installed_distributions()
+        here_dists = bench.DISTRIBUTIONS
         other_dists = {
             name: version
             for name, version in {**here_dists, **change}.items()
             if version is not None
         }
         assert other_dists != here_dists
+        # the baseline is what the cache keys by, read at the import (#874)
+        assert bench.FeatureCache(tmp_path).distributions == here_dists
 
         def other() -> Any:
             return bench.FeatureCache(tmp_path, distributions=other_dists)
@@ -3260,7 +3422,7 @@ class TestCache:
         compute, calls = self._counting()
         config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
         bench.FeatureCache(tmp_path).fetch(self.inputs, self.labels, config, compute)
-        shuffled = dict(reversed(list(bench.installed_distributions().items())))
+        shuffled = dict(reversed(list(bench.DISTRIBUTIONS.items())))
         again = bench.FeatureCache(tmp_path, distributions=shuffled).fetch(
             self.inputs, self.labels, config, compute
         )
@@ -3477,6 +3639,467 @@ class TestCache:
         )
         assert cache.path(self.inputs, self.labels, config) == tmp_path / "cache" / f"{key}.npz"
 
+    @pytest.mark.parametrize("name", ["torch", "autoray"])
+    def test_an_upgrade_after_the_import_does_not_rename_the_entries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        """
+        #874: the versions and distributions in the key are those read when
+        the script was imported.  An upgrade installed before the cache is
+        built (while the datasets load) leaves the process computing with the
+        modules it imported, so its entries keep the names of those versions;
+        the next process, which imports the upgrade, does not read them.
+        torch is in the key's environment and among its distributions,
+        autoray among the distributions only.  The upgrade is a
+        ``*.dist-info`` replaced ahead of site-packages on the path, which
+        :mod:`importlib.metadata` reads at the time of the call.
+        """
+        installed = importlib.metadata.version(name)
+        site = tmp_path / "site"
+        _install(site, name, installed)  # the same version, first on the path
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        env_at_import = environment()
+        dists_at_import = _distributions_by_hand()
+        assert dists_at_import[name] == installed
+        fresh = _script()
+
+        _install(site, name, "99.0")
+        # as a process started now sees it, whatever the timestamp granularity of `site`
+        importlib.invalidate_caches()
+        dists_now = _distributions_by_hand()
+        assert dists_now == {**dists_at_import, name: "99.0"}
+        upgraded_env = {**env_at_import, "packages": {**env_at_import["packages"], name: "99.0"}}
+        env_now = upgraded_env if name in RECORDED_PACKAGES else env_at_import
+        assert (name in RECORDED_PACKAGES) is (name == "torch")
+        # what reading the versions now, as the cache did before #874, gives
+        assert fresh.environment() == env_now
+        assert fresh.installed_distributions() == dists_now
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        data = fingerprint(self.inputs, self.labels)
+        key = fresh.cache_key(data, config, env_at_import, _code_by_hand(), dists_at_import)
+        key_now = fresh.cache_key(data, config, env_now, _code_by_hand(), dists_now)
+        assert key != key_now
+        assert cache.path(self.inputs, self.labels, config) == directory / f"{key}.npz"
+        compute, calls = self._counting()
+        first = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, calls, first.environment) == (False, [12], env_at_import)
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        with np.load(directory / f"{key}.npz", allow_pickle=False) as stored:
+            assert json.loads(str(stored["distributions"])) == dists_at_import
+            assert json.loads(str(stored["environment"])) == env_at_import
+        # this process again: a hit on its own entry
+        again = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, compute)
+        assert (again.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(again.features, first.features)
+
+        # the next process imports the upgrade and computes under its own name
+        upgraded = _script()
+        assert (upgraded.ENVIRONMENT, upgraded.DISTRIBUTIONS) == (env_now, dists_now)
+        later = upgraded.FeatureCache(directory).fetch(self.inputs, self.labels, config, compute)
+        assert (later.hit, calls, later.environment) == (False, [12, 12], env_now)
+        assert sorted(directory.iterdir()) == sorted(
+            [directory / f"{key}.npz", directory / f"{key_now}.npz"]
+        )
+        # the values read at the import are those of the versions installed then
+        assert (fresh.ENVIRONMENT, fresh.DISTRIBUTIONS) == (env_at_import, dists_at_import)
+
+    def test_unchanged_versions_give_one_key_and_a_working_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #874 without an upgrade: the versions and distributions read at the
+        import are those read when the cache is built and those of the
+        ``METADATA`` files by hand, so there is one key; an entry written under
+        it is the only file, and a second cache reads it back as a hit.
+        """
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        fresh = _script()
+        assert fresh.ENVIRONMENT == fresh.environment() == environment()
+        assert fresh.DISTRIBUTIONS == fresh.installed_distributions() == _distributions_by_hand()
+        # and the reading before the imports (#887): one key, no refusal
+        assert fresh.DISTRIBUTIONS_BEFORE_IMPORTS == _distributions_by_hand()
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        assert (cache.environment, cache.distributions) == (
+            environment(),
+            _distributions_by_hand(),
+        )
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        compute, calls = self._counting()
+        first = cache.fetch(self.inputs, self.labels, config, compute)
+        assert (first.hit, calls) == (False, [12])
+        np.testing.assert_array_equal(
+            first.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        second = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, compute)
+        assert (second.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(second.features, first.features)
+
+    @pytest.mark.parametrize("name", ["torch", "autoray", "added"])
+    def test_an_upgrade_during_the_imports_is_refused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        name: str,
+    ) -> None:
+        """
+        #887: an upgrade installed while the third-party modules import (here
+        when the script's ``import torch`` starts) may leave the process with
+        the modules of either version, so neither reading names its entries:
+        a directory is refused, and so is ``--prune-cache``.  torch is in the
+        key's environment and among its distributions, autoray among the
+        distributions only, and ``added`` is a distribution installed then.
+        The readings are compared with a scan of the ``METADATA`` files.
+        """
+        site = tmp_path / "site"
+        site.mkdir()
+        dist = "hqnn-forge-test-added" if name == "added" else name
+        installed = None if name == "added" else importlib.metadata.version(name)
+        if installed is not None:
+            _install(site, dist, installed)  # the same version, first on the path
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        before = _distributions_by_hand()
+        assert before.get(dist) == installed
+
+        def upgrade() -> None:
+            _install(site, dist, "99.0")
+            importlib.invalidate_caches()
+
+        fresh = _script_edited_during_its_imports(monkeypatch, upgrade)
+        after = _distributions_by_hand()
+        assert after == {**before, dist: "99.0"}
+        assert fresh.DISTRIBUTIONS_BEFORE_IMPORTS == before
+        assert fresh.DISTRIBUTIONS == after
+        # the environment, read after the imports, has the upgrade too: it is among them
+        assert fresh.ENVIRONMENT["packages"].get(name) == ("99.0" if name == "torch" else None)
+
+        was = "not installed" if installed is None else installed
+        changes = f"{dist}: {was} before the imports, 99.0 after them"
+        with pytest.raises(RuntimeError) as raised:
+            fresh.FeatureCache(tmp_path / "cache")
+        assert str(raised.value) == VERSIONS_CHANGED_DURING_THE_IMPORTS.format(changes=changes)
+        assert not (tmp_path / "cache").exists()
+
+        old = tmp_path / "old"
+        old.mkdir()
+        (old / "entry.npz").write_bytes(b"left alone")
+        with pytest.raises(SystemExit):
+            fresh.main(["--prune-cache", "--cache-dir", str(old)])
+        error_line = capsys.readouterr().err.strip().splitlines()[-1]
+        assert error_line.endswith(
+            "error: --prune-cache cannot tell stale entries from current ones: the installed "
+            f"distributions changed while the script imported its dependencies ({changes}); "
+            "run it again"
+        )
+        assert sorted(p.name for p in old.iterdir()) == ["entry.npz"]
+
+        # without a directory it runs; versions given by the caller are the caller's
+        compute, calls = self._counting()
+        assert fresh.FeatureCache(None).fetch(self.inputs, self.labels, {}, compute).hit is False
+        assert calls == [12]
+        given = fresh.FeatureCache(tmp_path / "given", env=environment(), distributions=after)
+        assert given.distributions == after
+
+    @pytest.mark.parametrize("change", ["upgraded", "installed"])
+    def test_a_distribution_imported_during_the_run_and_changed_since_the_import_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        """
+        #887: a distribution whose modules are imported only during the run
+        is computed with the version installed when they are imported.  After
+        the script's import, torch (imported with the script, #874) and
+        ``idle`` (never imported, as ruff) are upgraded, and a module that
+        belongs to no distribution is imported: no module of a changed
+        distribution was imported since, so the entry is stored under the
+        import's key (a module of torch imported then is refused, #892, in
+        ``test_a_module_imported_after_an_upgrade_of_its_distribution_is_refused``).
+        Then ``lazy`` is upgraded (or installed) and its module
+        imported by the feature map, which so computes with the new version:
+        the features are refused with a message naming ``lazy`` alone, and
+        nothing is stored.  The next process, which imports ``lazy`` at its
+        version now, stores under its own key.
+        """
+        site = tmp_path / "site"
+        site.mkdir()
+        lazy, idle = f"hqnn-forge-test-lazy-{change}", "hqnn-forge-test-idle"
+        module = f"hqnn_forge_test_lazy_{change}"
+        installed = importlib.metadata.version("torch")
+        _install(site, "torch", installed)
+        _install(site, idle, "1.0")
+        if change == "upgraded":
+            _install(site, lazy, "1.0", module)
+        (site / "hqnn_forge_test_plain.py").write_text("PLAIN = 1\n", encoding="utf-8")
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        for name in (module, "hqnn_forge_test_plain"):
+            assert name not in sys.modules
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
+            del sys.modules[name]
+        at_import, env_at_import = _distributions_by_hand(), environment()
+        fresh = _script()
+        assert (fresh.DISTRIBUTIONS, fresh.ENVIRONMENT) == (at_import, env_at_import)
+        assert at_import.get(lazy) == ("1.0" if change == "upgraded" else None)
+        assert module not in fresh.MODULES_AT_IMPORT
+        reads: list[tuple[str, ...]] = []
+        reading = fresh.installed_distributions
+
+        def counted(path: Sequence[str] | None = None) -> dict[str, str]:
+            reads.append(tuple(path or ()))
+            return reading(path)
+
+        monkeypatch.setattr(fresh, "installed_distributions", counted)
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        _install(site, "torch", "99.0")
+        _install(site, idle, "2.0")
+        importlib.invalidate_caches()
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        compute, calls = self._counting()
+
+        def plain(x: np.ndarray) -> np.ndarray:
+            importlib.import_module("hqnn_forge_test_plain")
+            return compute(x)
+
+        first = cache.fetch(self.inputs, self.labels, config, plain)
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            env_at_import,
+            _code_by_hand(),
+            at_import,
+        )
+        assert (first.hit, calls, reads) == (False, [12], [fresh.DISTRIBUTIONS_PATH])
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        # no module imported since: the distributions are not read again
+        other = self.inputs[::-1].copy()
+        cache.fetch(other, self.labels, config, compute)
+        assert (calls, len(reads), len(list(directory.iterdir()))) == ([12, 12], 1, 2)
+
+        _install(site, lazy, "2.0", module)
+        importlib.invalidate_caches()
+        imported: list[str] = []
+
+        def lazily(x: np.ndarray) -> np.ndarray:
+            imported.append(importlib.import_module(module).VERSION)
+            return compute(x)
+
+        third = self.inputs[:, ::-1].copy()
+        with pytest.raises(RuntimeError) as raised:
+            cache.fetch(third, self.labels, config, lazily)
+        assert imported == ["2.0"]  # the process computes with the version installed now
+        was = "1.0" if change == "upgraded" else "not installed"
+        assert str(raised.value) == IMPORTED_AND_CHANGED_SINCE.format(
+            changes=f"{lazy}: {was} at the script's import, 2.0 now"
+        )
+        assert calls == [12, 12, 12]
+        assert len(list(directory.iterdir())) == 2  # neither an entry nor a .part file
+        # without a directory it runs
+        assert fresh.FeatureCache(None).fetch(third, self.labels, config, lazily).hit is False
+        # versions given by the caller are the caller's: nothing is read again or refused
+        given = tmp_path / "given"
+        reads.clear()
+        fresh.FeatureCache(given, env=env_at_import, distributions=at_import).fetch(
+            third, self.labels, config, lazily
+        )
+        key_given = fresh.cache_key(
+            fingerprint(third, self.labels), config, env_at_import, _code_by_hand(), at_import
+        )
+        assert (reads, sorted(given.iterdir())) == ([], [given / f"{key_given}.npz"])
+
+        # the next process reads the versions it imports with, and stores
+        later = _script()
+        assert later.DISTRIBUTIONS == _distributions_by_hand()
+        assert later.DISTRIBUTIONS[lazy] == "2.0"
+        stored = later.FeatureCache(directory).fetch(third, self.labels, config, lazily)
+        assert stored.hit is False
+        key_now = later.cache_key(
+            fingerprint(third, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        assert (directory / f"{key_now}.npz").is_file()
+        assert len(list(directory.iterdir())) == 3
+
+    @pytest.mark.parametrize("case", ["submodule", "top-level", "after-check"])
+    def test_a_module_imported_after_an_upgrade_of_its_distribution_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        """
+        #892: a distribution counts as imported module by module, not by its
+        top-level names.  ``submodule`` is a package imported with the script
+        whose submodule ``late`` the feature map imports, as the first
+        optimiser of a head imports ``torch._dynamo``; ``top-level`` a
+        distribution with two top-level modules, one imported with the script;
+        ``after-check`` a package that the feature map imports first, whose
+        features are stored (its version is the one read at the import), and
+        whose submodule a later feature map imports, as with sympy.  The
+        distribution is upgraded after the script's import (in ``after-check``
+        after the first entry), so ``late`` is the new version's, on top of
+        the old version's modules: the features are refused with a message
+        naming the distribution, and nothing is stored.  The next process,
+        which imports the new version, stores under its own key.
+        """
+        site = tmp_path / "site"
+        dist = f"hqnn-forge-test-sub-{case}"
+        top = f"hqnn_forge_test_sub_{case.replace('-', '_')}"
+        first, late = (
+            (f"{top}_early", f"{top}_late") if case == "top-level" else (top, f"{top}.late")
+        )
+        _install(site, dist, "1.0", first, late)
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        for name in (first, late):
+            assert name not in sys.modules
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
+            del sys.modules[name]
+        if case != "after-check":
+            assert importlib.import_module(first).VERSION == "1.0"  # imported with the script
+        at_import, env_at_import = _distributions_by_hand(), environment()
+        fresh = _script()
+        assert (fresh.DISTRIBUTIONS, fresh.ENVIRONMENT) == (at_import, env_at_import)
+        assert at_import[dist] == "1.0"
+        assert (first in fresh.MODULES_AT_IMPORT) is (case != "after-check")
+        assert late not in fresh.MODULES_AT_IMPORT
+
+        directory = tmp_path / "cache"
+        cache = fresh.FeatureCache(directory)
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        compute, calls = self._counting()
+        stored: list[Path] = []
+        if case == "after-check":
+
+            def early(x: np.ndarray) -> np.ndarray:
+                assert importlib.import_module(first).VERSION == "1.0"
+                return compute(x)
+
+            assert cache.fetch(self.inputs, self.labels, config, early).hit is False
+            key = fresh.cache_key(
+                fingerprint(self.inputs, self.labels),
+                config,
+                env_at_import,
+                _code_by_hand(),
+                at_import,
+            )
+            stored.append(directory / f"{key}.npz")
+            assert sorted(directory.iterdir()) == stored
+
+        _install(site, dist, "2.0", first, late)
+        importlib.invalidate_caches()
+        imported: list[str] = []
+
+        def lately(x: np.ndarray) -> np.ndarray:
+            imported.append(importlib.import_module(late).VERSION)
+            return compute(x)
+
+        other = self.inputs[::-1].copy()
+        with pytest.raises(RuntimeError) as raised:
+            cache.fetch(other, self.labels, config, lately)
+        # the process computes with the new version's late on top of the old version's first
+        assert (imported, sys.modules[first].VERSION) == (["2.0"], "1.0")
+        assert str(raised.value) == IMPORTED_AND_CHANGED_SINCE.format(
+            changes=f"{dist}: 1.0 at the script's import, 2.0 now"
+        )
+        assert calls == [12] * (1 + len(stored))
+        assert sorted(directory.iterdir()) == stored  # neither an entry nor a .part file
+
+        # the next process reads the version it imports with, and stores
+        later = _script()
+        assert later.DISTRIBUTIONS == _distributions_by_hand()
+        assert later.DISTRIBUTIONS[dist] == "2.0"
+        assert later.FeatureCache(directory).fetch(other, self.labels, config, lately).hit is False
+        key_now = later.cache_key(
+            fingerprint(other, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        assert sorted(directory.iterdir()) == sorted([*stored, directory / f"{key_now}.npz"])
+
+    @pytest.mark.parametrize("case", ["top-level", "submodule"])
+    def test_a_module_imported_during_the_run_unchanged_gives_one_key_and_a_working_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        """
+        #887 and #892 without an upgrade: a module first imported by the
+        feature map, of a distribution not imported before (``top-level``) or
+        of a package imported with the script (``submodule``), has the version
+        read at the import.  The distributions are read again once, before the
+        store, and the features are stored under the key of the ``METADATA``
+        scan, the only file; a second cache reads them back as a hit without
+        computing.
+        """
+        site = tmp_path / "site"
+        lazy = f"hqnn-forge-test-lazy-unchanged-{case}"
+        top = f"hqnn_forge_test_lazy_unchanged_{case.replace('-', '_')}"
+        module = top if case == "top-level" else f"{top}.late"
+        _install(site, lazy, "1.0", *dict.fromkeys([top, module]))
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        for name in dict.fromkeys([top, module]):
+            assert name not in sys.modules
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))  # removed again afterwards
+            del sys.modules[name]
+        if case == "submodule":
+            importlib.import_module(top)  # imported with the script
+        fresh = _script()
+        assert (
+            fresh.DISTRIBUTIONS_BEFORE_IMPORTS == fresh.DISTRIBUTIONS == _distributions_by_hand()
+        )
+        assert module not in fresh.MODULES_AT_IMPORT
+        assert (top in fresh.MODULES_AT_IMPORT) is (case == "submodule")
+        reads: list[tuple[str, ...]] = []
+        reading = fresh.installed_distributions
+
+        def counted(path: Sequence[str] | None = None) -> dict[str, str]:
+            reads.append(tuple(path or ()))
+            return reading(path)
+
+        monkeypatch.setattr(fresh, "installed_distributions", counted)
+        compute, calls = self._counting()
+
+        def lazily(x: np.ndarray) -> np.ndarray:
+            assert importlib.import_module(module).VERSION == "1.0"
+            return compute(x)
+
+        directory = tmp_path / "cache"
+        config = {"config": _map_by_hand(4, 1.0, 0.0, 1).get_config()}
+        first = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, lazily)
+        assert (first.hit, calls, reads) == (False, [12], [fresh.DISTRIBUTIONS_PATH])
+        assert module in sys.modules
+        np.testing.assert_array_equal(
+            first.features, _map_by_hand(4, 1.0, 0.0, 1).transform(self.inputs)
+        )
+        key = fresh.cache_key(
+            fingerprint(self.inputs, self.labels),
+            config,
+            environment(),
+            _code_by_hand(),
+            _distributions_by_hand(),
+        )
+        assert sorted(directory.iterdir()) == [directory / f"{key}.npz"]
+        second = fresh.FeatureCache(directory).fetch(self.inputs, self.labels, config, lazily)
+        assert (second.hit, calls) == (True, [12])
+        np.testing.assert_array_equal(second.features, first.features)
+
     def test_a_package_without_source_files_is_refused_unless_nothing_is_stored(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3621,12 +4244,16 @@ class TestCache:
         assert (second.hit, calls) == (True, [12])
         np.testing.assert_array_equal(second.features, first.features)
 
+    @pytest.mark.parametrize(
+        "name", ["CODE_SHA256_BEFORE_IMPORTS", "DISTRIBUTIONS_BEFORE_IMPORTS"]
+    )
     def test_the_digest_before_the_imports_precedes_every_import_outside_the_stdlib(
-        self,
+        self, name: str
     ) -> None:
         """
-        In the script's statements, ``CODE_SHA256_BEFORE_IMPORTS`` is assigned
-        after every standard-library import and before every other one.
+        In the script's statements, ``CODE_SHA256_BEFORE_IMPORTS`` (#574) and
+        ``DISTRIBUTIONS_BEFORE_IMPORTS`` (#887) are assigned after every
+        standard-library import and before every other one.
         """
         body = ast.parse(SCRIPT.read_text(encoding="utf-8")).body
         [position] = [
@@ -3634,7 +4261,7 @@ class TestCache:
             for i, stmt in enumerate(body)
             if isinstance(stmt, ast.AnnAssign)
             and isinstance(stmt.target, ast.Name)
-            and stmt.target.id == "CODE_SHA256_BEFORE_IMPORTS"
+            and stmt.target.id == name
         ]
         stdlib: list[int] = []
         outside: dict[int, set[str]] = {}
@@ -3658,11 +4285,17 @@ class TestCache:
         In a fresh process: when the script asks ``find_spec`` for ``hqnn_forge``,
         neither it nor numpy, torch or PennyLane is imported, and ``find_spec``
         does not import it; once the script is imported all four are.  Both
-        digests are the real package's and script's, by hand.
+        digests are the real package's and script's, by hand.  The same holds
+        for the first reading of the distributions (#887): none of the four is
+        imported then, the imports leave ``sys.path`` as it was, so both
+        readings are equal and look in the same places, and sympy, mpmath and
+        triton are not among the modules imported when the second is taken,
+        except below torch 2.4, where ``hqnn_forge.rydberg.lindblad`` imports
+        ``torch._dynamo`` with the package and that imports sympy and mpmath.
         """
         code = textwrap.dedent(
             f"""
-            import importlib.util, json, sys
+            import importlib.metadata, importlib.util, json, sys
             watched = ("numpy", "torch", "pennylane", "hqnn_forge")
             asked = []
             find_spec = importlib.util.find_spec
@@ -3675,6 +4308,15 @@ class TestCache:
                 return spec
 
             importlib.util.find_spec = spy
+            listed = []
+            distributions = importlib.metadata.distributions
+
+            def listing(**kwargs):
+                listed.append([m for m in watched if m in sys.modules])
+                return distributions(**kwargs)
+
+            importlib.metadata.distributions = listing
+            path = list(sys.path)
             spec = importlib.util.spec_from_file_location(
                 "benchmark_rydberg_features", {str(SCRIPT)!r}
             )
@@ -3686,6 +4328,11 @@ class TestCache:
                 "loaded": [m for m in watched if m in sys.modules],
                 "before": module.CODE_SHA256_BEFORE_IMPORTS,
                 "after": module.CODE_SHA256,
+                "listed": listed,
+                "same": module.DISTRIBUTIONS_BEFORE_IMPORTS == module.DISTRIBUTIONS,
+                "path": [path, list(module.DISTRIBUTIONS_PATH), sys.path],
+                "lazy": sorted({{"sympy", "mpmath", "triton"}} & module.MODULES_AT_IMPORT),
+                "dynamo": "torch._dynamo" in sys.modules,
             }}))
             """
         )
@@ -3701,6 +4348,19 @@ class TestCache:
         assert report["asked"] == [{"loaded": [], "imported": False}]
         assert report["loaded"] == ["numpy", "torch", "pennylane", "hqnn_forge"]
         assert report["before"] == report["after"] == _code_by_hand()
+        # the script's first listing, before the imports, and its last, after them
+        # (torch's and PennyLane's imports list them too, for their entry points)
+        assert report["listed"][0] == []
+        assert report["listed"][-1] == ["numpy", "torch", "pennylane", "hqnn_forge"]
+        assert report["same"] is True
+        before, at_reading, now = report["path"]
+        assert before == at_reading == now
+        # below torch 2.4 hqnn_forge.rydberg.lindblad imports torch._dynamo (for a
+        # circular import there), which imports sympy, which imports mpmath: the two
+        # come in with the script and are keyed by the versions read then (#874)
+        old_torch = tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 4)
+        assert report["dynamo"] is old_torch
+        assert report["lazy"] == (["mpmath", "sympy"] if old_torch else [])
 
     def test_without_a_directory_every_request_computes(self) -> None:
         compute, calls = self._counting()
@@ -3751,7 +4411,7 @@ class TestCache:
             assert record["feature_environment"] == (None if record["arm"] == "C" else env)
 
         upgraded = {**env, "packages": {**env["packages"], "torch": "0.0.0+other"}}
-        monkeypatch.setattr(bench, "environment", lambda: upgraded)
+        monkeypatch.setattr(bench, "ENVIRONMENT", upgraded)
         second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         for record in second:
@@ -3760,7 +4420,7 @@ class TestCache:
             assert record["feature_environment"] == (None if record["arm"] == "C" else upgraded)
 
         moved = {**env, "platform": "Elsewhere-1.0-riscv64"}
-        monkeypatch.setattr(bench, "environment", lambda: moved)
+        monkeypatch.setattr(bench, "ENVIRONMENT", moved)
         third = bench.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         for record, line in zip(third, bench.read_records(tmp_path / "c.jsonl"), strict=True):
@@ -3784,12 +4444,14 @@ class TestCache:
         data = {"positive-control": bench.load_dataset("positive-control", settings)}
         cache = tmp_path / "cache"
         env = environment()
-        here = bench.installed_distributions()
+        here = bench.DISTRIBUTIONS
         first = bench.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 2  # arms A and B, no tuning folds
 
         upgraded = {**here, "autoray": "0.0.0+other"}
-        monkeypatch.setattr(bench, "installed_distributions", lambda: upgraded)
+        # a process that had the upgrade before and after its imports (#887)
+        monkeypatch.setattr(bench, "DISTRIBUTIONS_BEFORE_IMPORTS", upgraded)
+        monkeypatch.setattr(bench, "DISTRIBUTIONS", upgraded)
         second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         lines = bench.read_records(tmp_path / "b.jsonl")
@@ -3800,13 +4462,59 @@ class TestCache:
             assert line["feature_environment"] == record["feature_environment"]
             assert set(line) == set(record) == set(before)
 
-        monkeypatch.setattr(bench, "installed_distributions", lambda: here)
+        monkeypatch.setattr(bench, "DISTRIBUTIONS_BEFORE_IMPORTS", here)
+        monkeypatch.setattr(bench, "DISTRIBUTIONS", here)
         third = bench.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
         assert len(list(cache.iterdir())) == 4
         for record in third:
             assert record["feature_cache_hit"] is (record["arm"] != "C")
         for before, after in zip(first, third, strict=True):
             assert (after["mcc"], after["pr_auc"]) == (before["mcc"], before["pr_auc"])
+
+    def test_a_run_after_an_upgrade_since_the_import_keys_by_the_imported_versions(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        #874 through ``run``, which builds its cache after the datasets are
+        loaded: torch upgraded on disk after the script's import is not the
+        torch the process computes with, so a second run of that process hits
+        every entry of A and B its first run wrote, and its lines record the
+        imported versions.  A process that imports the upgrade hits none.
+        """
+        installed = importlib.metadata.version("torch")
+        site = tmp_path / "site"
+        _install(site, "torch", installed)
+        monkeypatch.syspath_prepend(str(site))
+        monkeypatch.setitem(sys.modules, "benchmark_rydberg_features", bench)
+        env = environment()
+        fresh = _script()
+        settings = _replace(fresh.QUICK, arms=FAST, n_trials=0)
+        data = {"positive-control": fresh.load_dataset("positive-control", settings)}
+        cache = tmp_path / "cache"
+        first = fresh.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
+        stored = sorted(cache.iterdir())
+        assert len(stored) == 2  # arms A and B, no tuning folds
+
+        _install(site, "torch", "99.0")
+        importlib.invalidate_caches()
+        upgraded_env = {**env, "packages": {**env["packages"], "torch": "99.0"}}
+        assert environment() == upgraded_env
+        second = fresh.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
+        assert sorted(cache.iterdir()) == stored
+        lines = fresh.read_records(tmp_path / "b.jsonl")
+        for before, record, line in zip(first, second, lines, strict=True):
+            assert record["feature_cache_hit"] is (record["arm"] != "C")
+            assert record["environment"] == line["environment"] == env
+            assert record["feature_environment"] == (None if record["arm"] == "C" else env)
+            assert (record["mcc"], record["pr_auc"]) == (before["mcc"], before["pr_auc"])
+
+        upgraded = _script()
+        settings = _replace(upgraded.QUICK, arms=FAST, n_trials=0)
+        third = upgraded.run(data, settings, tmp_path / "c.jsonl", cache_dir=cache)
+        assert len(list(cache.iterdir())) == 4
+        for record in third:
+            assert record["feature_cache_hit"] is False
+            assert record["environment"] == upgraded_env
 
     def test_the_tuning_folds_record_their_hits_and_environments(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3821,9 +4529,9 @@ class TestCache:
         cache = tmp_path / "cache"
         env = environment()
         moved = {**env, "platform": "Elsewhere-1.0-riscv64"}
-        monkeypatch.setattr(bench, "environment", lambda: moved)
+        monkeypatch.setattr(bench, "ENVIRONMENT", moved)
         first = bench.run(data, settings, tmp_path / "a.jsonl", cache_dir=cache)
-        monkeypatch.setattr(bench, "environment", lambda: env)
+        monkeypatch.setattr(bench, "ENVIRONMENT", env)
         second = bench.run(data, settings, tmp_path / "b.jsonl", cache_dir=cache)
         assert first and second
         for records, hit, where in ((first, False, moved), (second, True, env)):
@@ -5302,10 +6010,11 @@ class TestTuning:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
-        What each of the nine models of a fold is handed, arm D and the
-        hybrid row included: the same split object, initialisation seed,
-        batch seed and loss for the final fit, and the same tuning folds,
-        candidates, seed and training settings for every trial.
+        What each of the eleven models of a fold is handed, arm D, the
+        hybrid row and the trained analog arms (#891) included: the same
+        split object, initialisation seed, batch seed and loss for the final
+        fit, and the same tuning folds, candidates, seed and training
+        settings for every trial.
 
         The search space holds more configurations than the budget of two
         trials, so a model that was given one trial more would get a longer
@@ -5313,7 +6022,10 @@ class TestTuning:
         is the whole grid.
         """
         space = {"lr": (0.01, 0.02, 0.05, 0.1)}
-        settings = _replace(QUICK, search_space=space)
+        # At γ = 0 the trained arms evolve exactly, a tenth of their cost under dephasing;
+        # nothing checked here depends on γ.
+        settings = _replace(QUICK, search_space=space, arms=EVERY_ARM, gamma_over_omega=(0.0,))
+        rows = [*ROWS, ("A-hybrid", "hybrid"), ("B-hybrid", "hybrid")]
         X, y, data_seed = bench.load_dataset("positive-control", settings)
         fold = _fold_by_hand(X, y, settings, 0)
 
@@ -5327,8 +6039,10 @@ class TestTuning:
             bench.tune,
         )
 
-        def spy_build(head: str, n_features: int, settings_: Any, seed: int) -> Any:
-            model = original_build(head, n_features, settings_, seed)
+        def spy_build(
+            head: str, n_features: int, settings_: Any, seed: int, *, layer: Any = None
+        ) -> Any:
+            model = original_build(head, n_features, settings_, seed, layer=layer)
             seed_of[id(model)] = seed
             return model
 
@@ -5348,14 +6062,23 @@ class TestTuning:
             return original_fit(model, features, split, config, **kw)
 
         def spy_tune(
-            head: str, splits: Any, features: Any, candidates: Any, settings_: Any, seed: int
+            head: str,
+            splits: Any,
+            features: Any,
+            candidates: Any,
+            settings_: Any,
+            seed: int,
+            *,
+            layer: Any = None,
         ) -> Any:
             tunes.append(
                 SimpleNamespace(splits=list(splits), candidates=list(candidates), seed=seed)
             )
             tuning[0] = True
             try:
-                return original_tune(head, splits, features, candidates, settings_, seed)
+                return original_tune(
+                    head, splits, features, candidates, settings_, seed, layer=layer
+                )
             finally:
                 tuning[0] = False
 
@@ -5367,11 +6090,11 @@ class TestTuning:
                 "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
             )
         )
-        assert [(r["arm"], r["head"]) for r in records] == ROWS
+        assert [(r["arm"], r["head"]) for r in records] == rows
 
         # The final fit of every line.
         final = [f for f in fits if not f.tuning]
-        assert len(final) == len(ROWS)
+        assert len(final) == len(rows)
         stacked = np.concatenate(
             [fold.train_inputs, fold.inputs[fold.val_idx], fold.inputs[fold.test_idx]]
         )
@@ -5386,7 +6109,7 @@ class TestTuning:
             assert fit.config == record["hyperparameters"], row
 
         # The tuning of every line: the same folds, candidates and seed ...
-        assert len(tunes) == len(ROWS)
+        assert len(tunes) == len(rows)
         candidates = sample_configs(space, settings.n_trials, fold.seeds["tune_seed"])
         assert len(candidates) == settings.n_trials == 2 < len(space["lr"])
         for tune in tunes:
@@ -5397,7 +6120,7 @@ class TestTuning:
         # ... and every trial of every line with the same settings.
         trials = [f for f in fits if f.tuning]
         per_line = len(candidates) * settings.inner_folds
-        assert len(trials) == len(ROWS) * per_line
+        assert len(trials) == len(rows) * per_line
         expected = [
             ({**settings.defaults, **candidate}, split)
             for candidate in candidates
@@ -8121,6 +8844,414 @@ class TestPositionJitter:
         ]
 
 
+class TestDetuningJitterAndRabiSpread:
+    """``--detuning-jitter`` and ``--rabi-spread`` (#889): passed to every map of A and B."""
+
+    def test_a_and_b_carry_both_options_with_the_runs_seed(self) -> None:
+        settings = _replace(
+            QUICK,
+            v_over_omega=(0.5, 2.0),
+            detuning_jitter=0.18,
+            rabi_spread=0.02,
+            jitter_samples=3,
+        )
+        configs = [r.config["config"] for r in bench.representations(settings) if r.arm in "AB"]
+        assert len(configs) == 4
+        for config in configs:
+            assert config["detuning_jitter"] == 0.18
+            assert config["rabi_spread"] == 0.02
+            assert config["position_jitter"] == 0.0
+            assert (config["jitter_samples"], config["jitter_seed"]) == (3, bench.jitter_seed(0))
+        static = _replace(QUICK, rabi_spread=0.02)
+        (a,) = [r for r in bench.representations(static) if r.arm == "A"]
+        assert a.config["config"]["jitter_samples"] is None
+        assert a.config["config"]["jitter_seed"] == bench.jitter_seed(0)
+        assert "detuning_jitter" not in a.config["config"]
+        # Without either option the map is passed neither, so its config is that of before.
+        (plain,) = [r for r in bench.representations(QUICK) if r.arm == "A"]
+        assert {"detuning_jitter", "rabi_spread"}.isdisjoint(plain.config["config"])
+
+    def test_arm_a_is_the_map_with_the_options_and_b_does_not_depend_on_v(self) -> None:
+        """
+        Arm A's features are those of the library's map built here with the run's seed;
+        arm B's are the same at two ``V/Ω`` (it is reused across them), and both differ from
+        the map without the options.
+        """
+        settings = _replace(
+            QUICK,
+            v_over_omega=(0.5, 2.0),
+            position_jitter=0.2,
+            detuning_jitter=0.3 * OMEGA,
+            rabi_spread=0.05,
+            jitter_samples=3,
+        )
+        by_hand = RydbergFeatureMap(
+            AtomRegister.chain(4, bench.spacing(0.5, OMEGA, DEFAULT_C6)),
+            PulseEncoding(4, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.1 * OMEGA,
+            n_steps=QUICK.n_steps,
+            position_jitter=0.2,
+            detuning_jitter=0.3 * OMEGA,
+            rabi_spread=0.05,
+            jitter_samples=3,
+            jitter_seed=bench.jitter_seed(0),
+        ).transform(REALISM_X)
+        a = _rep(settings, "A", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(a, by_hand.numpy())
+        b_low = _rep(settings, "B", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(b_low, _rep(settings, "B", 2.0).compute(REALISM_X))
+        plain = _replace(settings, detuning_jitter=0.0, rabi_spread=0.0)
+        assert np.abs(b_low - _rep(plain, "B", 0.5).compute(REALISM_X)).max() > 1e-2
+
+    @pytest.mark.slow
+    def test_a_line_records_the_jitter_seed_with_the_spread_alone(self) -> None:
+        settings = _replace(QUICK, arms=("A", "C"), n_trials=0, rabi_spread=0.02)
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        assert {r["seeds"]["jitter_seed"] for r in records} == {bench.jitter_seed(0)}
+        assert {r["settings"]["rabi_spread"] for r in records} == {0.02}
+        assert {r["settings"]["detuning_jitter"] for r in records} == {0.0}
+
+
+class TestGlobalRabiJitter:
+    """``--global-rabi-jitter`` (#896): passed to every map of A and B with the run's seed."""
+
+    def test_a_and_b_carry_the_option_with_the_runs_seed(self) -> None:
+        settings = _replace(
+            QUICK, v_over_omega=(0.5, 2.0), global_rabi_jitter=0.008, jitter_samples=3
+        )
+        configs = [r.config["config"] for r in bench.representations(settings) if r.arm in "AB"]
+        assert len(configs) == 4
+        for config in configs:
+            assert config["global_rabi_jitter"] == 0.008
+            assert "detuning_jitter" not in config and "global_detuning_jitter" not in config
+            assert (config["jitter_samples"], config["jitter_seed"]) == (3, bench.jitter_seed(0))
+        (plain,) = [r for r in bench.representations(QUICK) if r.arm == "A"]
+        assert "global_rabi_jitter" not in plain.config["config"]
+
+    def test_arm_a_is_the_map_with_the_option_and_b_does_not_depend_on_v(self) -> None:
+        """
+        Arm A's features are those of the library's map built here with the run's seed and
+        every option of #889 and #896; arm B's are the same at two ``V/Ω`` (it is reused
+        across them), and differ from the map without ``global_rabi_jitter``.
+        """
+        options: dict[str, Any] = {
+            "position_jitter": 0.2,
+            "detuning_jitter": 0.3 * OMEGA,
+            "rabi_spread": 0.05,
+            "global_rabi_jitter": 0.2,
+            "jitter_samples": 3,
+        }
+        settings = _replace(QUICK, v_over_omega=(0.5, 2.0), **options)
+        by_hand = RydbergFeatureMap(
+            AtomRegister.chain(4, bench.spacing(0.5, OMEGA, DEFAULT_C6)),
+            PulseEncoding(4, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.1 * OMEGA,
+            n_steps=QUICK.n_steps,
+            jitter_seed=bench.jitter_seed(0),
+            **options,
+        ).transform(REALISM_X)
+        a = _rep(settings, "A", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(a, by_hand.numpy())
+        b_low = _rep(settings, "B", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(b_low, _rep(settings, "B", 2.0).compute(REALISM_X))
+        without = _replace(settings, global_rabi_jitter=0.0)
+        assert np.abs(b_low - _rep(without, "B", 0.5).compute(REALISM_X)).max() > 1e-3
+
+    @pytest.mark.slow
+    def test_a_line_records_the_jitter_seed_and_the_option(self) -> None:
+        settings = _replace(
+            QUICK, arms=("A", "C"), n_trials=0, global_rabi_jitter=0.008, jitter_samples=2
+        )
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        assert {r["seeds"]["jitter_seed"] for r in records} == {bench.jitter_seed(0)}
+        assert {r["settings"]["global_rabi_jitter"] for r in records} == {0.008}
+        assert {r["settings"]["jitter_samples"] for r in records} == {2}
+
+
+class TestDetuningSpread:
+    """``--detuning-spread`` (#897): passed to every map of A and B with the run's seed."""
+
+    def test_a_and_b_carry_the_option_with_the_runs_seed(self) -> None:
+        settings = _replace(QUICK, v_over_omega=(0.5, 2.0), detuning_spread=0.37)
+        configs = [r.config["config"] for r in bench.representations(settings) if r.arm in "AB"]
+        assert len(configs) == 4
+        for config in configs:
+            assert config["detuning_spread"] == 0.37
+            assert "detuning_jitter" not in config and "rabi_spread" not in config
+            assert (config["jitter_samples"], config["jitter_seed"]) == (
+                None,
+                bench.jitter_seed(0),
+            )
+        (plain,) = [r for r in bench.representations(QUICK) if r.arm == "A"]
+        assert "detuning_spread" not in plain.config["config"]
+
+    def test_arm_a_is_the_map_with_the_option_and_b_does_not_depend_on_v(self) -> None:
+        """
+        Arm A's features are those of the library's map built here with the run's seed and
+        every option of #889, #896 and #897; arm B's are the same at two ``V/Ω`` (it is reused
+        across them), and differ from the map without ``detuning_spread``.
+        """
+        options: dict[str, Any] = {
+            "position_jitter": 0.2,
+            "detuning_jitter": 0.3 * OMEGA,
+            "rabi_spread": 0.05,
+            "global_rabi_jitter": 0.2,
+            "detuning_spread": 0.3 * OMEGA,
+            "jitter_samples": 3,
+        }
+        settings = _replace(QUICK, v_over_omega=(0.5, 2.0), **options)
+        by_hand = RydbergFeatureMap(
+            AtomRegister.chain(4, bench.spacing(0.5, OMEGA, DEFAULT_C6)),
+            PulseEncoding(4, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.1 * OMEGA,
+            n_steps=QUICK.n_steps,
+            jitter_seed=bench.jitter_seed(0),
+            **options,
+        ).transform(REALISM_X)
+        a = _rep(settings, "A", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(a, by_hand.numpy())
+        b_low = _rep(settings, "B", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(b_low, _rep(settings, "B", 2.0).compute(REALISM_X))
+        without = _replace(settings, detuning_spread=0.0)
+        assert np.abs(b_low - _rep(without, "B", 0.5).compute(REALISM_X)).max() > 1e-3
+
+    @pytest.mark.slow
+    def test_a_line_records_the_jitter_seed_and_the_option(self) -> None:
+        settings = _replace(QUICK, arms=("A", "C"), n_trials=0, detuning_spread=0.37)
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        assert {r["seeds"]["jitter_seed"] for r in records} == {bench.jitter_seed(0)}
+        assert {r["settings"]["detuning_spread"] for r in records} == {0.37}
+        assert {r["settings"]["jitter_samples"] for r in records} == {None}
+
+
+class TestGlobalDetuningJitter:
+    """``--global-detuning-jitter`` (#905): passed to every map of A and B with the run's seed."""
+
+    def test_a_and_b_carry_the_option_with_the_runs_seed(self) -> None:
+        settings = _replace(
+            QUICK, v_over_omega=(0.5, 2.0), global_detuning_jitter=0.18, jitter_samples=3
+        )
+        configs = [r.config["config"] for r in bench.representations(settings) if r.arm in "AB"]
+        assert len(configs) == 4
+        for config in configs:
+            assert config["global_detuning_jitter"] == 0.18
+            assert "detuning_jitter" not in config and "global_rabi_jitter" not in config
+            assert (config["jitter_samples"], config["jitter_seed"]) == (3, bench.jitter_seed(0))
+        (plain,) = [r for r in bench.representations(QUICK) if r.arm == "A"]
+        assert "global_detuning_jitter" not in plain.config["config"]
+
+    def test_arm_a_is_the_map_with_the_option_and_b_does_not_depend_on_v(self) -> None:
+        """
+        Arm A's features are those of the library's map built here with the run's seed and
+        every option of #889, #896, #897 and #905; arm B's are the same at two ``V/Ω`` (it is
+        reused across them), and differ from the map without ``global_detuning_jitter``.
+        """
+        options: dict[str, Any] = {
+            "position_jitter": 0.2,
+            "detuning_jitter": 0.3 * OMEGA,
+            "rabi_spread": 0.05,
+            "global_rabi_jitter": 0.2,
+            "detuning_spread": 0.3 * OMEGA,
+            "global_detuning_jitter": 0.3 * OMEGA,
+            "jitter_samples": 3,
+        }
+        settings = _replace(QUICK, v_over_omega=(0.5, 2.0), **options)
+        by_hand = RydbergFeatureMap(
+            AtomRegister.chain(4, bench.spacing(0.5, OMEGA, DEFAULT_C6)),
+            PulseEncoding(4, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.1 * OMEGA,
+            n_steps=QUICK.n_steps,
+            jitter_seed=bench.jitter_seed(0),
+            **options,
+        ).transform(REALISM_X)
+        a = _rep(settings, "A", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(a, by_hand.numpy())
+        b_low = _rep(settings, "B", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(b_low, _rep(settings, "B", 2.0).compute(REALISM_X))
+        without = _replace(settings, global_detuning_jitter=0.0)
+        assert np.abs(b_low - _rep(without, "B", 0.5).compute(REALISM_X)).max() > 1e-3
+
+    @pytest.mark.slow
+    def test_a_line_records_the_jitter_seed_and_the_option(self) -> None:
+        """With the option alone on, the line records the seed it draws ``c`` from."""
+        settings = _replace(
+            QUICK, arms=("A", "C"), n_trials=0, global_detuning_jitter=0.18, jitter_samples=2
+        )
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        assert {r["seeds"]["jitter_seed"] for r in records} == {bench.jitter_seed(0)}
+        assert {r["settings"]["global_detuning_jitter"] for r in records} == {0.18}
+        assert {r["settings"]["jitter_samples"] for r in records} == {2}
+
+    def test_the_documented_bracket_is_the_preset_with_its_detuning_split(self) -> None:
+        """
+        The module docstring's recipe for bracketing the split of the preset's 0.18 rad/µs
+        (#905's decision): the command it writes out, with and without the override of the
+        last point, is the Aquila preset's values without ``--device`` but for ``σ_Δ`` and
+        ``σ_c``, with ``σ_Δ² + σ_c² = 0.18²`` at ``σ_c = 0.18/√2`` (equal shares, to the five
+        digits written: ``2 · 0.12728² = 0.0324004``) and ``σ_c = 0.18`` (all common);
+        ``σ_c = 0`` is the preset itself.
+        """
+        spans = [
+            span
+            for name, span in TestDocumentedOptionValues._spans()
+            if name == "examples/benchmark_rydberg_features.py"
+            and re.search(r"--global-detuning-jitter\s+\d", span)
+        ]
+        assert len(spans) == 2
+        full, last = spans
+        parser = bench._parser()
+        run = ["--levels", "8", "--jitter-samples", "2"]
+        preset = bench.device_preset("aquila", OMEGA)
+        split = {"detuning_jitter", "global_detuning_jitter"}
+        found = []
+        for argv in (full.split(), full.split() + last.split()):
+            args = parser.parse_args(argv + run)
+            assert args.device is None
+            fields = bench._realism(args, parser)
+            assert args.shots == preset["shots"]
+            assert {k: fields[k] for k in preset if k not in split | {"shots"}} == {
+                k: v for k, v in preset.items() if k not in split | {"shots"}
+            }
+            sigma_delta, sigma_c = fields["detuning_jitter"], fields["global_detuning_jitter"]
+            assert sigma_delta**2 + sigma_c**2 == pytest.approx(0.18**2, rel=2e-5, abs=0)
+            found.append(sigma_c)
+            # The command is a run the runner takes.
+            _replace(bench.Settings(), **fields, shots=args.shots)
+        assert found == [pytest.approx(0.18 / math.sqrt(2), rel=1e-5, abs=0), 0.18]
+        assert preset["global_detuning_jitter"] == 0.0
+
+
+class TestGlobalDetuningOffset:
+    """
+    ``--global-detuning-offset`` (#906): one fixed ``δ`` of every atom's detuning in A and B.
+
+    It draws nothing, so it is passed without the run's seed when it is the only option.
+    """
+
+    def test_a_and_b_carry_the_option_without_a_seed(self) -> None:
+        for offset in (0.63, -0.63):
+            settings = _replace(QUICK, v_over_omega=(0.5, 2.0), global_detuning_offset=offset)
+            configs = [
+                r.config["config"] for r in bench.representations(settings) if r.arm in "AB"
+            ]
+            assert len(configs) == 4
+            for config in configs:
+                assert config["global_detuning_offset"] == offset
+                assert (config["jitter_samples"], config["jitter_seed"]) == (None, None)
+        (plain,) = [r for r in bench.representations(QUICK) if r.arm == "A"]
+        assert "global_detuning_offset" not in plain.config["config"]
+        # Beside the drawing options the seed is the run's, as without it.
+        drawn = _replace(QUICK, global_detuning_offset=-0.63, detuning_spread=0.37)
+        (a,) = [r for r in bench.representations(drawn) if r.arm == "A"]
+        assert a.config["config"]["jitter_seed"] == bench.jitter_seed(0)
+
+    def test_arm_a_is_the_map_with_the_option_and_b_does_not_depend_on_v(self) -> None:
+        """
+        Arm A's features are those of the library's map built here with the run's seed,
+        every option of #889, #896, #897 and #905 and ``δ = −0.63``; arm B's are the same at
+        two ``V/Ω`` (it is reused across them), and differ from the map without the offset.
+        """
+        options: dict[str, Any] = {
+            "position_jitter": 0.2,
+            "detuning_jitter": 0.3 * OMEGA,
+            "rabi_spread": 0.05,
+            "global_rabi_jitter": 0.2,
+            "detuning_spread": 0.3 * OMEGA,
+            "global_detuning_jitter": 0.3 * OMEGA,
+            "global_detuning_offset": -0.63,
+            "jitter_samples": 3,
+        }
+        settings = _replace(QUICK, v_over_omega=(0.5, 2.0), **options)
+        by_hand = RydbergFeatureMap(
+            AtomRegister.chain(4, bench.spacing(0.5, OMEGA, DEFAULT_C6)),
+            PulseEncoding(4, omega=OMEGA),
+            c6=DEFAULT_C6,
+            gamma=0.1 * OMEGA,
+            n_steps=QUICK.n_steps,
+            jitter_seed=bench.jitter_seed(0),
+            **options,
+        ).transform(REALISM_X)
+        a = _rep(settings, "A", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(a, by_hand.numpy())
+        b_low = _rep(settings, "B", 0.5).compute(REALISM_X)
+        np.testing.assert_array_equal(b_low, _rep(settings, "B", 2.0).compute(REALISM_X))
+        without = _replace(settings, global_detuning_offset=0.0)
+        assert np.abs(b_low - _rep(without, "B", 0.5).compute(REALISM_X)).max() > 1e-3
+
+    @pytest.mark.slow
+    def test_a_line_records_the_option_and_no_seed(self) -> None:
+        """With the option alone, each line records it and no ``jitter_seed``: none is drawn."""
+        settings = _replace(QUICK, arms=("A", "C"), n_trials=0, global_detuning_offset=-0.63)
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        records = list(
+            bench.run_dataset(
+                "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+            )
+        )
+        assert records
+        assert {r["settings"]["global_detuning_offset"] for r in records} == {-0.63}
+        assert all("jitter_seed" not in r["seeds"] for r in records)
+        assert {r["settings"]["jitter_samples"] for r in records} == {None}
+        a = [r["feature_map"]["config"] for r in records if r["arm"] == "A"]
+        assert a and {config["global_detuning_offset"] for config in a} == {-0.63}
+
+    def test_the_documented_bracket_is_the_preset_with_an_offset(self) -> None:
+        """
+        The module docstring's recipe for bracketing the datasheet's 0.63 rad/µs (#906's
+        decision): the command it writes out, with and without the override of the second
+        point, is the Aquila preset's values without ``--device`` but for ``δ``, at
+        ``δ = +0.63`` and ``−0.63``; ``δ = 0`` is the preset itself.
+        """
+        spans = [
+            span
+            for name, span in TestDocumentedOptionValues._spans()
+            if name == "examples/benchmark_rydberg_features.py"
+            and re.search(r"--global-detuning-offset\s+-?\d", span)
+        ]
+        assert len(spans) == 2
+        full, last = spans
+        parser = bench._parser()
+        run = ["--levels", "8", "--jitter-samples", "2"]
+        preset = bench.device_preset("aquila", OMEGA)
+        found = []
+        for argv in (full.split(), full.split() + last.split()):
+            args = parser.parse_args(argv + run)
+            assert args.device is None
+            fields = bench._realism(args, parser)
+            assert args.shots == preset["shots"]
+            others = set(preset) - {"global_detuning_offset", "shots"}
+            assert {k: fields[k] for k in others} == {k: preset[k] for k in others}
+            found.append(fields["global_detuning_offset"])
+            # The command is a run the runner takes.
+            _replace(bench.Settings(), **fields, shots=args.shots)
+        assert found == [0.63, -0.63]
+        assert preset["global_detuning_offset"] == 0.0
+
+
 class TestArmBUnderRealism:
     """Arm B keeps its definition: A's encoding, detection error and jitter, no interactions."""
 
@@ -8201,6 +9332,12 @@ class TestDevicePreset:
         assert preset == {
             "readout_error": (0.01, 0.08),
             "position_jitter": 0.2,
+            "detuning_jitter": 0.18,
+            "rabi_spread": 0.02,
+            "global_rabi_jitter": 0.008,
+            "detuning_spread": 0.37,
+            "global_detuning_jitter": 0.0,
+            "global_detuning_offset": 0.0,
             "encoding": "global-drive",
             "t_ramp": 0.05,
             "n_ramp_segments": bench.AQUILA_RAMP_SEGMENTS,
@@ -8527,10 +9664,13 @@ class TestDevicePreset:
         """
         At ``V/Ω = 100`` the nominal chain is 4.03 µm apart, and the preset keeps it, although
         a displaced register of the run's own jitter, drawn here by hand from its seed
-        (``N(0, 0.2²)`` per coordinate), brings a pair closer than 4 µm.
+        (``N(0, 0.2²)`` per coordinate, after the preset's Rabi-frequency pattern, #889),
+        brings a pair closer than 4 µm.
         """
         settings = self._preset(v_over_omega=(100.0,), jitter_samples=4)
+        assert settings.rabi_spread > 0
         generator = torch.Generator().manual_seed(bench.jitter_seed(settings.random_state))
+        torch.randn((4,), generator=generator, dtype=torch.float64)  # the pattern u comes first
         z = torch.randn((4, 4, 2), generator=generator, dtype=torch.float64)
         chain = AtomRegister.chain(4, bench.spacing(100.0, OMEGA, DEFAULT_C6)).positions
         displaced = [(chain + 0.2 * z[k]).numpy() for k in range(4)]
@@ -8549,6 +9689,20 @@ class TestDevicePreset:
             (
                 {"t_ramp": 0.06},
                 re.escape("device='aquila' sets t_ramp=0.05; got t_ramp=0.06."),
+            ),
+            (
+                {"global_detuning_jitter": 0.1},
+                re.escape(
+                    "device='aquila' sets global_detuning_jitter=0.0; got "
+                    "global_detuning_jitter=0.1."
+                ),
+            ),
+            (
+                {"global_detuning_offset": -0.63},
+                re.escape(
+                    "device='aquila' sets global_detuning_offset=0.0; got "
+                    "global_detuning_offset=-0.63."
+                ),
             ),
             (
                 {"device": "rubidium"},
@@ -8602,6 +9756,15 @@ class TestDevicePreset:
             ["--shots", "100"],
             ["--readout-error", "0.01", "0.08"],
             ["--position-jitter", "0.2"],
+            ["--detuning-jitter", "0.18"],
+            ["--rabi-spread", "0.02"],
+            ["--global-rabi-jitter", "0.008"],
+            ["--detuning-spread", "0.37"],
+            ["--global-detuning-jitter", "0.1"],
+            ["--global-detuning-jitter", "0"],
+            ["--global-detuning-offset", "0.63"],
+            ["--global-detuning-offset", "-0.63"],
+            ["--global-detuning-offset", "0"],
             ["--encoding", "global-drive"],
             ["--t-ramp", "0.06"],
             ["--n-ramp-segments", "8"],
@@ -8617,20 +9780,114 @@ class TestDevicePreset:
         assert f"argument {option[0]}: --device aquila sets it to" in error
         assert not (tmp_path / "o.jsonl").exists()
 
+    def test_the_global_detuning_jitter_is_refused_with_the_presets_zero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """
+        #905's decision: the preset sets ``global_detuning_jitter`` to 0.0, so the check of
+        every preset option names it, and the run takes the preset whole.
+        """
+        argv = ["--device", "aquila", "--levels", "8", "--jitter-samples", "4"]
+        with pytest.raises(SystemExit):
+            bench.main([*argv, "--global-detuning-jitter", "0.1", "--out", str(tmp_path / "o")])
+        assert capsys.readouterr().err.endswith(
+            "error: argument --global-detuning-jitter: --device aquila sets it to 0.0; "
+            "leave it out\n"
+        )
+
+    def test_the_global_detuning_offset_is_refused_with_the_presets_zero(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """
+        #906's decision: refused beside ``--device`` as #905's option is, through the
+        preset's ``0.0``, also for the negative end of the bracket.
+        """
+        argv = ["--device", "aquila", "--levels", "8", "--jitter-samples", "4"]
+        with pytest.raises(SystemExit):
+            bench.main([*argv, "--global-detuning-offset", "-0.63", "--out", str(tmp_path / "o")])
+        assert capsys.readouterr().err.endswith(
+            "error: argument --global-detuning-offset: --device aquila sets it to 0.0; "
+            "leave it out\n"
+        )
+
+    #: Recorded on 167c09b (the head of #908, before #905) with the unmodified script, as
+    #: ``TestDefaultRunIsUnchanged`` records its values: per run of the preset (``QUICK``,
+    #: the default grid, and ``QUICK`` with ``--correlations`` and two readout times, each
+    #: with ``--levels 8 --jitter-samples 2``), ``(number, SHA-256 of the newline-joined
+    #: cache_key("0" * 64, config, KEY_ENV, "c" * 64), SHA-256 of the newline-joined
+    #: shot_stream_seed(config, PIN_X), SHA-256 of json.dumps(settings.as_dict(),
+    #: sort_keys=True))`` over every representation with a config.
+    PRESET_PINS: ClassVar[dict[str, tuple[int, str, str, str]]] = {
+        "quick": (
+            3,
+            "5d1ed233ba379a138b8a45ceef83c9e5ba4db63ad5aa5cb3d3f7befe40e575f9",
+            "940d700c9b79e36cea11405e6c5c14e522c3a27684926e786156dd36b28d7804",
+            "69251e63aa181c84e1aeef3cefd0ed59f062822712a64548379c498aa6437bff",
+        ),
+        "default": (
+            57,
+            "f3b65afb6d4662a9feecb182217ba505b108dd986f8234ebc7499ff25be00819",
+            "242282509569580c304bd31ab6cafec071a25af95a66e1fd034f247d763135a7",
+            "c0783db8853aa4550e2e100340a459f13bd8a8fc880e0dc271fae44334be2721",
+        ),
+        "quick-correlations": (
+            3,
+            "6c55795a6b92cebc33588797eac2d9a5350c9510ac6febaf9d805c3a84cd549a",
+            "03d69c5364e537168ddabef15b1bcacf7d47cd95f427243202b236b87e6bbc94",
+            "2517a18896c461c0caeacd7b5af93ddc33f5733b21d9768c61084ff0588b5071",
+        ),
+    }
+
+    @pytest.mark.parametrize("name", ["quick", "default", "quick-correlations"])
+    def test_a_preset_run_keeps_its_configs_cache_keys_and_settings(self, name: str) -> None:
+        """
+        #905's decision: a run under ``--device aquila`` keeps its lines, configs and cache
+        keys bit for bit.  Its maps' configs, and with them the cache keys and shot streams,
+        are those of before; ``settings`` gains ``global_detuning_jitter``, at ``0.0``, as
+        every line gains a new option's field at its default, and is otherwise the same.
+        """
+        base = {
+            "quick": QUICK,
+            "default": bench.Settings(),
+            "quick-correlations": _replace(QUICK, correlations=True, readout_times=(0.1, 0.25)),
+        }[name]
+        preset = {"device": "aquila", "levels": 8, "jitter_samples": 2}
+        settings = _replace(base, **bench.device_preset("aquila", OMEGA), **preset)
+        reps = [r for r in bench.representations(settings) if r.config is not None]
+        keys = [bench.cache_key("0" * 64, r.config, TestGeometry.KEY_ENV, "c" * 64) for r in reps]
+        streams = [str(bench.shot_stream_seed(r.config, PIN_X)) for r in reps]
+        recorded = settings.as_dict()
+        assert recorded.pop("global_detuning_jitter") == 0.0
+        assert recorded.pop("global_detuning_offset") == 0.0
+        assert (
+            len(keys),
+            hashlib.sha256("\n".join(keys).encode()).hexdigest(),
+            hashlib.sha256("\n".join(streams).encode()).hexdigest(),
+            hashlib.sha256(json.dumps(recorded, sort_keys=True).encode()).hexdigest(),
+        ) == self.PRESET_PINS[name]
+        assert all(
+            "global_detuning_jitter" not in r.config["config"]
+            and "global_detuning_offset" not in r.config["config"]
+            for r in reps
+            if r.arm in "AB"
+        )
+
 
 @pytest.mark.slow
 class TestPresetStepCounts:
     """
     The counts *Step counts* ("Device realism") gives for ``step_count(X, tol=1e-4)`` from
     ``V/Ω = 10`` on (#851): arm A under the Aquila preset, ``levels`` continuous, ``K = 2``,
-    on the paragraph's 14 random inputs and two at the bounds.  Each is checked against the
-    starting count rebuilt from a Hamiltonian written out here.
+    on the paragraph's 14 random inputs and two at the bounds, with the preset's detuning
+    offsets and Rabi-frequency pattern since #889 (*The options of #889*), its global
+    Rabi-frequency factors since #896 and its detuning pattern since #897.  Each is checked
+    against the starting count rebuilt from a Hamiltonian written out here.
     """
 
     @staticmethod
-    def spread(positions: np.ndarray, delta: np.ndarray, c6: float) -> float:
+    def spread(positions: np.ndarray, delta: np.ndarray, c6: float, omegas: np.ndarray) -> float:
         """
-        ``E_max − E_min`` of the plateau's ``H = Σ_i Ω/2 X_i − Σ_i Δ_i n_i + Σ_{i<j}
+        ``E_max − E_min`` of the plateau's ``H = Σ_i Ω_i/2 X_i − Σ_i Δ_i n_i + Σ_{i<j}
         C6/r_ij⁶ n_i n_j`` (rad/µs, positions in µm), built from Kronecker products.
         """
         n = len(positions)
@@ -8643,7 +9900,7 @@ class TestPresetStepCounts:
                 out = np.kron(out, matrix if k == atom else np.eye(2))
             return out
 
-        h = sum(OMEGA / 2 * on(x, i) - delta[i] * on(number, i) for i in range(n))
+        h = sum(omegas[i] / 2 * on(x, i) - delta[i] * on(number, i) for i in range(n))
         for i in range(n):
             for j in range(i + 1, n):
                 r = float(np.linalg.norm(positions[i] - positions[j]))
@@ -8657,9 +9914,11 @@ class TestPresetStepCounts:
             # The paragraph's row at V/Ω = 100 for the default seed: 3328 at γ/Ω 0.1, 3584 at 10.
             (0, 0.1, 3328),
             (0, 10.0, 3584),
-            # The ends of its range over random_state 0 to 9 at V/Ω = 100.
-            (6, 0.1, 3072),
-            (2, 10.0, 5120),
+            # The ends of its range over random_state 0 to 9 at V/Ω = 100 with every option of
+            # the preset: 3328 to 4608 since #897 draws v right after u (#907); 3072 to 4608
+            # with the options of #889 and #896, 3072 to 5120 before them.
+            (4, 0.1, 3328),
+            (1, 10.0, 4608),
         ],
     )
     def test_the_count_at_v_100_is_twice_the_start_that_resolves_the_interaction(
@@ -8671,10 +9930,14 @@ class TestPresetStepCounts:
         first of ``2n₀, 4n₀, …`` whose estimate is within ``tol``.  The edge segments of
         ``0.05/32`` µs are in the band ``2^7 τ <= T < 2^8 τ`` (``T = 0.25`` µs), so ``P = 7``;
         the plateau lasts ``T − t_ramp = 0.2`` µs, in the band ``p = 0``, at Ω and
-        ``Δ_i = √3 Ω σ(x_i)``.  ``W`` is its spread over the two displaced registers and the
-        inputs.  An edge segment's ``2^7 τ_k`` is 0.2 µs too, so it sets ``n₀`` only with a
-        larger spread, and the equality below shows that none does: the count is ``2n₀`` from
-        the plateau, set by the interaction, which the jitter seed moves.
+        ``Δ_i = √3 Ω σ(x_i)`` plus the realisation's offset and the static ``σ_s v_i``
+        (#897), and ``Ω_i = Ω (1 + s_g g_k)(1 + s u_i)``, ``u``, the displacements, the
+        offsets and ``g`` (#896) drawn by hand in the order the map documents, ``v``
+        right after ``u`` (#907).
+        ``W`` is its spread over the two realisations and the inputs.  An edge segment's
+        ``2^7 τ_k`` is 0.2 µs too, so it sets ``n₀`` only with a larger spread, and the
+        equality below shows that none does: the count is ``2n₀`` from the plateau, set by
+        the interaction, which the jitter seed moves.
         """
         settings = bench.Settings(
             device="aquila",
@@ -8688,12 +9951,25 @@ class TestPresetStepCounts:
         fmap = bench.feature_map(settings, 100.0, gamma_over_omega, interactions=True)
         assert fmap.step_count(inputs, tol=1e-4) == count
 
-        registers = fmap._jitter_registers
-        assert len(registers) == 2
+        generator = torch.Generator().manual_seed(bench.jitter_seed(random_state))
+        u = torch.randn((4,), generator=generator, dtype=torch.float64).numpy()
+        v = torch.randn((4,), generator=generator, dtype=torch.float64).numpy()
+        z = torch.randn((2, 4, 2), generator=generator, dtype=torch.float64).numpy()
+        offsets = torch.randn((2, 4), generator=generator, dtype=torch.float64).numpy()
+        g = torch.randn((2,), generator=generator, dtype=torch.float64).numpy()
+        assert settings.global_rabi_jitter == 0.008
+        # No c after g: the preset sets no global_detuning_jitter (#896).
+        assert settings.detuning_spread == 0.37
+        nominal = np.asarray(fmap.register.positions)
         deltas = math.sqrt(3) * OMEGA / (1.0 + np.exp(-inputs))
         w = max(
-            self.spread(np.asarray(register.positions), delta, settings.c6)
-            for register in registers
+            self.spread(
+                nominal + settings.position_jitter * z[k],
+                delta + settings.detuning_jitter * offsets[k] + settings.detuning_spread * v,
+                settings.c6,
+                OMEGA * (1 + settings.global_rabi_jitter * g[k]) * (1 + settings.rabi_spread * u),
+            )
+            for k in range(2)
             for delta in deltas
         )
         gamma = gamma_over_omega * OMEGA
@@ -8719,7 +9995,67 @@ class TestRealismSettings:
             ({"position_jitter": math.inf}, "position_jitter must be a finite number >= 0"),
             ({"position_jitter": True}, "position_jitter must be a finite number >= 0"),
             ({"position_jitter": 0.2}, "jitter_samples is required with position_jitter > 0"),
-            ({"jitter_samples": 4}, "jitter_samples is the number of displaced registers"),
+            ({"jitter_samples": 4}, "jitter_samples is the number of realisations"),
+            ({"detuning_jitter": -0.1}, "detuning_jitter must be a finite number >= 0"),
+            ({"detuning_jitter": math.nan}, "detuning_jitter must be a finite number >= 0"),
+            ({"detuning_jitter": True}, "detuning_jitter must be a finite number >= 0"),
+            ({"rabi_spread": -0.01}, "rabi_spread must be a finite number >= 0"),
+            ({"rabi_spread": math.inf}, "rabi_spread must be a finite number >= 0"),
+            ({"detuning_jitter": 0.18}, "jitter_samples is required with detuning_jitter > 0"),
+            ({"global_rabi_jitter": -0.01}, "global_rabi_jitter must be a finite number >= 0"),
+            ({"global_rabi_jitter": math.nan}, "global_rabi_jitter must be a finite number >= 0"),
+            ({"global_rabi_jitter": True}, "global_rabi_jitter must be a finite number >= 0"),
+            (
+                {"global_rabi_jitter": 0.008},
+                "jitter_samples is required with global_rabi_jitter > 0",
+            ),
+            ({"detuning_spread": -0.01}, "detuning_spread must be a finite number >= 0"),
+            ({"detuning_spread": math.inf}, "detuning_spread must be a finite number >= 0"),
+            ({"detuning_spread": True}, "detuning_spread must be a finite number >= 0"),
+            (
+                {"detuning_spread": 0.37, "jitter_samples": 4},
+                "jitter_samples is the number of realisations",
+            ),
+            (
+                {"global_detuning_jitter": -0.01},
+                "global_detuning_jitter must be a finite number >= 0 \\(rad/µs\\)",
+            ),
+            (
+                {"global_detuning_jitter": math.inf},
+                "global_detuning_jitter must be a finite number >= 0",
+            ),
+            (
+                {"global_detuning_jitter": True},
+                "global_detuning_jitter must be a finite number >= 0",
+            ),
+            (
+                {"global_detuning_jitter": 0.18},
+                "jitter_samples is required with global_detuning_jitter > 0",
+            ),
+            (
+                {"global_detuning_offset": math.nan},
+                "global_detuning_offset must be a finite number \\(rad/µs\\); got nan",
+            ),
+            (
+                {"global_detuning_offset": -math.inf},
+                "global_detuning_offset must be a finite number \\(rad/µs\\); got -inf",
+            ),
+            (
+                {"global_detuning_offset": True},
+                "global_detuning_offset must be a finite number \\(rad/µs\\); got True",
+            ),
+            (
+                {"global_detuning_offset": "0.63"},
+                "global_detuning_offset must be a finite number \\(rad/µs\\); got '0.63'",
+            ),
+            (
+                {"global_detuning_offset": 0.63, "jitter_samples": 4},
+                "jitter_samples is the number of realisations",
+            ),
+            (
+                {"rabi_spread": 0.02, "jitter_samples": 4},
+                "jitter_samples is the number of realisations",
+            ),
             (
                 {"position_jitter": 0.2, "jitter_samples": 0},
                 "jitter_samples must be an integer >= 1; got 0",
@@ -8753,6 +10089,17 @@ class TestRealismSettings:
         with pytest.raises(ValueError, match=match):
             _replace(QUICK, **changes)
 
+    def test_k_without_an_averaged_option_names_every_one(self) -> None:
+        """The four options ``K`` counts the realisations of, #905's among them (#896's rule)."""
+        with pytest.raises(ValueError) as caught:
+            _replace(QUICK, rabi_spread=0.02, jitter_samples=4)
+        assert str(caught.value) == (
+            "jitter_samples is the number of realisations of the position jitter, the detuning "
+            "jitter, the global Rabi-frequency jitter and the global detuning jitter; got "
+            "jitter_samples=4 with position_jitter=0.0, detuning_jitter=0.0, "
+            "global_rabi_jitter=0.0 and global_detuning_jitter=0.0."
+        )
+
     def test_valid_options_and_their_record(self) -> None:
         settings = _realistic(readout_error=[0.0, 0.0], levels="continuous")
         assert settings.readout_error == (0.0, 0.0)
@@ -8766,9 +10113,16 @@ class TestRealismSettings:
             "t_ramp": 0.0503,
             "n_ramp_segments": 2,
             "device": None,
+            "detuning_jitter": 0.0,
+            "rabi_spread": 0.0,
+            "global_rabi_jitter": 0.0,
+            "detuning_spread": 0.0,
+            "global_detuning_jitter": 0.0,
+            "global_detuning_offset": 0.0,
         }
 
-    #: The fields of #775 and their defaults: a run without the options records these.
+    #: The fields of #775, #889, #896, #897, #905 and #906 and their defaults: a run without
+    #: the options records these.
     REALISM_DEFAULTS: ClassVar[dict[str, Any]] = {
         "readout_error": None,
         "position_jitter": 0.0,
@@ -8778,6 +10132,12 @@ class TestRealismSettings:
         "t_ramp": None,
         "n_ramp_segments": None,
         "device": None,
+        "detuning_jitter": 0.0,
+        "rabi_spread": 0.0,
+        "global_rabi_jitter": 0.0,
+        "detuning_spread": 0.0,
+        "global_detuning_jitter": 0.0,
+        "global_detuning_offset": 0.0,
     }
 
     def test_the_command_line_passes_every_option(
@@ -8794,6 +10154,12 @@ class TestRealismSettings:
             "--readout-error", "0.02", "0.05",
             "--position-jitter", "0.3",
             "--jitter-samples", "6",
+            "--detuning-jitter", "0.4",
+            "--rabi-spread", "0.03",
+            "--global-rabi-jitter", "0.01",
+            "--detuning-spread", "0.5",
+            "--global-detuning-jitter", "0.12",
+            "--global-detuning-offset", "-0.63",
             "--encoding", "global-drive",
             "--levels", "5",
             "--t-ramp", "0.06",
@@ -8805,6 +10171,12 @@ class TestRealismSettings:
             readout_error=(0.02, 0.05),
             position_jitter=0.3,
             jitter_samples=6,
+            detuning_jitter=0.4,
+            rabi_spread=0.03,
+            global_rabi_jitter=0.01,
+            detuning_spread=0.5,
+            global_detuning_jitter=0.12,
+            global_detuning_offset=-0.63,
             encoding="global-drive",
             levels=5,
             t_ramp=0.06,
@@ -8816,6 +10188,12 @@ class TestRealismSettings:
             readout_error=(0.02, 0.05),
             position_jitter=0.3,
             jitter_samples=6,
+            detuning_jitter=0.4,
+            rabi_spread=0.03,
+            global_rabi_jitter=0.01,
+            detuning_spread=0.5,
+            global_detuning_jitter=0.12,
+            global_detuning_offset=-0.63,
             encoding="global-drive",
             levels=5,
             t_ramp=0.06,
@@ -8829,6 +10207,12 @@ class TestRealismSettings:
             "--readout-error",
             "--position-jitter",
             "--jitter-samples",
+            "--detuning-jitter",
+            "--rabi-spread",
+            "--global-rabi-jitter",
+            "--detuning-spread",
+            "--global-detuning-jitter",
+            "--global-detuning-offset",
             "--encoding",
             "--levels",
             "--t-ramp",
@@ -8919,8 +10303,8 @@ class TestDefaultRunIsUnchanged:
     def test_a_line_gains_only_the_new_settings_at_their_defaults(self, quick: Any) -> None:
         """
         Every field of a ``--quick`` line is there as before (``FIELDS``), its seeds and
-        configs too (:class:`TestQuick`); ``settings`` gains the fields of #775, at their
-        defaults, and keeps every other value.
+        configs too (:class:`TestQuick`); ``settings`` gains the fields of #775, #889, #896, #897,
+        #905 and #906, at their defaults, and keeps every other value.
         """
         defaults = TestRealismSettings.REALISM_DEFAULTS
         for record in quick.lines:
@@ -9022,10 +10406,17 @@ class TestSummaryRealism:
         ideal, noisy = self._run(), self._run(readout_error=[0.01, 0.08])
         assert self._refusal(ideal + noisy) == (
             "dataset 'positive-control' has lines of 2 device models (readout_error, "
-            "position_jitter, jitter_samples, encoding) in row A/linear chain V/Ω=1 γ/Ω=0.1: "
-            "readout_error none, position_jitter 0, jitter_samples none, encoding square (2 "
-            "lines); readout_error [0.01, 0.08], position_jitter 0, jitter_samples none, "
-            "encoding square (2 lines) (rows with more than one: 2 of 3).  " + self.ADVICE
+            "position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
+            "global_rabi_jitter, detuning_spread, global_detuning_jitter, global_detuning_offset) "
+            "in row "
+            "A/linear chain V/Ω=1 γ/Ω=0.1: readout_error none, position_jitter 0, "
+            "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+            "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 (2 lines); "
+            "readout_error [0.01, 0.08], position_jitter 0, jitter_samples none, encoding "
+            "square, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+            "global_detuning_jitter 0, global_detuning_offset 0 (2 lines) (rows with more than "
+            "one: 2 of 3).  " + self.ADVICE
         )
         assert "readout_error [0.01, 0.08], position_jitter 0" in self._refusal(
             noisy + self._run(readout_error=[0.02, 0.08])
@@ -9034,16 +10425,140 @@ class TestSummaryRealism:
     def test_jitter_is_refused_and_so_is_another_number_of_registers(self) -> None:
         jittered = self._run(position_jitter=0.2, jitter_samples=8, jitter_seed=5)
         assert (
-            "readout_error none, position_jitter 0, jitter_samples none, encoding square (2 "
-            "lines); readout_error none, position_jitter 0.2, jitter_samples 8, encoding "
-            "square (2 lines) (rows with more than one: 2 of 3)."
+            "readout_error none, position_jitter 0, jitter_samples none, encoding square, "
+            "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+            "global_detuning_jitter 0, global_detuning_offset 0 (2 lines); readout_error none, "
+            "position_jitter 0.2, "
+            "jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0, "
+            "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 (2 lines) "
+            "(rows with more than one: 2 of 3)."
         ) in self._refusal(self._run() + jittered)
-        assert "position_jitter 0.2, jitter_samples 16, encoding square (2 lines)" in (
+        assert "position_jitter 0.2, jitter_samples 16, encoding square, detuning_jitter 0" in (
             self._refusal(jittered + self._run(position_jitter=0.2, jitter_samples=16))
         )
         # Another seed of one model (another --seed) is the same model, as for the data.
         reseeded = self._run(position_jitter=0.2, jitter_samples=8, jitter_seed=6)
         assert len(bench.summarise(jittered + reseeded).splitlines()) == 4
+
+    def test_the_options_of_889_are_refused_beside_lines_without_them(self) -> None:
+        """
+        ``detuning_jitter`` and ``rabi_spread`` are part of the model (#889): lines without
+        them (the map leaves both keys out then) and lines with them, or with other values,
+        are refused, each value named; another seed of one model is the same model.
+        """
+        offsets = {"detuning_jitter": 0.18, "jitter_samples": 8, "jitter_seed": 5}
+        assert (
+            "encoding square, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, "
+            "detuning_spread 0, global_detuning_jitter 0, global_detuning_offset 0 (2 lines); "
+            "readout_error none, "
+            "position_jitter 0, jitter_samples 8, encoding square, detuning_jitter 0.18, "
+            "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 "
+            "(2 lines)"
+        ) in self._refusal(self._run() + self._run(**offsets))
+        assert (
+            "detuning_jitter 0.18, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+            "global_detuning_jitter 0, global_detuning_offset 0 (2 lines); readout_error none"
+            in (
+                self._refusal(
+                    self._run(**offsets) + self._run(**{**offsets, "detuning_jitter": 0.3})
+                )
+            )
+        )
+        spread = {"rabi_spread": 0.02, "jitter_seed": 5}
+        assert (
+            "detuning_jitter 0, rabi_spread 0.02, global_rabi_jitter 0, detuning_spread 0, "
+            "global_detuning_jitter 0, global_detuning_offset 0 (2 lines)"
+            in self._refusal(self._run() + self._run(**spread))
+        )
+        reseeded = self._run(**{**offsets, "rabi_spread": 0.02, "jitter_seed": 6})
+        both = self._run(**{**offsets, "rabi_spread": 0.02})
+        assert len(bench.summarise(both + reseeded).splitlines()) == 4
+
+    def test_the_option_of_896_is_refused_beside_lines_without_it(self) -> None:
+        """
+        ``global_rabi_jitter`` is part of the model (#896): lines without it (the map leaves
+        the key out then) and lines with it are refused, each value named; another seed of
+        one model is the same model.
+        """
+        fluctuation = {"global_rabi_jitter": 0.008, "jitter_samples": 8, "jitter_seed": 5}
+        assert (
+            "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 "
+            "(2 lines); readout_error none, position_jitter 0, jitter_samples 8, encoding "
+            "square, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0.008, "
+            "detuning_spread 0, global_detuning_jitter 0, global_detuning_offset 0 (2 lines)"
+        ) in self._refusal(self._run() + self._run(**fluctuation))
+        reseeded = self._run(**{**fluctuation, "jitter_seed": 6})
+        assert len(bench.summarise(self._run(**fluctuation) + reseeded).splitlines()) == 4
+
+    def test_the_option_of_897_is_refused_beside_lines_without_it(self) -> None:
+        """
+        ``detuning_spread`` is part of the model (#897): lines without it (the map leaves the
+        key out then) and lines with it are refused, each value named; another seed of one
+        model is the same model.
+        """
+        spread = {"detuning_spread": 0.37, "jitter_seed": 5}
+        assert (
+            "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 (2 lines); "
+            "readout_error none, position_jitter 0, jitter_samples none, encoding square, "
+            "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0.37, "
+            "global_detuning_jitter 0, global_detuning_offset 0 (2 lines)"
+        ) in self._refusal(self._run() + self._run(**spread))
+        reseeded = self._run(**{**spread, "jitter_seed": 6})
+        assert len(bench.summarise(self._run(**spread) + reseeded).splitlines()) == 4
+
+    def test_the_option_of_905_is_refused_beside_lines_without_it(self) -> None:
+        """
+        ``global_detuning_jitter`` is part of the model (#905): lines without it (the map
+        leaves the key out then) and lines with it, or with another split of one variance,
+        are refused, each value named; another seed of one model is the same model.
+        """
+        common = {"global_detuning_jitter": 0.18, "jitter_samples": 8, "jitter_seed": 5}
+        assert (
+            "detuning_spread 0, global_detuning_jitter 0, global_detuning_offset 0 (2 lines); "
+            "readout_error none, "
+            "position_jitter 0, jitter_samples 8, encoding square, detuning_jitter 0, "
+            "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter "
+            "0.18, global_detuning_offset 0 (2 lines)"
+        ) in self._refusal(self._run() + self._run(**common))
+        per_atom = {**common, "global_detuning_jitter": 0.0, "detuning_jitter": 0.18}
+        assert (
+            "jitter_samples 8, encoding square, detuning_jitter 0.18, rabi_spread 0, "
+            "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 (2 lines)"
+        ) in self._refusal(self._run(**common) + self._run(**per_atom))
+        reseeded = self._run(**{**common, "jitter_seed": 6})
+        assert len(bench.summarise(self._run(**common) + reseeded).splitlines()) == 4
+
+    def test_the_option_of_906_is_refused_beside_lines_without_it(self) -> None:
+        """
+        ``global_detuning_offset`` is part of the model (#906): lines without it (the map
+        leaves the key out then) and lines with it are refused, and so are the two ends of
+        the bracket, ``+0.63`` and ``−0.63``, each value named; another seed of one model is
+        the same model.
+        """
+        assert (
+            "detuning_spread 0, global_detuning_jitter 0, global_detuning_offset 0 (2 lines); "
+            "readout_error none, position_jitter 0, jitter_samples none, encoding square, "
+            "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+            "global_detuning_jitter 0, global_detuning_offset 0.63 (2 lines)"
+        ) in self._refusal(self._run() + self._run(global_detuning_offset=0.63))
+        assert (
+            "global_detuning_offset 0.63 (2 lines); readout_error none, position_jitter 0, "
+            "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+            "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset -0.63 (2 lines)"
+        ) in self._refusal(
+            self._run(global_detuning_offset=0.63) + self._run(global_detuning_offset=-0.63)
+        )
+        spread = {"detuning_spread": 0.37, "global_detuning_offset": -0.63}
+        reseeded = self._run(**spread, jitter_seed=6)
+        assert (
+            len(bench.summarise(self._run(**spread, jitter_seed=5) + reseeded).splitlines()) == 4
+        )
 
     def test_another_encoding_is_refused(self) -> None:
         drive = {"n_features": 4, "omega": OMEGA, "t": 0.25, "delta_local": 21.77}
@@ -9051,16 +10566,24 @@ class TestSummaryRealism:
             encoding={**drive, "levels": 8, "t_ramp": 0.0503, "n_ramp_segments": 32}
         )
         assert (
-            "encoding square (2 lines); readout_error none, position_jitter 0, jitter_samples "
-            "none, encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32 (2 lines)"
+            "encoding square, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, "
+            "detuning_spread 0, global_detuning_jitter 0, global_detuning_offset 0 (2 lines); "
+            "readout_error none, "
+            "position_jitter 0, jitter_samples none, encoding global-drive levels 8 t_ramp "
+            "0.0503 n_ramp_segments 32, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, "
+            "detuning_spread 0, global_detuning_jitter 0, global_detuning_offset 0 (2 lines)"
         ) in self._refusal(self._run() + ramped)
         continuous = self._run(
             encoding={**drive, "levels": None, "t_ramp": 0.0, "n_ramp_segments": None}
         )
         assert (
-            "encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32 (2 lines); "
-            "readout_error none, position_jitter 0, jitter_samples none, encoding global-drive "
-            "levels continuous t_ramp 0 n_ramp_segments none (2 lines)"
+            "encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32, detuning_jitter 0, "
+            "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 "
+            "(2 lines); readout_error none, position_jitter 0, jitter_samples none, "
+            "encoding global-drive levels continuous t_ramp 0 n_ramp_segments none, "
+            "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+            "global_detuning_jitter 0, global_detuning_offset 0 (2 lines)"
         ) in self._refusal(ramped + continuous)
 
     def test_lines_from_before_the_options_are_the_ideal_model(self) -> None:
@@ -9080,7 +10603,18 @@ class TestSummaryRealism:
         assert "readout_error none, position_jitter 0, jitter_samples none, encoding square" in (
             self._refusal(old + self._run(readout_error=[0.01, 0.08]))
         )
-        assert bench.feature_realism(bare[0]) == (None, 0.0, None, None)
+        assert bench.feature_realism(bare[0]) == (
+            None,
+            0.0,
+            None,
+            None,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
 
     def test_arm_d_records_its_detection_error(self) -> None:
         circuit = {"feature_map": "QuantumEncodingLayer", "config": {"n_qubits": 4}}
@@ -9089,8 +10623,13 @@ class TestSummaryRealism:
         read = [TestSummary._line(None, "D", 1.0, 1.0, feature_map=noisy)] * 2
         assert (
             "in row D/linear: readout_error none, position_jitter 0, jitter_samples none, "
-            "encoding none (2 lines); readout_error [0.01, 0.08], position_jitter 0, "
-            "jitter_samples none, encoding none (2 lines) (rows with more than one: 1 of 1)."
+            "encoding none, detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, "
+            "detuning_spread 0, global_detuning_jitter 0, global_detuning_offset 0 (2 lines); "
+            "readout_error [0.01, "
+            "0.08], position_jitter 0, jitter_samples none, encoding none, detuning_jitter 0, "
+            "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+            "global_detuning_offset 0 "
+            "(2 lines) (rows with more than one: 1 of 1)."
         ) in self._refusal(lines + read)
 
     def test_one_run_of_the_preset_with_every_arm_summarises(self) -> None:
@@ -9111,11 +10650,11 @@ class TestSummaryRealism:
         }
         ramp = ("global-drive", 8, 0.05, bench.AQUILA_RAMP_SEGMENTS)
         assert models == {
-            "A": ((0.01, 0.08), 0.2, 2, ramp),
-            "B": ((0.01, 0.08), 0.2, 2, ramp),
-            "C": (None, 0.0, None, None),
-            "D": ((0.01, 0.08), 0.0, None, None),
-            "D-hybrid": (None, 0.0, None, None),
+            "A": ((0.01, 0.08), 0.2, 2, ramp, 0.18, 0.02, 0.008, 0.37, 0.0, 0.0),
+            "B": ((0.01, 0.08), 0.2, 2, ramp, 0.18, 0.02, 0.008, 0.37, 0.0, 0.0),
+            "C": (None, 0.0, None, None, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            "D": ((0.01, 0.08), 0.0, None, None, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            "D-hybrid": (None, 0.0, None, None, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         }
 
 
@@ -10681,3 +12220,641 @@ class TestSummaryCorrelations:
             for r in bench.representations(settings)
         }
         assert found == {"A": True, "B": True, "C": False, "D": False, "D-hybrid": False}
+
+
+# ---------------------------------------------------------------------------
+# Trained pulses: A-hybrid and B-hybrid (#891)
+# ---------------------------------------------------------------------------
+
+TRAINED = ("A-hybrid", "B-hybrid")
+#: Every arm, the trained analog ones last: ``--arms A B C D A-hybrid B-hybrid``.
+EVERY_ARM = ("A", "B", "C", "D", *TRAINED)
+#: Grid points of the pairing checks, ``(geometry, V/Ω, γ/Ω)``: exact evolution (γ = 0), and
+#: dephasing below, at and above Ω, on each geometry.
+PAIRED_POINTS = [
+    ("chain", 1.0, 0.0),
+    ("chain", 1.0, 0.1),
+    ("ring", 10.0, 1.0),
+    ("grid", 0.1, 10.0),
+]
+
+
+def _paired_settings(geometry: str, v: float, gamma: float, **changes: Any) -> Any:
+    return _replace(
+        QUICK,
+        geometries=(geometry,),
+        v_over_omega=(v,),
+        gamma_over_omega=(gamma,),
+        arms=EVERY_ARM,
+        **changes,
+    )
+
+
+def _inputs(n: int = 32, n_atoms: int = 4, seed: int = 5) -> np.ndarray:
+    """``n`` inputs in ``(−π, π)``, as step 2 of the runner bounds them."""
+    return np.random.default_rng(seed).uniform(-math.pi, math.pi, (n, n_atoms))
+
+
+def _layer_by_hand(v: float, gamma_ratio: float, interactions: bool) -> dict[str, Any]:
+    """
+    The layer of a chain of 4 at ``QUICK``'s Ω, ``ΩT`` and 40 steps, typed in from the
+    module docstring's *Trained pulses* (``K = 2``): spacing ``(C6/Ω)^(1/6) (V/Ω)^(−1/6)``
+    µm, ``Ω_max = 2Ω``, ``Δ_max = √3 Ω_max``, ``δ_max = √3 Ω``, ``τ = (π/Ω)/2`` µs, 20
+    steps per segment with dephasing.
+    """
+    a = (DEFAULT_C6 / OMEGA) ** (1 / 6) * v ** (-1 / 6)
+    return {
+        "n_qubits": 4,
+        "n_segments": 2,
+        "register": [[i * a, 0.0] for i in range(4)],
+        "c6": DEFAULT_C6,
+        "interactions": interactions,
+        "omega_max": 2 * OMEGA,
+        "detuning_max": 2 * math.sqrt(3) * OMEGA,
+        "local_detuning_max": math.sqrt(3) * OMEGA,
+        "segment_duration": math.pi / OMEGA / 2,
+        "gamma": gamma_ratio * OMEGA,
+        "n_steps": 20 if gamma_ratio > 0 else None,
+        "readout": "all",
+    }
+
+
+class _LayerAndHead(nn.Module):
+    """
+    The model of a trained arm built by hand from its :func:`trained_pulse` (#902).
+
+    ``AnalogRydbergLayer(**layer)`` on the inputs, then ``Linear(N → 1)`` on its ``⟨Z_i⟩``,
+    ``z(x) = Σ_i w_i ⟨Z_i⟩(x) + b``: the raw pulse at 0, Xavier-uniform head weights and a
+    zero bias, drawn from the CPU generator seeded with ``init_seed`` once both are built,
+    inside :func:`torch.random.fork_rng`.  That is the initialisation
+    ``HybridBinaryClassifier`` documents for ``init_seed``, written out independently of
+    the classifier (the script's ``AnalogHybridClassifier`` of #891, which #902 removed).
+    """
+
+    def __init__(self, layer: dict[str, Any], init_seed: int) -> None:
+        super().__init__()
+        with torch.random.fork_rng(devices=[]):
+            self.quantum_layer = AnalogRydbergLayer(**layer)
+            self.head = nn.Linear(self.quantum_layer.n_outputs, 1)
+            torch.random.default_generator.manual_seed(init_seed)
+            nn.init.xavier_uniform_(self.head.weight)
+            nn.init.zeros_(self.head.bias)
+            with torch.no_grad():
+                self.quantum_layer.qlayer.weights.zero_()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits: torch.Tensor = self.head(self.quantum_layer(x))
+        return logits
+
+
+def _hybrid_config_by_hand(layer: dict[str, Any], init_seed: int) -> dict[str, Any]:
+    """
+    The arguments of the trained arms' ``HybridBinaryClassifier`` (#902), from the issue: ``N``
+    inputs and qubits, ``K`` segments as ``n_layers``, no encoder, ``default.qubit`` with
+    backprop, and the layer's options under the classifier's names (``register`` as
+    ``atom_register``, its positions as ``get_config`` stores them).  ``layer`` is a
+    :func:`trained_pulse` or a recorded layer config (the register as its positions).
+    """
+    register = layer["register"]
+    return {
+        "n_input_features": layer["n_qubits"],
+        "n_qubits": layer["n_qubits"],
+        "n_layers": layer["n_segments"],
+        "use_classical_encoder": False,
+        "encoding_type": "analog",
+        "device_name": "default.qubit",
+        "diff_method": "backprop",
+        "atom_register": (
+            register.positions.tolist() if isinstance(register, AtomRegister) else register
+        ),
+        "c6": layer["c6"],
+        "interactions": layer["interactions"],
+        "omega_max": layer["omega_max"],
+        "detuning_max": layer["detuning_max"],
+        "local_detuning_max": layer["local_detuning_max"],
+        "segment_duration": layer["segment_duration"],
+        "gamma": layer["gamma"],
+        "n_steps": layer["n_steps"],
+        "init_seed": init_seed,
+    }
+
+
+def _assert_layer_config(found: dict[str, Any], expected: dict[str, Any]) -> None:
+    """
+    A recorded layer config against :func:`_layer_by_hand` (or a model config against
+    :func:`_hybrid_config_by_hand`), floats to 1e-12 relative.
+    """
+    assert set(found) == set(expected)
+    for key, value in expected.items():
+        if key in ("register", "atom_register"):
+            np.testing.assert_allclose(found[key], value, rtol=1e-12, atol=1e-12)
+        elif isinstance(value, float):
+            assert found[key] == pytest.approx(value, rel=1e-12), key
+        else:
+            assert found[key] == value, key
+
+
+class TestTrainedPulse:
+    """The layer of a trained analog arm at a grid point, against arm A's map and by hand."""
+
+    @pytest.mark.parametrize(("geometry", "v", "gamma"), PAIRED_POINTS)
+    def test_the_layer_gets_arm_a_register_omega_c6_and_gamma(
+        self, geometry: str, v: float, gamma: float
+    ) -> None:
+        settings = _paired_settings(geometry, v, gamma)
+        layer = bench.trained_pulse(settings, v, gamma, interactions=True, geometry=geometry)
+        fmap = bench.feature_map(settings, v, gamma, interactions=True, geometry=geometry)
+        encoding = fmap.encoding
+        assert isinstance(encoding, PulseEncoding)
+        # Arm A's own values at the grid point.
+        np.testing.assert_array_equal(layer["register"].positions, fmap.register.positions)
+        assert layer["c6"] == fmap.c6
+        assert layer["gamma"] == fmap.gamma
+        assert layer["local_detuning_max"] == encoding.delta_max
+        assert layer["omega_max"] == 2 * encoding.omega
+        assert layer["n_segments"] * layer["segment_duration"] == encoding.t
+        # By hand, in rad/µs, µm and µs: the nearest neighbours at a = R_b (V/Ω)^(−1/6).
+        a = (DEFAULT_C6 / OMEGA) ** (1 / 6) * v ** (-1 / 6)
+        positions = layer["register"].positions
+        distances = [
+            float(np.linalg.norm(positions[i] - positions[j]))
+            for i in range(4)
+            for j in range(i + 1, 4)
+        ]
+        assert min(distances) == pytest.approx(a, rel=1e-12)
+        if geometry == "chain":
+            np.testing.assert_allclose(positions, [[i * a, 0.0] for i in range(4)], rtol=1e-12)
+        assert layer["c6"] == DEFAULT_C6
+        assert layer["gamma"] == pytest.approx(gamma * OMEGA, rel=1e-15)
+        assert layer["local_detuning_max"] == pytest.approx(math.sqrt(3) * OMEGA, rel=1e-15)
+        assert layer["omega_max"] == pytest.approx(8 * math.pi, rel=1e-15)
+        assert layer["detuning_max"] == pytest.approx(8 * math.sqrt(3) * math.pi, rel=1e-15)
+        assert layer["segment_duration"] == pytest.approx(0.125, rel=1e-15)  # (π/4π)/2 µs
+        assert layer["n_segments"] == QUICK.circuit_layers == 2
+        assert layer["n_steps"] == (20 if gamma > 0 else None)  # 40 over the pulse, 2 segments
+
+    @pytest.mark.parametrize(("steps", "layers", "per_segment"), [(40, 2, 20), (200, 3, 67)])
+    def test_no_splitting_step_is_longer_than_arm_a_one(
+        self, steps: int, layers: int, per_segment: int
+    ) -> None:
+        settings = _replace(QUICK, n_steps=steps, circuit_layers=layers, arms=TRAINED)
+        layer = bench.trained_pulse(settings, 1.0, 0.1, interactions=True)
+        assert layer["n_steps"] == per_segment  # ceil(n_steps / K)
+        assert layer["segment_duration"] / layer["n_steps"] <= settings.evolution_time / steps
+
+    @pytest.mark.parametrize(("geometry", "v", "gamma"), PAIRED_POINTS)
+    @pytest.mark.parametrize("arm", TRAINED)
+    def test_the_untrained_layer_reads_arm_a_or_b_features(
+        self, arm: str, geometry: str, v: float, gamma: float
+    ) -> None:
+        """⟨Z_i⟩ = 1 − 2⟨n_i⟩ of the fixed map: A's for A-hybrid, B's for B-hybrid."""
+        settings = _paired_settings(geometry, v, gamma)
+        interacting = arm == "A-hybrid"
+        layer = bench.trained_pulse(
+            settings, v, gamma, interactions=interacting, geometry=geometry
+        )
+        model = bench.build_model("hybrid", 4, settings, 3, layer=layer)
+        assert isinstance(model, HybridBinaryClassifier)
+        x = _inputs()
+        with torch.no_grad():
+            readout = model.quantum_layer(torch.from_numpy(x)).to(torch.float64).numpy()
+        fmap = bench.feature_map(settings, v, gamma, interactions=interacting, geometry=geometry)
+        features = fmap.transform(x).numpy()
+        np.testing.assert_allclose(readout, 1.0 - 2.0 * features, rtol=0, atol=1e-12)
+        # The pulse it starts from: arm A's Ω, no global detuning, no phase, in every segment.
+        assert isinstance(model.quantum_layer, AnalogRydbergLayer)
+        assert model.quantum_layer.pulse().tolist() == [[OMEGA, 0.0, 0.0]] * 2
+
+    @pytest.mark.parametrize("gamma", [0.0, 0.1 * OMEGA])
+    def test_without_interactions_the_layer_does_not_see_the_positions(self, gamma: float) -> None:
+        """
+        B-hybrid's reuse across ``V/Ω`` and the geometries: outputs and gradients bit for
+        bit at every spacing and geometry, for trained weights; A-hybrid's differ.
+        """
+        settings = _replace(QUICK, arms=EVERY_ARM, geometries=("chain", "ring", "grid"))
+        raw = torch.tensor([[0.7, -0.4, 1.3], [-1.1, 0.9, -0.2]])
+        x = torch.from_numpy(_inputs(8))
+        found: dict[bool, list[tuple[torch.Tensor, torch.Tensor]]] = {True: [], False: []}
+        for interactions in (True, False):
+            for geometry, v in [("chain", 0.1), ("chain", 30.0), ("ring", 1.0), ("grid", 3.0)]:
+                layer = bench.trained_pulse(
+                    settings, v, gamma / OMEGA, interactions=interactions, geometry=geometry
+                )
+                model = bench.build_model("hybrid", 4, settings, 0, layer=layer)
+                assert isinstance(model, HybridBinaryClassifier)
+                weights = model.quantum_layer.qlayer.weights
+                with torch.no_grad():
+                    weights.copy_(raw)
+                output = model.quantum_layer(x)
+                output.sum().backward()
+                assert weights.grad is not None
+                found[interactions].append((output.detach(), weights.grad.clone()))
+        first = found[False][0]
+        for output, grad in found[False][1:]:
+            assert torch.equal(output, first[0]) and torch.equal(grad, first[1])
+        assert not torch.equal(found[True][0][0], found[True][1][0])
+
+    @pytest.mark.parametrize(
+        ("interactions", "geometry", "v", "gamma"),
+        [(True, "ring", 3.0, 0.0), (False, "chain", 0.3, 0.0), (True, "grid", 1.0, 0.1)],
+    )
+    def test_the_model_is_the_hybrid_classifier_with_the_layer_of_the_grid_point(
+        self, interactions: bool, geometry: str, v: float, gamma: float
+    ) -> None:
+        """
+        #902: the model of a trained arm is ``HybridBinaryClassifier`` with the arguments the
+        issue lists, from :func:`trained_pulse`, and every other argument at its default.
+        ``C6`` is twice the default, so that a ``c6`` left out of the call is seen.
+        """
+        settings = _paired_settings(geometry, v, gamma, c6=2 * DEFAULT_C6)
+        layer = bench.trained_pulse(
+            settings, v, gamma, interactions=interactions, geometry=geometry
+        )
+        model = bench.build_model("hybrid", 4, settings, 123, layer=layer)
+        assert type(model) is HybridBinaryClassifier
+        config = model.get_config()
+        expected = _hybrid_config_by_hand(layer, 123)
+        assert {key: config[key] for key in expected} == expected
+        defaults = HybridBinaryClassifier(
+            4, 4, 2, use_classical_encoder=False, encoding_type="analog"
+        ).get_config()
+        assert set(config) == set(defaults)
+        assert {k: v for k, v in config.items() if k not in expected} == {
+            k: v for k, v in defaults.items() if k not in expected
+        }
+        # Off the classifier's own chain and bounds, so that none of it is a default.
+        assert expected["atom_register"] != rydberg_chain(4).positions.tolist()
+        assert expected["omega_max"] == 2 * OMEGA != defaults["omega_max"]
+        assert expected["local_detuning_max"] != defaults["local_detuning_max"]
+        assert expected["c6"] == 2 * DEFAULT_C6 != defaults["c6"]
+        # The layer it builds is the one of the grid point.
+        quantum = model.quantum_layer
+        assert isinstance(quantum, AnalogRydbergLayer)
+        np.testing.assert_array_equal(quantum.register.positions, layer["register"].positions)
+        assert quantum.n_segments == layer["n_segments"]
+
+    @pytest.mark.parametrize(
+        ("interactions", "geometry", "v", "gamma"),
+        [(True, "ring", 3.0, 0.0), (False, "chain", 0.3, 0.0), (True, "grid", 1.0, 0.1)],
+    )
+    def test_the_model_is_the_layer_and_a_linear_head(
+        self, interactions: bool, geometry: str, v: float, gamma: float
+    ) -> None:
+        """
+        The classifier against the layer and a head built by hand (:class:`_LayerAndHead`):
+        weight for weight, output for output and after an Adam step, away from the
+        classifier's default chain, ``C6`` and bounds, and the global RNG left where it was.
+        """
+        settings = _paired_settings(geometry, v, gamma, c6=2 * DEFAULT_C6)
+        layer = bench.trained_pulse(
+            settings, v, gamma, interactions=interactions, geometry=geometry
+        )
+        state = torch.get_rng_state()
+        ours = bench.build_model("hybrid", 4, settings, 123, layer=layer)
+        assert torch.equal(torch.get_rng_state(), state)
+        assert isinstance(ours, HybridBinaryClassifier)
+        theirs = _LayerAndHead(layer, init_seed=123)
+        assert ours.count_parameters() == 3 * 2 + 4 + 1
+        assert ours.count_parameters() == sum(p.numel() for p in theirs.parameters())
+        x = torch.from_numpy(_inputs(6)).float()
+        y = torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0, 0.0])
+        with torch.no_grad():
+            assert torch.equal(ours(x), theirs(x))
+        assert not torch.equal(ours.head.weight, torch.zeros_like(ours.head.weight))
+        for model in (ours, theirs):
+            optimiser = torch.optim.Adam(model.parameters(), lr=0.05)
+            loss = nn.BCEWithLogitsLoss()(model(x).squeeze(-1), y)
+            optimiser.zero_grad()
+            loss.backward()
+            optimiser.step()
+        assert torch.equal(ours.head.weight, theirs.head.weight)
+        assert torch.equal(ours.head.bias, theirs.head.bias)
+        assert torch.equal(ours.quantum_layer.qlayer.weights, theirs.quantum_layer.qlayer.weights)
+        # The step moved the pulse, so the comparison is not of two untouched models.
+        assert not torch.equal(ours.quantum_layer.qlayer.weights, torch.zeros(2, 3))
+        assert torch.equal(ours(x), theirs(x))
+
+    @pytest.mark.parametrize(("n_atoms", "layers"), [(4, 2), (3, 3), (2, 1)])
+    def test_the_parameter_count_is_pulse_3k_and_head_n_plus_1(
+        self, n_atoms: int, layers: int
+    ) -> None:
+        settings = _replace(QUICK, n_atoms=n_atoms, circuit_layers=layers, arms=TRAINED)
+        layer = bench.trained_pulse(settings, 1.0, 0.0, interactions=True)
+        model = bench.build_model("hybrid", n_atoms, settings, 0, layer=layer)
+        assert isinstance(model, HybridBinaryClassifier)
+        counted = {"pulse": 0, "head": 0}
+        for name, parameter in model.named_parameters():
+            part = "pulse" if name.startswith("quantum_layer.") else "head"
+            assert name.startswith(("quantum_layer.", "head.")), name
+            counted[part] += parameter.numel()
+        assert counted == {"pulse": 3 * layers, "head": n_atoms + 1}
+        assert bench.parameter_split(model) == counted
+        assert model.count_parameters() == 3 * layers + n_atoms + 1
+
+    def test_the_split_refuses_a_model_with_parameters_outside_the_two_parts(self) -> None:
+        # A classical encoder Linear(3 → 4) adds 3 · 4 + 4 = 16 to the pulse's 6 and head's 5.
+        model = HybridBinaryClassifier(3, 4, 2, encoding_type="analog")
+        message = "the model has 27 trainable parameters, 11 of them in its quantum layer and head"
+        with pytest.raises(ValueError, match=re.escape(message)):
+            bench.parameter_split(model)
+
+    def test_the_recorded_config_rebuilds_the_same_model(self) -> None:
+        """
+        ``type(model)(**model.get_config())`` (``ClassifierBase.get_config``'s contract): the
+        line's ``model["config"]`` rebuilds the register, the initial weights and the outputs,
+        and editing the returned config leaves the model's own untouched.
+        """
+        settings = _replace(QUICK, arms=TRAINED, geometries=("ring",))
+        layer = bench.trained_pulse(settings, 3.0, 0.1, interactions=True, geometry="ring")
+        model = bench.build_model("hybrid", 4, settings, 7, layer=layer)
+        config = model.get_config()
+        assert config == json.loads(json.dumps(config))  # plain data, as a line records it
+        rebuilt = type(model)(**config)
+        assert rebuilt.get_config() == config
+        np.testing.assert_array_equal(
+            rebuilt.quantum_layer.register.positions, layer["register"].positions
+        )
+        for ours, theirs in zip(model.state_dict().values(), rebuilt.state_dict().values()):
+            assert torch.equal(ours, theirs)
+        x = torch.from_numpy(_inputs(4)).float()  # as fit_and_predict hands them over
+        with torch.no_grad():
+            assert torch.equal(model(x), rebuilt(x))
+        config["atom_register"][0][0] += 1.0
+        assert model.get_config()["atom_register"] == layer["register"].positions.tolist()
+
+    def test_a_layer_is_the_model_of_the_hybrid_head_on_its_inputs_only(self) -> None:
+        settings = _replace(QUICK, arms=TRAINED)
+        layer = bench.trained_pulse(settings, 1.0, 0.0, interactions=True)
+        for head, width in (("linear", 4), ("hybrid", 3)):
+            with pytest.raises(ValueError, match="a trained pulse is the model of head 'hybrid'"):
+                bench.build_model(head, width, settings, 0, layer=layer)
+
+
+class TestTrainedArmsSettings:
+    def test_the_trained_arms_run_only_when_named(self) -> None:
+        assert bench.ARMS == ("A", "B", "C", "D", "A-hybrid", "B-hybrid")
+        assert bench.Settings().arms == bench.DEFAULT_ARMS == ("A", "B", "C", "D")
+        assert QUICK.arms == bench.DEFAULT_ARMS
+        assert [r.arm for r in bench.representations(QUICK)] == ["A", "B", "C", "D", "D-hybrid"]
+
+    def test_they_come_last_one_per_grid_point_of_each_geometry(self) -> None:
+        settings = _replace(
+            QUICK,
+            arms=EVERY_ARM,
+            geometries=("chain", "ring"),
+            v_over_omega=(1.0, 3.0),
+            gamma_over_omega=(0.0, 0.1),
+        )
+        reps = bench.representations(settings)
+        before = [r.arm for r in bench.representations(_replace(settings, arms=bench.ARMS[:4]))]
+        assert [r.arm for r in reps[: len(before)]] == before
+        trained = reps[len(before) :]
+        assert [(r.geometry, r.v_over_omega, r.gamma_over_omega, r.arm) for r in trained] == [
+            (geometry, v, gamma, arm)
+            for geometry in ("chain", "ring")
+            for v in (1.0, 3.0)
+            for gamma in (0.0, 0.1)
+            for arm in TRAINED
+        ]
+        for rep in trained:
+            assert (rep.kind, rep.heads, rep.standardise, rep.compute) == (
+                "inputs",
+                ("hybrid",),
+                False,
+                None,
+            )
+            assert rep.layer is not None
+            assert rep.config == {
+                "feature_map": "AnalogRydbergLayer",
+                "config": bench.pulse_config(rep.layer),
+            }
+            assert rep.layer["interactions"] is (rep.arm == "A-hybrid")
+
+    @pytest.mark.parametrize(
+        ("changes", "message"),
+        [
+            (
+                dict(n_atoms=11, arms=("A-hybrid",)),
+                "n_atoms must be >= 1, <= 10 with arm A or B (or A-hybrid or B-hybrid)",
+            ),
+            (
+                dict(circuit_layers=0, arms=("B-hybrid",)),
+                "circuit_layers must be an integer, >= 1 with arm D, A-hybrid or B-hybrid; got 0.",
+            ),
+            (
+                dict(n_atoms=2, geometries=("ring",), arms=("A-hybrid",)),
+                "the ring geometry needs n_atoms >= 3",
+            ),
+        ],
+    )
+    def test_their_register_and_segments_are_checked_before_any_data(
+        self, changes: dict[str, Any], message: str
+    ) -> None:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            bench.Settings(**changes)
+        # Without them the same values pass, as before #891.
+        bench.Settings(**{**changes, "arms": ("C",)})
+
+    def test_quick_takes_arms_and_runs_the_default_arms_without(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: list[Any] = []
+
+        def mock_run(datasets: Any, settings: Any, out: Any, *, cache_dir: Any = None) -> list:
+            captured.append(settings)
+            return []
+
+        monkeypatch.setattr(bench, "run", mock_run)
+        out = str(tmp_path / "out.jsonl")
+        bench.main(["--quick", "--out", out, "--no-cache"])
+        bench.main(["--quick", "--arms", *EVERY_ARM, "--out", out, "--no-cache"])
+        bench.main(["--arms", "A", "B-hybrid", "--out", out, "--no-cache"])
+        bench.main(["--out", out, "--no-cache"])
+        assert captured[0] == QUICK
+        assert captured[1] == _replace(QUICK, arms=EVERY_ARM)
+        assert captured[2].arms == ("A", "B-hybrid")
+        assert captured[3].arms == bench.DEFAULT_ARMS
+        quick_help = next(a for a in bench._parser()._actions if "--quick" in a.option_strings)
+        assert "--arms" in str(quick_help.help)
+
+
+@pytest.fixture(scope="module")
+def trained_quick(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """``--quick --arms A B C D A-hybrid B-hybrid`` through the command line."""
+    directory = tmp_path_factory.mktemp("trained_quick")
+    out = directory / "quick.jsonl"
+    records = bench.main(
+        [
+            "--quick",
+            "--arms",
+            *EVERY_ARM,
+            "--out",
+            str(out),
+            "--cache-dir",
+            str(directory / "cache"),
+        ]
+    )
+    X, y, _ = bench.load_dataset("positive-control", QUICK)
+    return SimpleNamespace(
+        records=records, lines=bench.read_records(out), cache=directory / "cache", X=X, y=y
+    )
+
+
+#: The scores of a line that a seeded run must reproduce exactly.
+_SCORES = ("mcc", "pr_auc", "threshold", "epochs", "hyperparameters")
+
+
+def _scores(record: dict[str, Any]) -> tuple[Any, ...]:
+    return (*(record[key] for key in _SCORES), record["tuning"]["scores"])
+
+
+@pytest.mark.slow
+class TestTrainedQuick:
+    def test_the_other_arms_write_the_lines_of_a_run_without_them(
+        self, trained_quick: Any, quick: Any
+    ) -> None:
+        """Every A–D line as in the default ``--quick`` run but for ``settings["arms"]``."""
+        lines = trained_quick.lines
+        assert [(r["arm"], r["head"]) for r in lines] == [
+            *ROWS,
+            ("A-hybrid", "hybrid"),
+            ("B-hybrid", "hybrid"),
+        ]
+        _assert_pinned(lines[: len(ROWS)], PINNED_QUICK)
+        timed = {"feature_seconds", "train_seconds", "tuning_seconds", "settings", "tuning"}
+        for with_them, without in zip(lines, quick.lines, strict=False):
+            assert {k: v for k, v in with_them.items() if k not in timed} == {
+                k: v for k, v in without.items() if k not in timed
+            }
+            assert with_them["settings"] == {**without["settings"], "arms": list(EVERY_ARM)}
+            tuning = {k: v for k, v in with_them["tuning"].items() if k != "feature_seconds"}
+            assert tuning == {k: v for k, v in without["tuning"].items() if k != "feature_seconds"}
+        # No cache entry of a trained arm: A, B and D, each the fold and its tuning folds.
+        assert len(list(trained_quick.cache.glob("*.npz"))) == 3 * (1 + QUICK.inner_folds)
+
+    @pytest.mark.parametrize("arm", TRAINED)
+    def test_a_quick_run_writes_each_trained_arm_with_its_config(
+        self, trained_quick: Any, arm: str
+    ) -> None:
+        lines = trained_quick.lines
+        record = _line(trained_quick, arm, "hybrid")
+        assert set(record) == FIELDS | {"n_parameters_split"}
+        assert record["feature_map"]["feature_map"] == "AnalogRydbergLayer"
+        assert set(record["feature_map"]) == {"feature_map", "config"}
+        expected = _layer_by_hand(1.0, 0.1, interactions=arm == "A-hybrid")
+        _assert_layer_config(record["feature_map"]["config"], expected)
+        # The model: HybridBinaryClassifier with the layer's options (#902), typed in.
+        model = record["model"]
+        assert set(model) == {"class", "config"}
+        assert model["class"] == "HybridBinaryClassifier"
+        by_hand = _hybrid_config_by_hand(expected, record["seeds"]["init_seed"])
+        _assert_layer_config({key: model["config"][key] for key in by_hand}, by_hand)
+        defaults = HybridBinaryClassifier(
+            4, 4, 2, use_classical_encoder=False, encoding_type="analog"
+        ).get_config()
+        assert set(model["config"]) == set(defaults)
+        assert {k: v for k, v in model["config"].items() if k not in by_hand} == {
+            k: v for k, v in defaults.items() if k not in by_hand
+        }
+        # The same values as the recorded layer, bit for bit.
+        layer_config = record["feature_map"]["config"]
+        assert model["config"]["atom_register"] == layer_config["register"]
+        assert model["config"]["n_layers"] == layer_config["n_segments"]
+        for key in by_hand.keys() & layer_config.keys():
+            assert model["config"][key] == layer_config[key], key
+        assert record["n_parameters"] == 3 * 2 + 4 + 1
+        assert record["n_parameters_split"] == {"pulse": 6, "head": 5}
+        assert (record["n_frozen_parameters"], record["feature_dim"]) == (0, 4)
+        assert record["feature_map_trained"] is True
+        assert record["representation"] == "inputs"
+        # The grid point of arm A, the layer's pulse: Kτ = 0.25 µs, 2 · 20 = 40 steps.
+        a_line = _line(trained_quick, "A", "linear")
+        for key in ("geometry", "grid_shape", "v_over_omega", "gamma_over_omega", "spacing_um"):
+            assert record[key] == a_line[key], key
+        assert record["evolution_time_us"] == pytest.approx(0.25, rel=1e-15)
+        assert (record["omega"], record["omega_t"], record["n_steps"]) == (OMEGA, math.pi, 40)
+        # The fold, seeds and tuning budget of every other line.
+        for key in ("train_idx", "val_idx", "test_idx", "n_synthetic", "seeds", "pca"):
+            assert record[key] == a_line[key], key
+        d_hybrid = _line(trained_quick, "D-hybrid", "hybrid")
+        for key in ("n_trials", "inner_folds", "candidates", "pca", "raw_constant_columns"):
+            assert record["tuning"][key] == d_hybrid["tuning"][key], key
+        # Exact, nothing simulated or cached, unstandardised inputs as D-hybrid's.
+        assert (record["measurement"], record["shots"], record["shot_stream_seed"]) == (
+            "exact",
+            None,
+            None,
+        )
+        assert record["feature_seconds"] == 0.0
+        assert record["feature_cache_hit"] is False
+        assert record["feature_environment"] is None
+        assert record["tuning"]["feature_seconds"] == [0.0] * QUICK.inner_folds
+        assert record["tuning"]["feature_cache_hits"] == [False] * QUICK.inner_folds
+        assert record["feature_constant_columns"] == []
+        assert record["separation"] == _line(trained_quick, "C", "linear")["separation"]
+        assert record["reused_from_v_over_omega"] is None
+        assert record["train_seconds"] > 0 and record["tuning_seconds"] > 0
+        assert -1.0 <= record["mcc"] <= 1.0 and 0.0 <= record["pr_auc"] <= 1.0
+        assert lines[-2:] == [
+            _line(trained_quick, "A-hybrid", "hybrid"),
+            _line(trained_quick, "B-hybrid", "hybrid"),
+        ]
+
+    def test_a_seeded_rerun_reproduces_the_trained_lines(self, trained_quick: Any) -> None:
+        settings = _replace(QUICK, arms=EVERY_ARM)
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        rerun = list(
+            bench.run_dataset(
+                "positive-control",
+                X,
+                y,
+                _replace(settings, arms=TRAINED),
+                bench.FeatureCache(None),
+                data_seed=data_seed,
+                label_bonds=bench.control_bonds(settings),
+            )
+        )
+        assert [r["arm"] for r in rerun] == list(TRAINED)
+        for record in rerun:
+            first = _line(trained_quick, record["arm"], "hybrid")
+            assert _scores(json.loads(bench.to_json_line(record))) == _scores(first)
+
+    def test_the_noninteracting_arm_is_the_same_at_every_v_over_omega(
+        self, trained_quick: Any
+    ) -> None:
+        """
+        B-hybrid trained afresh at ``V/Ω = 3`` scores exactly as at ``V/Ω = 1`` in the
+        ``--quick`` run, and a run of both reuses its ``V/Ω = 3`` line at ``V/Ω = 1``.
+        """
+        settings = _replace(QUICK, arms=("B-hybrid",), v_over_omega=(3.0, 1.0))
+        X, y, data_seed = bench.load_dataset("positive-control", settings)
+        computed, reused = bench.run_dataset(
+            "positive-control", X, y, settings, bench.FeatureCache(None), data_seed=data_seed
+        )
+        first = _line(trained_quick, "B-hybrid", "hybrid")
+        assert computed["v_over_omega"] == 3.0 and computed["reused_from_v_over_omega"] is None
+        assert computed["spacing_um"] != first["spacing_um"]
+        assert _scores(json.loads(bench.to_json_line(computed))) == _scores(first)
+        assert reused["v_over_omega"] == 1.0
+        assert (reused["reused_from_v_over_omega"], reused["reused_from_geometry"]) == (
+            3.0,
+            "chain",
+        )
+        assert (reused["train_seconds"], reused["tuning_seconds"]) == (0.0, 0.0)
+        assert _scores(reused) == _scores(computed)
+        assert (
+            reused["feature_map"]["config"]["register"]
+            == first["feature_map"]["config"]["register"]
+        )
+        # Its model is the source's, register included: the classifier trained at V/Ω = 3.
+        assert reused["model"] == computed["model"]
+        assert reused["model"]["class"] == "HybridBinaryClassifier"
+        source_register = computed["feature_map"]["config"]["register"]
+        assert reused["model"]["config"]["atom_register"] == source_register
+        assert source_register != reused["feature_map"]["config"]["register"]
+
+    def test_the_summary_has_a_row_per_trained_arm(self, trained_quick: Any) -> None:
+        table = bench.summarise(trained_quick.records).splitlines()
+        assert len(table) == 1 + len(ROWS) + 2
+        assert table[-2].split()[4:6] == ["A-hybrid", "hybrid"]
+        assert table[-1].split()[4:6] == ["B-hybrid", "hybrid"]

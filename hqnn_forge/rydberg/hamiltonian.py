@@ -106,7 +106,7 @@ def _finite_tensor(value: Any, name: str, *, detached: bool = False) -> torch.Te
     return tensor
 
 
-def _pulse_device(**arguments: Any) -> torch.device:
+def _one_device(arguments: dict[str, Any], *, numbers_follow: bool) -> torch.device:
     """
     The device of the tensor ``arguments``, or a ``ValueError`` naming two that differ (#528).
 
@@ -118,6 +118,12 @@ def _pulse_device(**arguments: Any) -> torch.device:
     mismatched devices fails here without a copy or a synchronisation.  A
     tensor on MPS is refused first, as the conversion would refuse it, so
     that the error names the fix that works (``.cpu()``), not a move to MPS.
+    The names are compared in the order of ``arguments``.
+
+    ``numbers_follow`` adds to the message that a number, list, NumPy array
+    or 0-d CPU tensor follows the other arguments' device, for a caller that
+    accepts those (:func:`rydberg_hamiltonian`); ``evolve``, whose arguments
+    are matrices, leaves it out (#870).
     """
     tensors = {name: value for name, value in arguments.items() if isinstance(value, torch.Tensor)}
     for name, value in tensors.items():
@@ -129,13 +135,28 @@ def _pulse_device(**arguments: Any) -> torch.device:
         if first is None:
             first = (name, value.device)
         elif value.device != first[1]:
+            follow = (
+                "; a Python number, list or NumPy array, or a 0-d CPU tensor, follows the "
+                "other arguments' device"
+                if numbers_follow
+                else ""
+            )
             raise ValueError(
                 f"{first[0]} and {name} must be on one device, as torch requires of the "
                 f"tensors of one computation; got {first[0]} on {first[1]} and {name} on "
-                f"{value.device}. Move one with .to(...); a Python number, list or NumPy "
-                f"array, or a 0-d CPU tensor, follows the other arguments' device."
+                f"{value.device}. Move one with .to(...){follow}."
             )
     return torch.device("cpu") if first is None else first[1]
+
+
+def _pulse_device(**arguments: Any) -> torch.device:
+    """
+    The device of the pulse ``arguments`` of :func:`rydberg_hamiltonian` (#528).
+
+    :func:`_one_device`, whose refusal adds that a number, list, NumPy array
+    or 0-d CPU tensor follows the other arguments' device.
+    """
+    return _one_device(arguments, numbers_follow=True)
 
 
 def _bits(n: int, device: torch.device) -> torch.Tensor:

@@ -1906,7 +1906,16 @@ def _modelled(lines: list[dict[str, Any]], **config: Any) -> list[dict[str, Any]
     return out
 
 
-IDEAL_TEXT = "readout_error none, position_jitter 0, jitter_samples none, encoding square"
+IDEAL_TEXT = (
+    "readout_error none, position_jitter 0, jitter_samples none, encoding square, "
+    "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+    "global_detuning_jitter 0, global_detuning_offset 0"
+)
+#: The device models of the refusals' heading (#775, #889, #896, #897, #905, #906).
+MODELS = (
+    "(readout_error, position_jitter, jitter_samples, encoding, detuning_jitter, rabi_spread, "
+    "global_rabi_jitter, detuning_spread, global_detuning_jitter, global_detuning_offset)"
+)
 
 
 def test_a_detection_error_beside_an_ideal_run_is_refused(
@@ -1920,11 +1929,12 @@ def test_a_detection_error_beside_an_ideal_run_is_refused(
     ideal = _modelled(_records())
     noisy = _modelled(_records(), readout_error=[0.01, 0.08])
     assert _refusal(ideal + noisy, capsys) == (
-        "dataset 'toy' has lines of 2 device models (readout_error, position_jitter, "
-        f"jitter_samples, encoding) in row A/linear chain V/Ω=1 γ/Ω=0: {IDEAL_TEXT} "
-        f"({N_FOLDS} lines); readout_error [0.01, 0.08], position_jitter 0, jitter_samples "
-        f"none, encoding square ({N_FOLDS} lines) (rows with more than one: 3 of 5).  "
-        + REALISM_ADVICE
+        f"dataset 'toy' has lines of 2 device models {MODELS} in row A/linear chain V/Ω=1 "
+        f"γ/Ω=0: {IDEAL_TEXT} ({N_FOLDS} lines); readout_error [0.01, 0.08], position_jitter "
+        "0, jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
+        f"({N_FOLDS} lines) (rows with more than one: 3 of 5).  " + REALISM_ADVICE
     )
 
 
@@ -1935,10 +1945,12 @@ def test_jitter_beside_an_ideal_run_is_refused_with_the_label_bonds(
     jittered = _modelled(run, position_jitter=0.2, jitter_samples=8, jitter_seed=3)
     assert _refusal(_modelled(run) + jittered, capsys) == (
         "dataset 'positive-control' (label_bonds [[0, 1], [1, 2], [2, 3]]) has lines of 2 "
-        "device models (readout_error, position_jitter, jitter_samples, encoding) in row "
+        f"device models {MODELS} in row "
         f"A/linear chain V/Ω=1 γ/Ω=0: {IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, "
-        f"position_jitter 0.2, jitter_samples 8, encoding square ({N_FOLDS} lines) (rows with "
-        "more than one: 3 of 5).  " + REALISM_ADVICE
+        f"position_jitter 0.2, jitter_samples 8, encoding square, detuning_jitter 0, "
+        "rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
+        f"({N_FOLDS} lines) (rows with more than one: 3 of 5).  " + REALISM_ADVICE
     )
     # Another K is another model; another seed of the same model is not refused.
     assert "position_jitter 0.2, jitter_samples 4, encoding square" in _refusal(
@@ -1954,8 +1966,10 @@ def test_another_encoding_is_refused(capsys: pytest.CaptureFixture[str]) -> None
     ramped = _modelled(_records(), encoding=RAMP)
     assert (
         f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
-        "jitter_samples none, encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32 "
-        f"({N_FOLDS} lines) (rows with more than one: 3 of 5)."
+        "jitter_samples none, encoding global-drive levels 8 t_ramp 0.0503 n_ramp_segments 32, "
+        "detuning_jitter 0, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+        f"global_detuning_jitter 0, global_detuning_offset 0 ({N_FOLDS} lines) (rows with more "
+        "than one: 3 of 5)."
     ) in _refusal(_modelled(_records()) + ramped, capsys)
     coarse = _modelled(_records(), encoding={**RAMP, "levels": 4})
     assert "encoding global-drive levels 4 t_ramp 0.0503 n_ramp_segments 32" in _refusal(
@@ -1977,8 +1991,8 @@ def test_lines_from_before_the_options_are_the_ideal_model_and_print_as_before()
     before = summary.summarise(_records(), permutations=99, long=True)
     assert summary.summarise(old + _modelled(_records()), permutations=99, long=True) == before
     assert {summary.feature_realism(r) for r in old} == {
-        (None, 0.0, None, "square"),
-        (None, 0.0, None, None),
+        (None, 0.0, None, "square", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (None, 0.0, None, None, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
     }
 
 
@@ -2000,7 +2014,115 @@ def test_the_runner_and_the_summariser_read_one_model_alike() -> None:
         0.2,
         2,
         ("global-drive", None, 0.05, bench.AQUILA_RAMP_SEGMENTS),
+        0.18,
+        0.02,
+        0.008,
+        0.37,
+        0.0,
+        0.0,
     )
+
+
+def test_the_detuning_jitter_and_the_rabi_spread_beside_an_ideal_run_are_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The two options of #889 are part of the device model, as the runner reads it."""
+    offsets = _modelled(_records(), detuning_jitter=0.18, jitter_samples=8, jitter_seed=3)
+    assert (
+        f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples 8, encoding square, detuning_jitter 0.18, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
+        f"({N_FOLDS} lines)"
+    ) in _refusal(_modelled(_records()) + offsets, capsys)
+    spread = _modelled(_records(), rabi_spread=0.02, jitter_seed=3)
+    assert "encoding square, detuning_jitter 0, rabi_spread 0.02" in _refusal(
+        _modelled(_records()) + spread, capsys
+    )
+    for line in offsets + spread:
+        assert summary.feature_realism(line) == bench.feature_realism(line)
+
+
+def test_the_global_rabi_jitter_beside_an_ideal_run_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The option of #896 is part of the device model, as the runner reads it."""
+    fluctuation = _modelled(_records(), global_rabi_jitter=0.008, jitter_samples=8, jitter_seed=3)
+    assert (
+        f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0.008, detuning_spread 0, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
+        f"({N_FOLDS} lines)"
+    ) in _refusal(_modelled(_records()) + fluctuation, capsys)
+    for line in fluctuation:
+        assert summary.feature_realism(line) == bench.feature_realism(line)
+
+
+def test_the_detuning_spread_beside_an_ideal_run_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The option of #897 is part of the device model, as the runner reads it."""
+    spread = _modelled(_records(), detuning_spread=0.37, jitter_seed=3)
+    assert (
+        f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0.37, global_detuning_jitter 0, "
+        "global_detuning_offset 0 "
+        f"({N_FOLDS} lines)"
+    ) in _refusal(_modelled(_records()) + spread, capsys)
+    for line in spread:
+        assert summary.feature_realism(line) == bench.feature_realism(line)
+
+
+def test_the_global_detuning_jitter_beside_an_ideal_run_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    The option of #905 is part of the device model, as the runner reads it: lines with a
+    common offset are refused beside lines without it, and beside lines that draw the same
+    variance per atom (another split of the 0.18 rad/µs).
+    """
+    common = _modelled(_records(), global_detuning_jitter=0.18, jitter_samples=8, jitter_seed=3)
+    assert (
+        f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples 8, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0.18, "
+        f"global_detuning_offset 0 ({N_FOLDS} lines)"
+    ) in _refusal(_modelled(_records()) + common, capsys)
+    per_atom = _modelled(_records(), detuning_jitter=0.18, jitter_samples=8, jitter_seed=3)
+    assert (
+        "detuning_jitter 0.18, rabi_spread 0, global_rabi_jitter 0, detuning_spread 0, "
+        f"global_detuning_jitter 0, global_detuning_offset 0 ({N_FOLDS} lines)"
+    ) in _refusal(common + per_atom, capsys)
+    for line in common:
+        assert summary.feature_realism(line) == bench.feature_realism(line)
+
+
+def test_the_global_detuning_offset_beside_an_ideal_run_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    The option of #906 is part of the device model, as the runner reads it: lines with a
+    fixed offset are refused beside lines without it, and the two ends of the bracket,
+    ``+0.63`` and ``−0.63`` rad/µs, beside each other.
+    """
+    high = _modelled(_records(), global_detuning_offset=0.63)
+    assert (
+        f"{IDEAL_TEXT} ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        f"global_detuning_offset 0.63 ({N_FOLDS} lines)"
+    ) in _refusal(_modelled(_records()) + high, capsys)
+    low = _modelled(_records(), global_detuning_offset=-0.63)
+    assert (
+        f"global_detuning_offset 0.63 ({N_FOLDS} lines); readout_error none, position_jitter 0, "
+        "jitter_samples none, encoding square, detuning_jitter 0, rabi_spread 0, "
+        "global_rabi_jitter 0, detuning_spread 0, global_detuning_jitter 0, "
+        f"global_detuning_offset -0.63 ({N_FOLDS} lines)"
+    ) in _refusal(high + low, capsys)
+    for line in high + low:
+        assert summary.feature_realism(line) == bench.feature_realism(line)
 
 
 # ---------------------------------------------------------------------------
@@ -2704,3 +2826,151 @@ def test_the_committed_control_against_a_shifted_copy_pairs_every_row() -> None:
     text = summary.summarise_paired(device, ideal)
     assert f"Holm family: {m} comparisons" in text
     assert "Rows of one file only, not compared: none." in text
+
+
+# ---------------------------------------------------------------------------
+# The trained analog arms (#891)
+# ---------------------------------------------------------------------------
+
+#: Every arm of the runner, the trained analog ones last.
+EVERY_ARM = ("A", "B", "C", "D", "A-hybrid", "B-hybrid")
+
+
+def _trained() -> list[dict[str, Any]]:
+    """
+    :func:`_records` and the trained analog arms at its grid points, as the runner writes
+    them: ``A-hybrid`` at both ``V/Ω``, ``B-hybrid`` computed at the first and reused at the
+    second.  ``A-hybrid`` beats A's linear head by 0.2 in every fold at ``V/Ω = 1`` and is
+    within ±0.01 of it at ``V/Ω = 10``; ``B-hybrid`` is B's score less 0.05.
+    """
+    out = _records()
+    for r in list(out):
+        if r["arm"] == "A":
+            shift = 0.2 if r["v_over_omega"] == 1.0 else (-1) ** r["fold"] * 0.01
+            out.append({**r, "arm": "A-hybrid", "head": "hybrid", "mcc": r["mcc"] + shift})
+        if r["arm"] == "B":
+            out.append({**r, "arm": "B-hybrid", "head": "hybrid", "mcc": r["mcc"] - 0.05})
+    return out
+
+
+def _mcc(records: list[dict[str, Any]], arm: str, v: float | None) -> np.ndarray:
+    """MCC by fold of the computed lines of ``arm`` at ``V/Ω = v`` (any ``v`` for B)."""
+    found = {
+        r["fold"]: r["mcc"]
+        for r in records
+        if r["arm"] == arm
+        and r["reused_from_v_over_omega"] is None
+        and (v is None or r["v_over_omega"] == v)
+    }
+    return np.array([found[k] for k in range(N_FOLDS)])
+
+
+def test_the_trained_arms_are_paired_with_arm_a_and_with_each_other() -> None:
+    """
+    ``A-hybrid − A`` pairs A's linear head at the same geometry and grid point, and
+    ``A-hybrid − B-hybrid`` the one ``B-hybrid`` row of its γ/Ω; both join the family.
+    """
+    records = _trained()
+    rows = summary._rows(records)
+    hybrid_b = rows[("B-hybrid", "hybrid", None, None, 0.0)]
+    assert len(hybrid_b) == N_FOLDS  # computed once, the reused lines left out
+    assert all(r["reused_from_v_over_omega"] is None for r in hybrid_b.values())
+    family = summary.comparisons(rows)
+    kinds = [c["kind"] for c in family]
+    assert kinds.count("A − B") == 2
+    assert kinds.count("A-hybrid − A") == 2
+    assert kinds.count("A-hybrid − B-hybrid") == 2
+    # A at two V/Ω, B once, A-hybrid at two, B-hybrid once, each against two baselines.
+    assert kinds.count("arm − baseline") == (2 + 1 + 2 + 1) * 2
+    raw = [c["p"] for c in family]
+    assert [c["p_holm"] for c in family] == pytest.approx(holm_correction(raw).tolist())
+    for v in (1.0, 10.0):
+        trained = _mcc(records, "A-hybrid", v)
+        against_a = next(c for c in family if c["kind"] == "A-hybrid − A" and c["a"][3] == v)
+        assert against_a["a"] == ("A-hybrid", "hybrid", "chain", v, 0.0)
+        assert against_a["b"] == ("A", "linear", "chain", v, 0.0)
+        assert against_a["mean_diff"] == pytest.approx(np.mean(trained - _mcc(records, "A", v)))
+        against_b = next(
+            c for c in family if c["kind"] == "A-hybrid − B-hybrid" and c["a"][3] == v
+        )
+        assert against_b["b"] == ("B-hybrid", "hybrid", None, None, 0.0)
+        assert against_b["mean_diff"] == pytest.approx(
+            np.mean(trained - _mcc(records, "B-hybrid", None))
+        )
+    won = next(c for c in family if c["kind"] == "A-hybrid − A" and c["a"][3] == 1.0)
+    # +0.2 in all 13 folds: the exact floor 2/2^13, Holm-adjusted over the whole family.
+    assert won["mean_diff"] == pytest.approx(0.2)
+    assert won["p"] == pytest.approx(2 / 2**N_FOLDS)
+    assert won["p_holm"] == pytest.approx(len(family) * 2 / 2**N_FOLDS)
+
+
+def test_the_trained_arms_print_their_grids_and_a_file_without_them_prints_none() -> None:
+    before = summary.summarise(_records(), permutations=99, long=True)
+    assert "Trained pulses" not in before and "A-hybrid" not in before
+    text = summary.summarise(_trained(), permutations=99, long=True)
+    assert "Holm family: 18 comparisons" in text
+    section = text.split("### Trained pulses (MCC, paired by fold)")[1].split("### Every arm")[0]
+    assert section.count("A-hybrid/hybrid against A/linear:") == 1
+    assert section.count("A-hybrid/hybrid against B-hybrid/hybrid:") == 1
+    grid = section.split("A-hybrid/hybrid against A/linear:")[1].split("\n\n")[1].splitlines()
+    assert grid[0] == "| V/Ω | γ/Ω = 0 |"
+    assert grid[2].startswith("| 1 | +0.200 (0.0044 ✓) |")  # 18 · 2/2^13
+    assert "| A-hybrid | hybrid | 1 | 0 |" in text
+    assert "| B-hybrid | hybrid | – | 0 |" in text
+    assert "| A-hybrid/hybrid V/Ω=1 γ/Ω=0 | A/linear V/Ω=1 γ/Ω=0 |" in text
+    assert "| A-hybrid/hybrid V/Ω=1 γ/Ω=0 | B-hybrid/hybrid γ/Ω=0 |" in text
+    # The separation measures stay those of A and B.
+    assert text.split("### Separation measures")[1] == before.split("### Separation measures")[1]
+
+
+def test_a_trained_arm_on_two_geometries_prints_a_grid_per_geometry() -> None:
+    records = _trained()
+    for r in list(records):
+        if r["arm"] in ("A", "A-hybrid"):
+            records.append({**r, "geometry": "grid", "grid_shape": [2, 2]})
+    rows = summary._rows(records)
+    assert summary._geometries(rows) == ["chain", "grid-2x2"]
+    family = summary.comparisons(rows)
+    pairs = [(c["a"][2], c["b"][2]) for c in family if c["kind"] == "A-hybrid − A"]
+    assert sorted(pairs) == [("chain", "chain")] * 2 + [("grid-2x2", "grid-2x2")] * 2
+    text = summary.summarise(records, permutations=99)
+    assert text.count("A-hybrid/hybrid against A/linear, geometry `grid-2x2`:") == 1
+    assert text.count("A-hybrid/hybrid against B-hybrid/hybrid, geometry `chain`:") == 1
+    assert "| A-hybrid/hybrid grid-2x2 V/Ω=1 γ/Ω=0 |" in text
+
+
+def test_the_runner_and_the_summariser_read_a_trained_pulse_alike() -> None:
+    """A trained arm's pulse is ``(ΩT, K τ)``: two runs of other ``--omega-t`` are refused."""
+    pulses = {}
+    for omega_t in (math.pi, 5 * math.pi):
+        settings = dataclasses.replace(bench.QUICK, omega_t=omega_t, arms=EVERY_ARM)
+        for rep in bench.representations(settings):
+            line = {"feature_map": rep.config, **bench._grid_fields(rep, settings)}
+            assert summary.feature_pulse(line) == bench.feature_pulse(line)
+            if rep.arm in ("A", "A-hybrid", "B-hybrid"):
+                pulses[(rep.arm, omega_t)] = summary.feature_pulse(line)
+    for omega_t, t in ((math.pi, 0.25), (5 * math.pi, 1.25)):
+        assert pulses[("A", omega_t)] == (omega_t, pytest.approx(t, rel=1e-15))
+        assert pulses[("A-hybrid", omega_t)] == pulses[("B-hybrid", omega_t)]
+        assert pulses[("A-hybrid", omega_t)] == (omega_t, pytest.approx(t, rel=1e-15))
+
+
+def test_two_trained_runs_of_other_pulses_are_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    lines = []
+    for omega_t in (math.pi, 5 * math.pi):
+        config = {"n_segments": 2, "segment_duration": omega_t / (4 * math.pi) / 2}
+        for r in _trained():
+            if r["arm"] in ("A-hybrid", "B-hybrid"):
+                lines.append(
+                    {
+                        **r,
+                        "omega_t": omega_t,
+                        "feature_map": {"feature_map": "AnalogRydbergLayer", "config": config},
+                    }
+                )
+    message = _refusal(lines, capsys)
+    assert message.startswith(
+        "dataset 'toy' has lines of 2 pulses (omega_t, T) in row A-hybrid/hybrid chain "
+        f"V/Ω=1 γ/Ω=0: omega_t 3.14159 (ΩT/π = 1), T 0.25 µs ({N_FOLDS} lines); omega_t "
+        f"15.708 (ΩT/π = 5), T 1.25 µs ({N_FOLDS} lines)"
+    )

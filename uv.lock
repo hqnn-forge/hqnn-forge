@@ -868,6 +868,7 @@ braket = [
 ]
 dev = [
     { name = "mypy" },
+    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "qutip" },
@@ -902,6 +903,7 @@ requires-dist = [
     { name = "numpy", marker = "python_full_version < '3.13'", specifier = ">=2.0" },
     { name = "numpy", marker = "python_full_version == '3.13.*'", specifier = ">=2.1" },
     { name = "numpy", marker = "python_full_version >= '3.14'", specifier = ">=2.3.2" },
+    { name = "packaging", marker = "extra == 'dev'", specifier = ">=22.0" },
     { name = "pennylane", specifier = ">=0.45" },
     { name = "pennylane-lightning", specifier = ">=0.45,<0.46" },
     { name = "pennylane-lightning", marker = "extra == 'lightning'", specifier = ">=0.45,<0.46" },

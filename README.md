@@ -395,6 +395,10 @@ Options shared by both models:
   local detuning; `AnalogRydbergLayer`). With `gamma=` (rad/µs) and `n_steps=` (splitting steps
   per segment, required with `gamma > 0`) the atoms dephase during the pulse, `L_i = √γ n_i`
   as in `docs/rydberg-model.md`, and the layer evolves the density matrix on `default.mixed`.
+  `atom_register=` (the atoms' positions in µm), `c6=`, `interactions=False` (the
+  non-interacting control), `omega_max=`, `detuning_max=`, `local_detuning_max=` and
+  `segment_duration=` reach the layer as its options of the same names (`atom_register` as
+  its `register`).
 - `init_strategy="restricted"` (one σ for the whole circuit), `"block_local"` (the same σ in
   the first layer, narrowing by up to √2 towards the last) or `"normal"` (plain
   `N(0, init_std²)`, `init_std=0.1` by default); see `hqnn_forge.initializers`.

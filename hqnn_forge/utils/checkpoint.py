@@ -72,6 +72,7 @@ from it, and only classes in ``hqnn_forge.models`` can be rebuilt.
 from __future__ import annotations
 
 import inspect
+import math
 import os
 import warnings
 from typing import TYPE_CHECKING, Any
@@ -153,9 +154,21 @@ _LEGACY_DEFAULTS: dict[str, Any] = {
     "readout_error": None,  # no training-time readout error before #358
     "atom_register": None,  # entangler="rydberg" ran on rydberg_chain(n_qubits)
     "blockade_radius": None,  # at RYDBERG_BLOCKADE_RADIUS, without CCZ, before
-    "ccz": False,  # #644; the three are inert under every other entangler
+    "ccz": False,  # #644; the three are inert under every other entangler, save
+    # atom_register with encoding_type="analog" (entangler="ring"), whose register it is since #899
     "gamma": 0.0,  # no dephasing during the analog pulse before #699
     "n_steps": None,
+    # Before #899 encoding_type="analog" built AnalogRydbergLayer at the layer's
+    # defaults: on rydberg_chain(n_qubits) (atom_register=None above, which since
+    # #899 is the analog layer's register too), C6 = DEFAULT_C6, interactions on,
+    # Ω_max = 4π rad/µs, and the bounds and τ from Ω_max (None: √3 Ω_max, √3 Ω_max,
+    # π/Ω_max).  Inert under the other encodings, which refuse any other value.
+    "c6": 2 * math.pi * 862690.0,
+    "interactions": True,
+    "omega_max": 4 * math.pi,
+    "detuning_max": None,
+    "local_detuning_max": None,
+    "segment_duration": None,
 }
 
 #: Constructor arguments added deliberately without a legacy default: no value

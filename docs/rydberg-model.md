@@ -17,7 +17,7 @@ swept quantities, and so that the model without interactions stays a closed-form
 | Encoding | `Δ_i = Δ_max · σ(x_i)`, one-signed, `Δ_max = √3 Ω` | Encoding |
 | Pulse | constant, `ΩT = π`, global Ω | Pulse |
 | Readout | exact `⟨n_i⟩`, optionally `⟨n_i n_j⟩`, a stated number of shots and a detection error, at the end of the pulse or at several times | Readout |
-| Noise | Markovian dephasing, `L_i = √γ n_i`, no decay | Noise |
+| Noise | Markovian dephasing, `L_i = √γ n_i`, no decay; optionally shot-to-shot detuning offsets, a static spread of Ω, shot-to-shot fluctuations of the global Ω and Δ, a static spread of Δ, and a fixed offset of the global Δ | Noise, Detuning offsets and Rabi-frequency spread, Global shot-to-shot fluctuations, Detuning spread |
 | Swept | `V/Ω` through the spacing, and `γ/Ω` | Geometry, Noise |
 
 Everything here is a simulation of an idealised model. Which assumptions a current device
@@ -102,11 +102,20 @@ evolution starts with every atom in `|g⟩`.
   et al. 2017), and their positions vary from shot to shot (0.2 µm in Wurtz et al. 2023), which
   changes `V_ij`. See [Noise](#noise) for why the Doppler shift is not the dephasing modelled
   here. The position spread is left out by default and is an option of the geometry (see
-  [Geometry](#geometry)).
+  [Geometry](#geometry)); the Doppler shift is left out by default and is an option too (see
+  [Detuning offsets and Rabi-frequency spread](#detuning-offsets-and-rabi-frequency-spread)).
+- **Laser noise.** The laser's phase and amplitude noise moves the global Ω and Δ (Wurtz et
+  al. 2023, §1.4). Its shot-to-shot part is left out by default and is an option (see
+  [Global shot-to-shot fluctuations](#global-shot-to-shot-fluctuations)); noise within a shot
+  is left out.
 - **Decay of the Rydberg state, preparation errors, pulse ramps** and inhomogeneity of Ω and
   Δ across the array. Detection errors are left out by default and are an option of the
   readout (see [Readout](#readout)); pulse ramps are left out by default and are an option
-  of the pulse (see [Pulse](#pulse)).
+  of the pulse (see [Pulse](#pulse)); the inhomogeneity of Ω is left out by default and is the
+  option `rabi_spread` (see
+  [Detuning offsets and Rabi-frequency spread](#detuning-offsets-and-rabi-frequency-spread));
+  the inhomogeneity of Δ is left out by default and is the option `detuning_spread` (see
+  [Detuning spread](#detuning-spread)).
 
 ## Geometry
 
@@ -418,20 +427,191 @@ with one collapse operator per atom, independent of the others.
 
 Two idealisations are part of this choice:
 
-- **Doppler noise is a different model and is left out.** An atom's velocity is constant over
-  one pulse, so its Doppler shift is a detuning offset that is fixed within a shot and random
-  between shots. Its effect is an average of unitary evolutions over that offset, not a
-  Lindblad term.
+- **Doppler noise is a different model and is left out of γ.** An atom's velocity is constant
+  over one pulse, so its Doppler shift is a detuning offset that is fixed within a shot and
+  random between shots. Its effect is an average of unitary evolutions over that offset, not a
+  Lindblad term. It is left out by default and is the option `detuning_jitter` (see
+  [Detuning offsets and Rabi-frequency spread](#detuning-offsets-and-rabi-frequency-spread)).
 - **Decay of the Rydberg state is neglected, which requires `T ≪ τ_r`.** For `70S` of ⁸⁷Rb,
   `τ_r ≈ 150 µs` at 300 K including blackbody radiation (Bernien et al. 2017, from Beterov et
   al. 2009). At the reference Ω, `T = π/Ω = 0.25 µs`, so `T/τ_r = 1.7 × 10⁻³`: an excited atom
   decays during the pulse with a probability below 0.2 %. `T ≤ τ_r/100` holds for
   `Ω ≥ 2.1 rad/µs`.
 
+## Detuning offsets and Rabi-frequency spread
+
+Two device effects that are not dephasing, each an option of the feature map and off by
+default (#889). Derived in `hqnn_forge.rydberg.feature_map` (*Shot-to-shot detuning and the
+Rabi-frequency spread*).
+
+- **Detuning offsets, random from shot to shot.** `detuning_jitter=σ_Δ` (rad/µs) gives atom `i`
+  in realisation `k` the detuning
+
+    ```text
+    Δ_i^(k) = Δ_i(x_i) + σ_Δ w_ki,        w_ki ~ N(0, 1), independent over atoms and realisations
+    ```
+
+    `Δ_i(x_i)` is the encoding's (`Δ_max σ(x_i)`, or `Δ_local · h_i` for the global drive), the
+    offset is constant over the whole drive, and it enters `H` as Δ does, `−Δ_i^(k) n_i`. This
+    is the Doppler shift of [Noise](#noise): an atom's velocity is fixed within a shot and
+    random between shots, about 2π × 50 kHz ≈ 0.31 rad/µs at 12 µK (Bernien et al. 2017,
+    Supplementary §2.2). Aquila's datasheet gives an RMS shot-to-shot variance in the detuning
+    of 0.18 rad/µs, from laser noise and from each atom's Doppler shift (Wurtz et al. 2023,
+    §1.4–1.5), without saying how much of it is common to all atoms; the model draws each
+    atom's offset on its own. A shot keeps its offsets, so its state is `ρ_k(T)` and the map
+    reads the mixture `ρ̄ = (1/K) Σ_k ρ_k(T)`, as for the positions (see
+    [Geometry](#geometry)). It is not a Lindblad term: for a free atom the average of
+    `e^(−iσ_Δ W t)` over a standard normal `W` is `e^(−σ_Δ² t²/2)`, a Gaussian decay of the
+    coherence, where dephasing gives `e^(−γt/2)`. For one atom without dephasing the feature is
+    `(1/K) Σ_k Ω²/Ω_eff,k² · sin²(Ω_eff,k T/2)` with `Ω_eff,k = √(Ω² + (Δ + σ_Δ w_k)²)`, a Monte
+    Carlo estimate of the Gaussian average with standard error `sd/√K`.
+- **A static spread of the Rabi frequency over the array.** `rabi_spread=s` drives atom `i` at
+
+    ```text
+    Ω_i(t) = Ω(t) (1 + s u_i),        u_i ~ N(0, 1), drawn once
+    ```
+
+    so the beam profile scales the whole drive and atom `i` has the pulse area
+    `ΩT (1 + s u_i)`. **The pattern is static**, the same in every shot, and is not averaged:
+    Wurtz et al. (2023, §1.4) attribute the spread across the array to "imperfect holography of
+    the Rydberg lasers", and their datasheet (§1.5) lists it, `⟨δΩ²⟩^(1/2)/⟨Ω⟩ = 0.02`, the "RMS
+    relative Rabi frequency inhomogeneity over the user region", apart from the "RMS relative
+    shot-to-shot variance in the Rabi frequency", 0.008. Bernien et al. (2017, Fig. S2b) fit one
+    Rabi frequency per atom, "homogeneous to within < 3%", and describe the shot-to-shot
+    fluctuation as one of "the global Rabi frequency". The global shot-to-shot fluctuation is
+    not modelled. One map is therefore one device, and another seed is another device; the
+    `u_i` are independent per atom because the sources give an RMS and no correlation length.
+    A draw with `1 + s u_i ≤ 0` is refused.
+- **One set of realisations.** Positions, offsets and the pattern come from one generator
+  seeded with `jitter_seed`, in the order: the pattern `u` (`N` values), the pattern of
+  [Detuning spread](#detuning-spread) (`N` values), the displacements (`K × N × 2`), the
+  offsets (`K × N`), then the two draws of
+  [Global shot-to-shot fluctuations](#global-shot-to-shot-fluctuations) (`K` each), each only
+  when its option is on (`u` also when the detuning spread is); a later averaged option
+  appends its draw after these, a later static one after the two patterns. Realisation `k`
+  pairs displacement `k` with offset `k`, so `K` realisations cost `K` evolutions, not `K²`.
+  `jitter_samples` (`K`) is required with `position_jitter`, `detuning_jitter` or a global
+  option, the averaged options; `jitter_seed` with any of them, `rabi_spread` or
+  `detuning_spread`. With `σ_Δ = 0`
+  and `s = 0` the map is the map without the options, bit for bit, and a configuration written
+  before them builds the same map. Without interactions the offsets and the pattern still act,
+  atom by atom: feature `i` depends on its own input, offsets and factor only.
+
+## Global shot-to-shot fluctuations
+
+Two more fluctuations that are random from shot to shot and, unlike those above, common to the
+whole array, each an option of the feature map and off by default (#896). One laser drive
+addresses every atom with one `Ω(t)` and one `Δ(t)` (Wurtz et al. 2023, §1.3), and its noise
+causes "a coherent shot-to-shot variance and time-dependent noise in the Rabi frequency Ω and
+detuning Δ" (§1.4, *Laser noise*). Only the shot-to-shot part is modelled, as a value fixed
+within a shot. Both are averaged over the same `K` realisations as the positions and the
+offsets, with their own draws after those, so they cost no evolution beyond those `K`. Derived
+in `hqnn_forge.rydberg.feature_map` (*Global shot-to-shot fluctuations*, and *The draws* for
+the order).
+
+- **The global Rabi frequency.** `global_rabi_jitter=s_g` (dimensionless) drives every atom of
+  realisation `k` at
+
+    ```text
+    Ω_i^(k)(t) = Ω(t) (1 + s u_i) (1 + s_g g_k),        g_k ~ N(0, 1), one per realisation
+    ```
+
+    the same `g_k` for every atom, segment and readout time of the realisation. Aquila's
+    datasheet gives the "RMS relative shot-to-shot variance in the Rabi frequency",
+    `⟨δΩ²⟩^(1/2)/⟨Ω⟩ = 0.008` (Wurtz et al. 2023, §1.5), and Bernien et al. (2017,
+    Supplementary §2.2) write that "the global Rabi frequency fluctuates by small amounts from
+    shot to shot", from pointing instability. For a resonant atom the average over `g` is
+    `⟨n⟩(t) = ½ (1 − cos(Ωt) e^(−(s_g Ω t)²/2))`: the Rabi oscillation decays as a Gaussian in
+    `t`, where dephasing gives the envelope `e^(−γt/4)`, so it is not a Lindblad term either. A
+    draw with `1 + s_g g_k ≤ 0` is refused.
+- **A detuning offset common to the array.** `global_detuning_jitter=σ_c` (rad/µs) gives
+  atom `i` of realisation `k` the detuning
+
+    ```text
+    Δ_i^(k) = Δ_i(x_i) + σ_Δ w_ki + σ_c c_k,        c_k ~ N(0, 1), one per realisation
+    ```
+
+    so each atom's offset has the variance `σ_Δ² + σ_c²` and two atoms' offsets the
+    covariance `σ_c²`. **It is an option of its own** (decided in #896): the datasheet's
+    0.18 rad/µs has two named causes, laser noise, common to the array, and the Doppler shift
+    of "each atom's velocity" (§1.4), and no source splits it, so the split is a setting:
+    `σ_Δ² + σ_c² = 0.18²` keeps each atom's RMS at the datasheet's for any share. A single
+    atom cannot tell the two apart: its offset is normal with the same variance either way, and
+    without interactions so is every `⟨n_i⟩`. The pair correlations can: without interactions
+    each realisation is a product state, and the mixture's `⟨n_i n_j⟩` is the average of
+    `f_i f_j` over one common offset, where independent offsets give the product of the
+    averages.
+
+With `s_g = 0` and `σ_c = 0` the map is the map without them, bit for bit, with and without
+the options above, and a configuration written before #896 builds the same map, with the same
+draws.
+
+## Detuning spread
+
+A static pattern of detuning offsets over the array, the counterpart of `rabi_spread` for Δ,
+an option of the feature map and off by default (#897). Derived in
+`hqnn_forge.rydberg.feature_map` (*The detuning spread*).
+
+- **The offsets.** `detuning_spread=σ_s` (rad/µs) gives atom `i` the detuning
+
+    ```text
+    Δ_i^(k) = Δ_i(x_i) + σ_Δ w_ki + σ_c c_k + σ_s v_i,        v_i ~ N(0, 1), drawn once
+    ```
+
+    the same `v_i` in every shot, realisation, segment and readout time, entering `H` as Δ
+    does, `−Δ_i^(k) n_i`. **The pattern is static** and is not averaged: Wurtz et al. (2023,
+    §1.4) write that "due to imperfect holography of the Rydberg lasers, the Rabi frequency and
+    detuning may be slightly different across the 2D array", and their datasheet (§1.5) gives
+    `⟨δΔ²⟩^(1/2) = 0.37` rad/µs, the "RMS detuning inhomogeneity over the user region", as a row
+    apart from the "RMS shot-to-shot variance in the detuning", 0.18 rad/µs, just as it gives
+    the Rabi frequency's inhomogeneity (0.02) apart from its shot-to-shot variance (0.008). So
+    `σ_s` is that inhomogeneity, modelled as `rabi_spread` models the Rabi frequency's: one map
+    is one device, another seed another device, and the `v_i` are independent per atom because
+    the source gives an RMS and no correlation length. For one atom without dephasing and
+    without the averaged options the feature is `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at
+    `Ω_eff = √(Ω² + (Δ + σ_s v)²)`, exactly; averaged over seeds it is the Gaussian average over
+    the offset.
+- **The systematic error of the global detuning is not part of it: it is the option
+  `global_detuning_offset`** (decided in #897 and #906). The datasheet's next row,
+  `δΔ = 0.63` rad/µs, the "Systematic error in global detuning from specified value" (§1.5),
+  is common to all atoms, an error of the one detuning the laser applies (§1.3), and is a
+  fixed deviation whose size the datasheet gives without a sign or a distribution (it writes
+  `δΔ`, where its spreads are written `⟨δ…²⟩^(1/2)` and called RMS). Drawn into `v_i` it would
+  become independent between atoms and normal, neither of which the source says, and drawn as
+  a normal of its own it would still add a sign and a distribution. So it is not drawn:
+  `global_detuning_offset=δ` (rad/µs, finite, either sign, default 0) adds one fixed `δ` to
+  every atom's detuning,
+
+    ```text
+    Δ_i^(k) = Δ_i(x_i) + σ_Δ w_ki + σ_c c_k + σ_s v_i + δ
+    ```
+
+    in every shot, realisation, segment and readout time, entering `H` as `−Δ_i^(k) n_i`.
+    `δ` has the sign of Δ (see [Hamiltonian](#hamiltonian)): it is the device's detuning minus
+    the one programmed, so `δ > 0` moves every atom of the one-signed encoding away from
+    resonance and `δ < 0` towards it, and through it for the atoms with `Δ_i(x_i) < −δ`, which
+    no input reaches otherwise. It draws nothing, takes neither `jitter_seed` nor
+    `jitter_samples`, and costs no evolution; every draw of the seed is the same for every `δ`.
+    Since the source gives no sign, a run brackets the error with `δ = +0.63` and
+    `δ = −0.63` rad/µs, and neither the default nor the benchmark's Aquila preset sets it. For
+    one atom without dephasing and the other options the feature is
+    `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at `Ω_eff = √(Ω² + (Δ + δ)²)`, and at `δ = −Δ` the atom is
+    resonant and oscillates fully. `δ = 0` gives the map without it bit for bit, and the
+    configuration records it only when it is not 0.
+- **Drawn second** (decided in #907). `v` is drawn right after the Rabi-frequency pattern
+  `u`, which is then drawn also without `rabi_spread`, so `v` is the second `N` normals of the
+  seed: like `u`, it depends on the seed and `N` alone, and the device does not change with
+  `K`, a Monte Carlo choice, or with the other options. A configuration without the option,
+  every one written before #897 among them, draws what it drew before. Turning it on keeps
+  `u` and moves the later draws, the displacements, offsets and global fluctuations, to other
+  normals of the seed, as `rabi_spread` did in #889. It needs `jitter_seed` and takes no
+  `jitter_samples`, and it costs no evolution: with the option alone the map evolves one
+  register, as without it. `σ_s = 0` gives the map without it bit for bit.
+
 ## Closed-form limits
 
-Each convention above is fixed by a limit that the tests of #496 and #497 check; the last five
-rows are checked by the feature map (#499, #730, #731, #732, #804).
+Each convention above is fixed by a limit that the tests of #496 and #497 check; the last nine
+rows are checked by the feature map (#499, #730, #731, #732, #804, #889, #896, #897, #906).
 
 | Convention | Closed-form check |
 |---|---|
@@ -449,6 +629,10 @@ rows are checked by the feature map (#499, #730, #731, #732, #804).
 | Detection error | One atom, `Δ ≈ 0`: the feature is `1 − p10` after `ΩT = π` and `p01` after `ΩT = 2π`; atoms and pairs equal the confusion matrix summed over the true and read bitstrings |
 | Position jitter | Interactions off: the features without jitter, exactly. Otherwise the mean of the maps on the `K` displaced registers; for small `σ` the drawn nearest-neighbour `V` spread by `6 √2 σ V / a` |
 | Ramp and levels | One atom, `Δ = 0`: `⟨n⟩ = sin²(ΩT/2)` for any ramp and segmentation. Off resonance the segments converge to the time-dependent Schrödinger equation at second order; without ramp and levels, the square pulse bit for bit; the level boundaries are `ln((2m − 1)/(2L − 2m − 1))` |
+| Detuning offsets and Rabi-frequency spread | One atom, `γ = 0`: the feature is the mean of `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at the drawn offsets, and within its Monte Carlo error of the average over the Gaussian offset (by quadrature); at a spread `s` it is that formula at `Ω (1 + s u)`, and its average over seeds is the Gaussian average over `u`. `σ_Δ = 0` and `s = 0` give the map without them bit for bit |
+| Global shot-to-shot fluctuations | One atom, `γ = 0`: the feature is the mean of the detuned Rabi formula at `Ω (1 + s_g g_k)` and within its Monte Carlo error of the average over the Gaussian `g` (by quadrature); resonant, that average is `½ (1 − cos(Ωt) e^(−(s_g Ω t)²/2))`. Two atoms without interactions under `σ_c`: `⟨n_0 n_1⟩` is within its Monte Carlo error of the average of `f_0 f_1` over one common offset, and away from the product of the averages. `s_g = 0` and `σ_c = 0` give the map without them bit for bit |
+| Detuning spread | One atom, `γ = 0`: the feature is `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at the offset `Δ + σ_s v` drawn right after the Rabi-frequency pattern, exactly, also with the averaged options (then the mean over their realisations); averaged over seeds, within its Monte Carlo error of the average over the Gaussian offset (by quadrature). `σ_s = 0` gives the map without it bit for bit |
+| Global detuning offset | One atom, `γ = 0`: the feature is `Ω²/Ω_eff² · sin²(Ω_eff T/2)` at `Δ + δ`, for `δ = +0.63` and `−0.63` rad/µs, and not at `Δ − δ`; at `δ = −Δ` it is `sin²(Ωt/2)`, the full Rabi oscillation, also through a ramp with levels. Two interacting atoms: the state is `exp(−iHT)` of `H` with `−(Δ_i + δ) n_i`. `δ = 0` gives the map without it bit for bit, and `δ ≠ 0` draws what `δ = 0` draws |
 | Readout times | One atom, square pulse, `γ = 0`: block `k` is `Ω²/Ω_eff² · sin²(Ω_eff t_k/2)`. A resonant atom under the ramp: `sin²(Ω (t_k − t_ramp)/2)`, the area of its program. Block `k` equals the features of the program of `t_k` alone, to rounding at `γ = 0` and to the solver's tolerance with dephasing; one time at the end of the pulse gives the features without readout times bit for bit |
 
 ## Separation measures
@@ -533,7 +717,10 @@ device's format and checked on the Braket SDK's local simulator.
 | Pulse bounds | `Ω ≤ 15.8 rad/µs`, `−125 ≤ Δ ≤ 125 rad/µs`, at most 4 µs: the reference `Ω = 12.57`, `Δ_max = 21.8 rad/µs` and `T = 0.25 µs` are inside, and so is the benchmark preset's ramped pulse, `T + t_ramp = 0.3 µs` with edges of 0.05 µs | Supported; `AQUILA_LIMITS` holds these, the slew bound of 400 rad/µs² and the shortest time step of 0.05 µs (see "Constant pulse"), and `GlobalDrivePulseEncoding.device_violations()` checks a pulse against them |
 | Constant pulse | Ω may change by at most 400 rad/µs², the `rabiFrequencySlewRateMax` of `4E14` rad/s² in Aquila's Braket device properties since April 2024 (AWS 2024; #838). The datasheet gives 250 rad/µs² (Wurtz et al. 2023, §1.5), and so did the properties before April 2024 (`2.5E14` rad/s²; #824). The same properties put the points of the global drive's waveform at least `timeDeltaMin = 5E-8` s apart (in every version of the Braket examples' notebook since November 2022). An edge of the trapezoid is one linear segment between two points, so it lasts at least 0.05 µs, whatever the slew bound allows, and so does the plateau `T − t_ramp` between its two points, unless it is 0 (a triangle, whose top is one point). Within 400 rad/µs² an edge may last `Ω/400 ≤ 15.8/400 = 0.0395 µs`, so the 0.05 µs bind at every `Ω ≤ 15.8 rad/µs`: each edge of the pulse takes at least 0.05 µs, about a fifth of `T = 0.25 µs` at the reference Ω, where it is a slope of 251 rad/µs², and no edge of at least 0.05 µs is steeper than `15.8/0.05 = 316` rad/µs² | Idealisation by default; `GlobalDrivePulseEncoding` with `t_ramp ≥ max(Ω/400, 0.05 µs)`, 0.05 µs at every `Ω ≤ 15.8 rad/µs`, ramps the edges and keeps the pulse area (see [Pulse](#pulse)). `AQUILA_LIMITS` holds both bounds, as `omega_slew_max` and `min_time_step` (#836), and `device_violations()` names an edge, or a plateau longer than 0, shorter than 0.05 µs. The benchmark's Aquila preset sets `t_ramp` to the longer of the two: 0.05 µs at every `Ω ≤ 15.8 rad/µs`, the reference Ω among them (#838). Earlier preset runs used `Ω/250` rounded up to 10⁻⁴ µs, 0.0503 µs at the reference Ω, and from #836 on at least 0.05 µs |
 | Local addressing: one detuning per atom | Ω and the phase are global. A local detuning `−Δ_local(t) · h_k n_k` with a static pattern `0 ≤ h_k ≤ 1` exists as an experimental capability, on request (AWS 2024); with the global detuning it reaches a one-signed range. Its magnitude limits and the resolution of `h_k` were not verified for this page | Idealisation by default; `GlobalDrivePulseEncoding` encodes into such a pattern, `Δ_i = Δ_local · h_i` with `levels` of resolution and no global detuning (see [Encoding](#encoding)). `to_braket_ahs` writes the same `Δ_i` as a global detuning `Δ_local` and a local one `−Δ_local` on the pattern `1 − h_i` (see [Programs for a device](#programs-for-a-device)) |
-| Dephasing rate | Aquila reports `T₂* = 5.8 µs`, an echo time of 11.4 µs and a Rabi decay time of 7.5 µs. Read as this model's `2/γ`, `2/γ` and `4/γ`, they give `γ` between 0.18 and 0.53 rad/µs, so `γ/Ω` between 0.014 and 0.042 at the reference Ω. The ratio grows as Ω falls: the slowest π pulse within 4 µs, `Ω = π/4 rad/µs`, gives 0.22 to 0.68, where a row of 6 atoms reaches only `V/Ω ≥ 0.6` (`R_b = 13.8 µm`); the whole sweep down to `V/Ω = 0.1` fits for `Ω ≥ 4.8 rad/µs`, where `γ/Ω ≤ 0.11` | Indicative only: those decays include shot-to-shot noise and loss, which are not Markovian dephasing. `γ/Ω` well above 0.7 is a stress test, not a device regime |
+| Doppler shifts | Atoms at 12 µK have random Doppler shifts of about 2π × 50 kHz ≈ 0.31 rad/µs (Bernien et al. 2017, Supplementary §2.2). Aquila's datasheet gives an RMS shot-to-shot variance in the detuning of 0.18 rad/µs, from laser noise and the Doppler shift of each atom's velocity (Wurtz et al. 2023, §1.4–1.5), without splitting the two | Idealisation by default; `detuning_jitter=0.18` with `jitter_samples` and `jitter_seed` models it as an offset of each atom's detuning, independent between atoms and shots, averaged over the same realisations as the positions (see [Detuning offsets and Rabi-frequency spread](#detuning-offsets-and-rabi-frequency-spread)). An offset common to all atoms, the laser's share, is the option `global_detuning_jitter` (see [Global shot-to-shot fluctuations](#global-shot-to-shot-fluctuations)); no source gives that share, so nothing sets it by default. The benchmark's Aquila preset sets `detuning_jitter` (#889) and not `global_detuning_jitter` (#896) |
+| Uniform Rabi frequency | Aquila's Rabi frequency differs across the array by `⟨δΩ²⟩^(1/2)/⟨Ω⟩ = 0.02` RMS over the user region, from imperfect holography of the lasers, and fluctuates from shot to shot by 0.008 RMS relative (Wurtz et al. 2023, §1.4–1.5); Bernien et al. (2017, Fig. S2b) fit each atom's Rabi frequency homogeneous to within < 3 % | Idealisation by default; `rabi_spread=0.02` with `jitter_seed` models the spread as one static pattern `Ω (1 + s u_i)`, not averaged (see [Detuning offsets and Rabi-frequency spread](#detuning-offsets-and-rabi-frequency-spread)). `global_rabi_jitter=0.008` with `jitter_samples` and `jitter_seed` models the shot-to-shot fluctuation as one factor `1 + s_g g_k` of the global Ω per realisation, averaged (see [Global shot-to-shot fluctuations](#global-shot-to-shot-fluctuations)). The inhomogeneity of the detuning is the next row. The benchmark's Aquila preset sets the spread (#889) and the fluctuation (#896) |
+| Uniform detuning | Aquila's detuning differs across the array by `⟨δΔ²⟩^(1/2) = 0.37` rad/µs RMS over the user region, from the same imperfect holography of the lasers as the Rabi frequency's, apart from the 0.18 rad/µs that varies from shot to shot; and the global detuning has a "systematic error … from specified value" of `δΔ = 0.63` rad/µs (Wurtz et al. 2023, §1.4–1.5) | Idealisation by default; `detuning_spread=0.37` with `jitter_seed` models the inhomogeneity as one static pattern `Δ_i + σ_s v_i`, not averaged (see [Detuning spread](#detuning-spread)). The systematic error is not drawn: it is common to all atoms and a fixed deviation of unknown sign, not a spread (#897); `global_detuning_offset=δ` adds it as one fixed `δ` to every atom's detuning, so a run brackets it with `δ = ±0.63` (see [Detuning spread](#detuning-spread), #906). The benchmark's Aquila preset sets the spread (#897) and not the offset, which no source gives a sign for (#906) |
+| Dephasing rate | Aquila reports `T₂* = 5.8 µs`, an echo time of 11.4 µs and a Rabi decay time of 7.5 µs. Read as this model's `2/γ`, `2/γ` and `4/γ`, they give `γ` between 0.18 and 0.53 rad/µs, so `γ/Ω` between 0.014 and 0.042 at the reference Ω. The ratio grows as Ω falls: the slowest π pulse within 4 µs, `Ω = π/4 rad/µs`, gives 0.22 to 0.68, where a row of 6 atoms reaches only `V/Ω ≥ 0.6` (`R_b = 13.8 µm`); the whole sweep down to `V/Ω = 0.1` fits for `Ω ≥ 4.8 rad/µs`, where `γ/Ω ≤ 0.11` | Indicative only: those decays include shot-to-shot noise and loss, which are not Markovian dephasing. `γ/Ω` well above 0.7 is a stress test, not a device regime. `T₂*` and the Rabi decay include coherent processes, the shot-to-shot detuning among them; with `detuning_jitter` on, the echo time, from incoherent processes only (Wurtz et al. 2023, §1.5), is the reading that does not count that part twice: `γ = 2/11.4 µs = 0.18 rad/µs`. The same holds with `global_detuning_jitter` or `global_rabi_jitter` on: the Rabi decay includes the shot-to-shot Ω as well, which Bernien et al. (2017, Fig. S2a) name as the main limit of theirs, "intensity fluctuations from shot to shot" |
 | No decay | `T/τ_r = 1.7 × 10⁻³` for the Rydberg lifetime, `5 × 10⁻³` against the 50 µs effective lifetime of Bernien et al. | Good approximation |
 | No detection error | Aquila misreads a ground-state atom as excited with probability 0.01 and an excited atom as ground with 0.08; Bernien et al. report detection fidelities of 98 to 99 % and 93 %. With independent errors `ε` and `ε′` a feature becomes `ε + (1 − ε − ε′) ⟨n_i⟩` | Idealisation by default; `readout_error=(ε, ε′)` models it (see [Readout](#readout)) |
 | Exact expectation values | 1 to 1000 shots per task at fewer than 10 shots per second, and each input sample is its own task; about 100 shots are typical | Idealisation; the shots option models the statistics |
