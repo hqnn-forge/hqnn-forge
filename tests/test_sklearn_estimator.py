@@ -497,7 +497,7 @@ class TestNoiseAwareTraining:
 class TestCalibration:
     """#359: calibration fitted on the validation split, applied in predict_proba."""
 
-    CAL = dict(FAST, loss="focal", validation_fraction=0.3, patience=5)
+    CAL: dict[str, Any] = dict(FAST, loss="focal", validation_fraction=0.3, patience=5)
 
     @staticmethod
     def _noisy_data() -> tuple[np.ndarray, np.ndarray]:
