@@ -1509,6 +1509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `2^1024 - 2^970`, the counts for which the step `t / n_steps` is a `float64`. At
   `gamma = 0` `n_steps` still takes any count; for `jitter_samples` without interactions see
   `detuning_jitter` in *Added* (#884, #894)
+- `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
+  before any data is loaded, instead of failing with a traceback after the credit-card CSV
+  is loaded (#676, #679)
 
 ### Removed
 - `PCANormalizer`'s `copy` option, which never had an effect (#77)
