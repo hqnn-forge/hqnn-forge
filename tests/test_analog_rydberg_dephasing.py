@@ -422,7 +422,7 @@ def _channel_on_every_atom(rho: np.ndarray, channel: str, p: float) -> np.ndarra
     n = rho.shape[0].bit_length() - 1
     for i in range(n):
         ops = [_on(k, i, n) for k in KRAUS[channel](p)]
-        rho = sum(k @ rho @ k.conj().T for k in ops)
+        rho = sum((k @ rho @ k.conj().T for k in ops), np.zeros_like(rho))
     return rho
 
 
