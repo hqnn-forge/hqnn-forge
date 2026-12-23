@@ -50,7 +50,7 @@ import sys
 import time
 from collections.abc import Callable
 from fractions import Fraction
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 import numpy as np
 import pytest
@@ -2414,13 +2414,16 @@ class TestFeatureMapStepCount:
         if case[-1] is not None:
             alone = [
                 RydbergFeatureMap(
-                    **{
-                        **feature_map.get_config(),
-                        "register": register.positions.tolist(),
-                        "position_jitter": 0.0,
-                        "jitter_samples": None,
-                        "jitter_seed": None,
-                    }
+                    **cast(
+                        dict[str, Any],
+                        {
+                            **feature_map.get_config(),
+                            "register": register.positions.tolist(),
+                            "position_jitter": 0.0,
+                            "jitter_samples": None,
+                            "jitter_seed": None,
+                        },
+                    )
                 )
                 for register in displaced_registers(
                     feature_map.register, case[5], case[6], self.SEED
@@ -2932,13 +2935,16 @@ class TestFeatureMapStepCountForTheState:
         assert self.estimate(feature_map, x, n) <= tol
         alone = [
             RydbergFeatureMap(
-                **{
-                    **feature_map.get_config(),
-                    "register": register.positions.tolist(),
-                    "position_jitter": 0.0,
-                    "jitter_samples": None,
-                    "jitter_seed": None,
-                }
+                **cast(
+                    dict[str, Any],
+                    {
+                        **feature_map.get_config(),
+                        "register": register.positions.tolist(),
+                        "position_jitter": 0.0,
+                        "jitter_samples": None,
+                        "jitter_seed": None,
+                    },
+                )
             )
             for register in displaced_registers(
                 feature_map.register, case[5], case[6], self.MAPS.SEED
