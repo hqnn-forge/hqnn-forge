@@ -17,6 +17,7 @@ import hqnn_forge
 from hqnn_forge.encoding.angle_embedding import DeviceName, DiffMethod
 from hqnn_forge.models import (
     ClassicalBaseline,
+    FullyQuantumClassifier,
     HybridBinaryClassifier,
     LinearClassifier,
     MulticlassHybridClassifier,
@@ -707,6 +708,43 @@ class TestRealOldCheckpoint:
         assert "entangler" not in payload["config"]
 
 
+#: FullyQuantumClassifier's arguments (#917): the hybrid's, less those of its
+#: classical parts (use_classical_encoder, classical_encoder, encoder_activation,
+#: dropout_p) and readout, which is ⟨Z_0⟩ by construction.
+FULLY_QUANTUM_ARGS = {
+    "n_input_features",
+    "n_qubits",
+    "n_layers",
+    "device_name",
+    "diff_method",
+    "init_strategy",
+    "encoding_type",
+    "embedding_rotation",
+    "entangler",
+    "init_std",
+    "noise_level",
+    "noise_position",
+    "init_seed",
+    "noise_method",
+    "noise_trajectories",
+    "trainable_input_scaling",
+    "shots",
+    "noise_channel",
+    "seed",
+    "readout_error",
+    "atom_register",
+    "blockade_radius",
+    "ccz",
+    "gamma",
+    "n_steps",
+    "c6",
+    "interactions",
+    "omega_max",
+    "detuning_max",
+    "local_detuning_max",
+    "segment_duration",
+}
+
 #: Every classifier's constructor arguments, pinned.  A change here is a
 #: checkpoint-compatibility decision: see "Compatibility rules" in
 #: hqnn_forge/utils/checkpoint.py.
@@ -837,11 +875,13 @@ CONSTRUCTOR_ARGS = {
         "init_seed",
     },
     LinearClassifier: {"n_input_features", "init_seed"},
+    FullyQuantumClassifier: FULLY_QUANTUM_ARGS,
 }
 
 #: The arguments each class had when checkpoints of it were first written: the
 #: binary classifiers at #120 (31c9879), the multiclass one at #156 (11936cf),
-#: ClassicalBaseline at #250, LinearClassifier at #501.
+#: ClassicalBaseline at #250, LinearClassifier at #501, FullyQuantumClassifier
+#: at #917.
 FIRST_CHECKPOINTED_ARGS = {
     HybridBinaryClassifier: {
         "n_input_features",
@@ -888,6 +928,7 @@ FIRST_CHECKPOINTED_ARGS = {
         "init_seed",
     },
     LinearClassifier: {"n_input_features", "init_seed"},
+    FullyQuantumClassifier: FULLY_QUANTUM_ARGS,
 }
 
 
