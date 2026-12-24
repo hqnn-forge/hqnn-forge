@@ -103,7 +103,7 @@ model, heads, tuning budget, data, splits and seeds.
       (fold 11), by `−0.036` to `+0.023`; one more A/mlp line (`V/Ω = 3`, `γ = 0`, fold 2)
       differs in `epochs` and `hyperparameters` but not in `mcc`. Every linear-head line is
       equal, and the separation measures, computed on the features, agree with #502's
-      within a relative `9e-13` on every A, B and D line, so the features are the same; the
+      within a relative `5e-12` on every A, B and D line, so the features are the same; the
       difference is in the MLP head's training. A rerun of folds 0 and 1 at `V/Ω = 3`,
       `γ = 0` in this environment (`--arms A B`) gave all 8 lines equal to this run's, the
       A/mlp line of fold 1 included, so it is not one between two runs here. Nor is it one
