@@ -146,6 +146,9 @@ Beyond the protocol:
   - `expand_batch_dimension(qnode, diff_method)` makes a batched `inputs` work under adjoint.
   - `apply_variational_layers` and `measure_z` provide the ansatz and the readout.
   - `validate_circuit_options` rejects a bad option at construction, not at the first forward.
+  - `validate_shots(shots, diff_method, n_qubits=n_qubits)` refuses a shot count the method
+    cannot sample with, and one beyond the `(shots, n_qubits)` samples the simulators hold
+    (#895).
 - **Name the angle tensor `weights`**, with dim 0 indexing layers. `gradient_variance` and the
   Fisher diagnostics find the rotation angles by that name (or as the only tensor), and the
   initialisers draw per layer along dim 0. Expose `n_layers` as an attribute. Set `n_outputs` to
@@ -233,8 +236,10 @@ other places to update:
   registers its `weights` from it, and `extra_repr` counts `n_params` from the layer's
   parameters. The `Rot` blocks take `(n_layers, n_qubits, 3)` and `"hardware_efficient"` takes
   `(n_layers, n_qubits)`; every block has its own branch there, which mypy checks (step 3), and
-  its shape is defined nowhere else. Within the shape, dim 0 must stay the layer index, which is
-  what `block_local_init_` and the diagnostics' `n_layers` fallback read.
+  its shape is defined nowhere else. It also refuses an `n_layers` whose `float64` weights
+  torch cannot hold (#895), so a new block's shape needs no bound of its own. Within the shape,
+  dim 0 must stay the layer index, which is what `block_local_init_` and the diagnostics'
+  `n_layers` fallback read.
 - **`layer_offset`.** `DataReuploadingLayer` applies the blocks one at a time, with an embedding
   in between. A block whose gates depend on the layer index (as the strongly-entangling ranges
   do) must use `layer_offset + ℓ`, so that one-at-a-time and all-at-once give the same circuit.
