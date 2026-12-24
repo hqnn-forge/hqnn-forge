@@ -289,7 +289,7 @@ def build_amplitude_qnode(
     )
 
     device_name, diff_method = resolve_backend(device_name, diff_method, n_qubits, shots=shots)
-    validate_shots(shots, diff_method)
+    validate_shots(shots, diff_method, n_qubits=n_qubits)
     device = resolve_device(device_name, n_qubits, seed=seed)
     validate_device_shots(device, shots)
     circuit_fn = _make_amplitude_embedding_circuit(
@@ -384,7 +384,10 @@ class AmplitudeEncodingLayer(TrainingNoiseMixin, nn.Module):
     n_qubits:
         Number of qubits.  Default: 8 (256 amplitudes).
     n_layers:
-        Entangling + rotation blocks in the VQC ansatz.  Default: 2.
+        Entangling + rotation blocks in the VQC ansatz.  Default: 2.  At
+        most the bound of
+        :func:`~hqnn_forge.encoding.angle_embedding.variational_weight_shape`,
+        the most layers whose ``float64`` weights torch holds.
     n_features:
         Width of the input vectors, ``1 ≤ n_features ≤ 2**n_qubits``.
         Default: ``2**n_qubits`` (no padding).

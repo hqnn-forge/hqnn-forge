@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
+import numbers
 import os
 import warnings
 from collections.abc import Sequence
@@ -32,7 +34,7 @@ from hqnn_forge.circuits import (
     rydberg_chain,
     strongly_entangling_layer,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _held_count
 from hqnn_forge.utils.rng import as_seed
 
 logger = logging.getLogger(__name__)
@@ -294,22 +296,53 @@ def variational_weight_shape(
     ``"brickwork"``, ``"rydberg"``), ``(n_layers, n_qubits)`` for the ``RY`` of
     ``"hardware_efficient"``.
 
+    **The most layers** (#895).  ``TorchLayer`` creates the weights with
+    ``torch.Tensor(*shape)``, in torch's default dtype, which is a
+    floating-point type of at most 8 bytes (``float64``; torch refuses a
+    complex or integer default).  Each layer holds ``a = 3 n_qubits`` angles
+    (``a = n_qubits`` for ``"hardware_efficient"``), so ``8 a`` bytes, and
+    torch holds at most ``(2^63 − 1) // (8 a)`` layers: it counts a tensor's
+    bytes in ``int64`` and refuses a size whose count overflows (``Storage size
+    calculation overflowed``), or one beyond ``int64`` (``Overflow when
+    unpacking long long``), naming no argument.  An integer ``n_layers``
+    above that is refused here, where every encoding layer takes the shape
+    of its weights, naming ``n_layers``.  The input scaling of
+    :class:`~hqnn_forge.encoding.DataReuploadingLayer`, ``(n_layers,
+    n_qubits)`` at most, never holds more.  At the bound itself torch is
+    reached and refuses to allocate, stating the bytes; with a ``float32``
+    default the weights take half as many bytes, but no count near the bound
+    can be allocated either way.  A count that is not an integer is left to
+    the caller, as before.
+
     Raises
     ------
     ValueError
-        For an unknown ``entangler``.
+        For an unknown ``entangler``, or an ``n_layers`` above
+        ``(2^63 − 1) // (8 a)``.
     """
     _check_entangler(entangler)
+    shape: tuple[int, ...]
     if (
         entangler == "ring"
         or entangler == "strongly_entangling"
         or entangler == "brickwork"
         or entangler == "rydberg"
     ):
-        return (n_layers, n_qubits, 3)
-    if entangler == "hardware_efficient":
-        return (n_layers, n_qubits)
-    assert_never(entangler)
+        shape = (n_layers, n_qubits, 3)
+    elif entangler == "hardware_efficient":
+        shape = (n_layers, n_qubits)
+    else:
+        assert_never(entangler)
+    if isinstance(n_layers, numbers.Integral) and not isinstance(n_layers, bool):
+        per_layer = shape[1:]
+        _held_count(
+            int(n_layers),
+            n_layers,
+            "n_layers",
+            8 * math.prod(per_layer),
+            f"layers whose (n_layers, {', '.join(map(str, per_layer))}) float64 weights",
+        )
+    return shape
 
 
 def validate_circuit_options(
@@ -560,10 +593,11 @@ def _stacklevel_outside_package() -> int:
 SHOT_FREE_METHODS = ("adjoint", "backprop", "finite-diff")
 
 
-def validate_shots(shots: int | None, diff_method: str) -> None:
+def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None = None) -> None:
     """
     Raise ``ValueError`` unless ``shots`` is ``None`` or a positive ``int``
-    usable with ``diff_method``.
+    usable with ``diff_method`` (and, given ``n_qubits``, at most the bound
+    below).
 
     ``shots=None`` gives exact expectation values.  A finite shot count samples
     them, as hardware does, and rules out ``adjoint`` and ``backprop``: both
@@ -575,11 +609,38 @@ def validate_shots(shots: int | None, diff_method: str) -> None:
     value of order 1 -- and training silently diverges.  ``parameter-shift``
     shifts by π/2 and stays unbiased; it is also the method that runs on
     hardware.
+
+    **The most shots** (#895).  A sampled run on ``n`` wires keeps its
+    samples in one array of 8-byte integers, ``shots`` times the wires
+    sampled: ``default.qubit`` returns a ``(shots, n)`` ``int64`` NumPy array
+    of every wire, whichever are read out, and ``lightning.qubit`` fills one
+    ``std::vector`` of ``size_t`` with ``shots`` times the wires read out,
+    ``n`` at most.  NumPy and ``std::vector`` both refuse more than
+    ``2^63 − 1`` bytes, so they hold at most ``(2^63 − 1) // (8 n)`` shots.
+    Every builder passes ``n_qubits``, and a count above that is refused
+    here, naming ``shots``.  Above it the run failed naming no argument:
+    ``lightning.qubit`` refused a vector "larger than max_size()", crashed
+    the process from ``⌈2^64 / n⌉`` shots on (``n ≥ 2``), where the product
+    wraps around, and refused ``2^64`` and more with a ``TypeError``;
+    ``default.qubit`` draws a ``(shots,)`` ``float64`` array first, which
+    NumPy refuses as "too big" from ``2^60`` and cannot convert beyond
+    ``int64``.  At the bound both are reached and fail to allocate, NumPy
+    stating the shape of its draw.  The bound applies on every device; none
+    but these two was measured.
     """
     if shots is None:
         return
     if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
         raise ValueError(f"shots must be None or a positive int; got {shots!r}.")
+    if n_qubits is not None:
+        _held_count(
+            shots,
+            shots,
+            "shots",
+            8 * n_qubits,
+            f"shots whose (shots, {n_qubits}) int64 samples",
+            holder="PennyLane's simulators hold",
+        )
     if diff_method in SHOT_FREE_METHODS:
         raise ValueError(
             f"shots={shots} samples the expectation values, and diff_method="

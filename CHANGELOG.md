@@ -1509,6 +1509,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `2^1024 - 2^970`, the counts for which the step `t / n_steps` is a `float64`. At
   `gamma = 0` `n_steps` still takes any count; for `jitter_samples` without interactions see
   `detuning_jitter` in *Added* (#884, #894)
+- The gate-model encoding layers (`QuantumEncodingLayer`, `IQPEncodingLayer`,
+  `DataReuploadingLayer`, `AmplitudeEncodingLayer`) refuse three counts beyond what torch or
+  PennyLane's simulators hold with a `ValueError` naming the count, where torch's `TypeError`,
+  `ValueError` or `RuntimeError`, NumPy's `OverflowError` or `ValueError`, or lightning's
+  `ValueError` named no argument, and `lightning.qubit` crashed the process from
+  `⌈2^64 / n_qubits⌉` shots on: `n_layers` above `(2^63 - 1) // (24 n_qubits)`
+  (`// (8 n_qubits)` for `"hardware_efficient"`), the most layers whose `float64` weights
+  torch holds; `shots` above `(2^63 - 1) // (8 n_qubits)`, the most shots whose
+  `(shots, n_qubits)` 64-bit samples the simulators hold, also in the `build_*_qnode`
+  functions; and, in a train-mode forward with trajectory noise, `noise_trajectories` above
+  `(2^63 - 1) // b` for an input of `b` bytes, the most draws whose repeat of the input torch
+  holds (also in `AnalogRydbergLayer`, and naming `n_trajectories` in
+  `run_with_training_noise`) (#895)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
