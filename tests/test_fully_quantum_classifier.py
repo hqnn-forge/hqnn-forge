@@ -27,6 +27,7 @@ from hqnn_forge.models import (
     FullyQuantumClassifier,
     HybridBinaryClassifier,
 )
+from hqnn_forge.noise import apply_readout_error
 from hqnn_forge.utils import load_checkpoint, save_checkpoint
 from hqnn_forge.utils.modes import eval_mode
 
@@ -255,7 +256,9 @@ class TestTrainingNoise:
 
         From ``readout_error_map``, ``z → (1 − p01 − p10) z + (p10 − p01)``; with
         ``p_1 = (1 − z)/2`` that is the probability above, and there is no head
-        to absorb the shift.  Eval mode runs the clean circuit.
+        to absorb the shift.  Eval mode runs the clean circuit, and evaluating
+        inside ``apply_readout_error`` with the same pair, as the docstring
+        advises (#488), scores the probabilities the circuit was trained on.
         """
         p01, p10 = 0.02, 0.2
         model = _model(n_layers=2, init_seed=1, readout_error=(p01, p10))
@@ -267,6 +270,9 @@ class TestTrainingNoise:
             trained = torch.sigmoid(model(x)).squeeze(-1).double()
         flipped = p01 + (1 - p01 - p10) * p1
         torch.testing.assert_close(trained, EPS + (1 - 2 * EPS) * flipped, rtol=0, atol=1e-6)
+        with apply_readout_error(model, p01, p10):
+            evaluated = model.predict_proba(x).double()
+        torch.testing.assert_close(evaluated, trained, rtol=0, atol=1e-7)
 
 
 class TestParameters:
