@@ -320,7 +320,11 @@ class TestParameters:
 
 class TestValidation:
     def test_is_a_binary_classifier(self) -> None:
+        """``predict_proba`` is the base's sigmoid of ``forward``, not a copy."""
         assert issubclass(FullyQuantumClassifier, BinaryClassifierBase)
+        for name in ("predict_proba", "predict", "count_parameters", "get_config"):
+            assert name not in vars(FullyQuantumClassifier), name
+        assert not hasattr(_model(), "head")
 
     def test_input_width_must_be_the_circuit_width(self) -> None:
         with pytest.raises(ValueError, match=r"n_input_features \(3\) must equal n_qubits \(2\)"):

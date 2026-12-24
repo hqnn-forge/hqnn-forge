@@ -768,11 +768,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   probability that qubit 0 reads 1 and the only parameters are the circuit's weights (and
   `input_scaling` under re-uploading). `ε` bounds the logit at ±13.8 and a sample's BCE at 13.8
   where ⟨Z_0⟩ is ±1, as with `shots` when every shot agrees. It takes the serial model's
-  circuit, noise, shot and register options, and its checkpoints round-trip (#917, #PR)
+  circuit, noise, shot and register options, and its checkpoints round-trip (#917, #923)
 
 ### Changed
 - `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
-  has none; code typed against the base that reads `head` needs the concrete class (#917, #PR)
+  has none; code typed against the base that reads `head` needs the concrete class (#917, #923)
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
   detuning `Δ_local`, a local one of `−Δ_local` on the pattern `1 − h_k` (with `levels`, level
   `m` exported as level `L − 1 − m`), ramped from and to 0 on 0.051 µs edges before and after
