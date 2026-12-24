@@ -175,7 +175,8 @@ class BinaryClassifierBase(ClassifierBase):
     Contract for subclasses
     -----------------------
     ``forward(x)`` takes ``(batch, n_input_features)`` and returns raw logits of
-    shape ``(batch, 1)``.  ``predict_proba`` and ``predict`` are derived from it
+    shape ``(batch, 1)``, from a trainable head or, in
+    :class:`~hqnn_forge.models.FullyQuantumClassifier`, a fixed readout map.  ``predict_proba`` and ``predict`` are derived from it
     and must not be overridden to keep the two models interchangeable.
 
     Methods
@@ -187,20 +188,14 @@ class BinaryClassifierBase(ClassifierBase):
     count_parameters(), get_config()
         From :class:`ClassifierBase`.
 
-    Attributes
-    ----------
-    head : nn.Linear
-        The output layer producing the single logit.  Every subclass assigns it
-        in ``__init__``, so code that only reads it can be typed against this
-        class.  ``classical_encoder`` and ``quantum_layer`` are deliberately not
-        declared here: the hybrid models have them, but ``ClassicalBaseline``
-        does not, so a declaration on the base would let mypy accept an access
-        that raises ``AttributeError`` at runtime.
+    No attribute is declared here.  ``head``, ``classical_encoder`` and
+    ``quantum_layer`` are deliberately left to the subclasses: the hybrid
+    models have all three, ``ClassicalBaseline`` and ``LinearClassifier`` have
+    no quantum layer, and ``FullyQuantumClassifier`` has no head, so a
+    declaration on the base would let mypy accept an access that raises
+    ``AttributeError`` at runtime.  Type code that reads ``head`` against the
+    concrete classes.
     """
-
-    # Declaration only: nn.Module registers the submodule when a subclass
-    # assigns it, so this changes neither state_dict keys nor checkpoints.
-    head: nn.Linear
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:  # pragma: no cover - abstract
         raise NotImplementedError(

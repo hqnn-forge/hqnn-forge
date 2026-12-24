@@ -25,6 +25,7 @@ from hqnn_forge.encoding.angle_embedding import DeviceName, DiffMethod
 from hqnn_forge.models import (
     BinaryClassifierBase,
     ClassicalBaseline,
+    FullyQuantumClassifier,
     HybridBinaryClassifier,
     LinearClassifier,
     ParallelHybridClassifier,
@@ -39,8 +40,9 @@ FIXTURE_SEED = 0
 
 # The concrete classes. Fixtures and tests are typed with these rather than
 # BinaryClassifierBase, which has no __init__ of its own (so mypy would accept any
-# constructor arguments) and declares only the head: ClassicalBaseline has no
-# classical_encoder or quantum_layer, so reads of those need the hybrid classes.
+# constructor arguments) and declares no attribute: ClassicalBaseline has no
+# classical_encoder or quantum_layer and FullyQuantumClassifier no head, so reads
+# of those need the classes that have them.
 ConcreteClassifier = HybridBinaryClassifier | ParallelHybridClassifier
 
 CLASSIFIERS = [
@@ -114,6 +116,7 @@ class TestBaseClass:
             ParallelHybridClassifier: dict(n_input_features=4, n_qubits=2, **DEVICE_KWARGS),
             ClassicalBaseline: dict(n_input_features=4, hidden_dims=[3]),
             LinearClassifier: dict(n_input_features=4),
+            FullyQuantumClassifier: dict(n_input_features=2, n_qubits=2, **DEVICE_KWARGS),
         }
         pending = list(BinaryClassifierBase.__subclasses__())
         shipped: set[type[BinaryClassifierBase]] = set()
@@ -124,8 +127,9 @@ class TestBaseClass:
                 shipped.add(cls)
         assert shipped == set(build_kwargs), "add the new subclass to build_kwargs"
 
+        # head is not declared on the base: FullyQuantumClassifier has none (#917).
         hints = get_type_hints(BinaryClassifierBase)
-        assert "head" in hints
+        assert "head" not in hints
         for cls, kwargs in build_kwargs.items():
             model = cls(**kwargs)
             for name, hint in hints.items():

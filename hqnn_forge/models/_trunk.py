@@ -279,14 +279,16 @@ def _check_encoding_options(
             )
         if not use_classical_encoder and not 1 <= n_input_features <= width:
             raise ValueError(
-                f"When use_classical_encoder=False, encoding_type='amplitude' takes "
-                f"1 to 2**n_qubits = {width} features; got n_input_features={n_input_features}."
+                f"Without a classical encoder (use_classical_encoder=False, and always in "
+                f"FullyQuantumClassifier), encoding_type='amplitude' takes 1 to "
+                f"2**n_qubits = {width} features; got n_input_features={n_input_features}."
             )
         return width
     if not use_classical_encoder and n_input_features != n_qubits:
         raise ValueError(
-            f"When use_classical_encoder=False, n_input_features "
-            f"({n_input_features}) must equal n_qubits ({n_qubits})."
+            f"Without a classical encoder (use_classical_encoder=False, and always in "
+            f"FullyQuantumClassifier), n_input_features ({n_input_features}) must equal "
+            f"n_qubits ({n_qubits}): the inputs enter the circuit as given."
         )
     return n_qubits
 

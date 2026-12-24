@@ -762,8 +762,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside `--device`, so a `--device aquila` run keeps its configs, cache keys and lines
   (`settings` gains the field at `0.0`); the runner's docstring gives the two commands that
   bracket the error, `δ = +0.63` and `−0.63` rad/µs (#906, #910)
+- `FullyQuantumClassifier`: a binary classifier that is the circuit alone, with no classical
+  encoder and no head. The inputs reach the quantum layer unscaled and the logit is the fixed
+  map `−2 atanh((1 − 2ε) ⟨Z_0⟩)`, `ε = 1e-6`, so `predict_proba` is `ε + (1 − 2ε)` times the
+  probability that qubit 0 reads 1 and the only parameters are the circuit's weights (and
+  `input_scaling` under re-uploading). `ε` bounds the logit at ±13.8 and a sample's BCE at 13.8
+  where ⟨Z_0⟩ is ±1, as with `shots` when every shot agrees. It takes the serial model's
+  circuit, noise, shot and register options, and its checkpoints round-trip (#917, #923)
 
 ### Changed
+- `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
+  has none; code typed against the base that reads `head` needs the concrete class (#917, #923)
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
   detuning `Δ_local`, a local one of `−Δ_local` on the pattern `1 − h_k` (with `levels`, level
   `m` exported as level `L − 1 − m`), ramped from and to 0 on 0.051 µs edges before and after
