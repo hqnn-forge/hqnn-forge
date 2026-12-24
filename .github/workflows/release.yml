@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  UV_VERSION: "0.13.1"
+  UV_VERSION: "0.14.0"
 
 jobs:
   # Every action here is pinned to a commit, with its release in the comment:
