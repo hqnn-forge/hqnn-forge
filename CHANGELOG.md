@@ -1521,7 +1521,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   functions; and, in a train-mode forward with trajectory noise, `noise_trajectories` above
   `(2^63 - 1) // b` for an input of `b` bytes, the most draws whose repeat of the input torch
   holds (also in `AnalogRydbergLayer`, and naming `n_trajectories` in
-  `run_with_training_noise`) (#895)
+  `run_with_training_noise`) (#895, #921)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
