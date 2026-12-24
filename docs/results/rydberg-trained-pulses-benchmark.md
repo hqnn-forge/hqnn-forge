@@ -70,7 +70,10 @@ model, heads, tuning budget, data, splits and seeds.
   `3K = 6` of their pulse and the `N + 1 = 5` of their linear head (`n_parameters_split`),
   against 5 for the linear head of A, B, C and D, 49 for the MLP head and 29 for `D-hybrid`.
   *Results* reports MCC per 1,000 parameters beside MCC
-  (`hqnn_forge.evaluation.parameter_efficiency` over each line's `n_parameters`).
+  (`hqnn_forge.evaluation.parameter_efficiency` over each line's `n_parameters`). The count
+  is of every trainable parameter, the published convention of `parameter_efficiency`: one
+  of the pulse's 6, a common shift of the phases, cannot change an output (runner
+  docstring, *Trained pulses*).
 - **Trained pulses.** The lines record a model's class and config, not its trained weights.
   `examples/refit_trained_pulses.py` (this note's script, outside the library) refits a
   line's final model from its recorded rows, seeds and `hyperparameters`, with the runner's
@@ -99,13 +102,20 @@ model, heads, tuning budget, data, splits and seeds.
       (fold 8), B/mlp at `γ/Ω = 0.1` (fold 6, one line per `V/Ω`, so 7 lines), and D/mlp
       (fold 11), by `−0.036` to `+0.023`; one more A/mlp line (`V/Ω = 3`, `γ = 0`, fold 2)
       differs in `epochs` and `hyperparameters` but not in `mcc`. Every linear-head line is
-      equal, so the features are; the difference is in the MLP head's training. A rerun of
-      folds 0 and 1 at `V/Ω = 3`, `γ = 0` in this environment (`--arms A B`) gave all 8
-      lines equal to this run's, the A/mlp line of fold 1 included, so the difference is
-      one of the environment (torch 2.14.1 against 2.16.0, Python 3.13 against 3.14), which
-      `docs/methodology.md` (*Reproducibility*) says can change results, not one between
-      two runs here. The tables below are this run's lines; where they differ from #502's
-      note, it is in the A/mlp, B/mlp and D/mlp rows of Iranian Churn.
+      equal, and the separation measures, computed on the features, agree with #502's
+      within a relative `9e-13` on every A, B and D line, so the features are the same; the
+      difference is in the MLP head's training. A rerun of folds 0 and 1 at `V/Ω = 3`,
+      `γ = 0` in this environment (`--arms A B`) gave all 8 lines equal to this run's, the
+      A/mlp line of fold 1 included, so it is not one between two runs here. Nor is it one
+      of the code since #502: for the review, #502's own commit `2024e49` was rerun with the
+      same options in this environment, and its 8 lines equal this run's too (that A/mlp
+      line 0.533, #502's 0.569). So it is one of the environment, which
+      `docs/methodology.md` (*Reproducibility*) says can change results. Which part of it
+      was not isolated: against #502, this run has torch 2.16.0 against 2.14.1, Python 3.14.7
+      against 3.13.15, and another kernel and glibc; #737's 13 Iranian Churn folds, on torch
+      2.15.0 and Python 3.13.15, equal #502's in `mcc` on all 1,521 chain lines. The tables
+      below are this run's lines; where they differ from #502's note, it is in the A/mlp,
+      B/mlp and D/mlp rows of Iranian Churn.
 
 ### Statistics
 
@@ -127,10 +137,16 @@ t-intervals over the folds.
   folds, above it, and `2/8192 = 2.44e-4` at 13, below it. So a comparison won or lost in all
   13 folds has Holm-adjusted p at most `128 · 2.44e-4 = 0.0312` and can be significant; the
   next possible p, `4/8192 = 4.88e-4` (12 of 13 folds, the other one the smallest
-  difference), adjusts to at most `128 · 4.88e-4 = 0.0625` and cannot. The run as specified
-  has m = 158 (the summariser on a two-fold run of the whole grid), `α/m = 3.16e-4`, also
-  above the 13-fold floor (at most `0.0386`), so #926 needs no more folds either. The 15
-  folds of #746 were for a family of 526, whose `α/m = 9.51e-5` lies below that floor.
+  difference), adjusts to at most `128 · 4.88e-4 = 0.0625`, and to less once enough
+  comparisons have been rejected before it, since Holm's `i`-th multiplier is `m − i + 1`.
+  In this run 49 of the positive control's 52 Holm-significant comparisons are won or lost in
+  all 13 folds, and the other 3, each won or lost in 12 of 13, come after them and adjust to
+  `79 · 4.88e-4 = 0.0386` (the linear A − B at `V/Ω = 1`, `γ/Ω = 0.1`, and A/linear against
+  C/linear and against C/mlp at `V/Ω = 1`, `γ/Ω = 0`); all 22 of Iranian Churn's are won or
+  lost in all 13 folds. The run as specified has m = 158 (the summariser on a two-fold run of
+  the whole grid), `α/m = 3.16e-4`, also above the 13-fold floor (at most `0.0386`), so #926
+  needs no more folds either. The 15 folds of #746 were for a family of 526, whose
+  `α/m = 9.51e-5` lies below that floor.
 - **Reading rules:**
     - A cell is called significant only at Holm p ≤ 0.05 in this run's family of its
       dataset, as printed. When #926 adds its lines, each family grows to 158, and a ✓ here
@@ -191,8 +207,9 @@ Measured on the laptop of *Setup*, one run at a time, at commit `1829b35`, wall 
     | the same settings spelled out, `γ/Ω = 0` | 4.0 s | 4.9 s |
 
   With dephasing each trained arm took 3.2 to 3.5 s of final fit and 11 to 12 s of tuning, as
-  #900 measured; without, 0.08 s and 0.33 s. At this size `--quick` says little about a full
-  fold, so the full settings were timed too.
+  #900 measured; without, 0.08 s and 0.33 s. `--quick` has 160 samples, 6 epochs and 2
+  trials where the run has 600 or 3,150 samples, at most 100 epochs and 4 trials, so the
+  full settings were timed too.
 - **One epoch of the final fit at full settings** (`--folds 13 --max-folds 1 --v-over-omega 1
   --arms A-hybrid --trials 0 --patience 0`, `--epochs 1` and `3`, the difference halved), at
   the default batch size of 64:
@@ -254,7 +271,9 @@ Measured on the laptop of *Setup*, one run at a time, at commit `1829b35`, wall 
   without `--download`; its lines record the `data_sha256` of #502's lines. Every run used
   the options of *Reproduce* and none was repeated. While the trained Iranian Churn run was
   going, the 74 s rerun of *Setup* (folds 0 and 1 at `V/Ω = 3`) ran beside it, during its
-  fold 0, whose recorded seconds are therefore a little high; nothing else ran beside a run.
+  fold 0, whose recorded seconds can be raised by it (1,604.8 s of training and tuning of the
+  trained arms, against 1,197.7 to 2,044.7 s in the other 12 folds); nothing else ran beside
+  a run.
 - **Run time,** wall time by `/usr/bin/time`: positive control 866.4 s (arms A to D) and
   2,662.9 s (trained arms); Iranian Churn 5,995.9 s and 19,727.0 s. In all
   29,252.3 s, **8.1 hours**, against the estimate of 8.7.
@@ -894,11 +913,16 @@ datasets only. Each Holm p is of its dataset's family of 128.
    `V/Ω` (3, 10 and 100) and smaller at the other 4. No test compares the two differences.
    On Iranian Churn `A-hybrid − B-hybrid` lies between −0.013 and +0.009 (Holm 1.0000 at
    every `V/Ω`). The result of #502 for Iranian Churn, no gain a head could use from the
-   interactions, holds for the trained pulse too.
-3. **The positive control's check holds for the trained arms.** Without interactions every
-   `⟨Z_i⟩` of `B-hybrid` is a function of its own atom's input, whatever the pulse, so its
-   linear head cannot follow the label's bond products. `B-hybrid` stays near the floor
-   (MCC 0.149, B/linear 0.135), while `A-hybrid` reaches 0.422 to 0.602 at `V/Ω ≥ 1`.
+   interactions, holds for the trained pulse too, as a record (item 3).
+3. **For the trained arms the positive control's effect shows in the means, not at the
+   design's significance level.** Without interactions every `⟨Z_i⟩` of `B-hybrid` is a
+   function of its own atom's input, whatever the pulse, so its linear head cannot follow
+   the label's bond products. `B-hybrid` stays near the floor (MCC 0.149, B/linear 0.135),
+   while `A-hybrid` reaches 0.422 to 0.602 at `V/Ω ≥ 1`. But no `A-hybrid − B-hybrid` cell
+   is Holm-significant (item 2), while the fixed arms' linear A − B detects it at
+   `V/Ω = 1`, `γ = 0` in this run (Holm 0.0312) as in #502. So the Iranian Churn null of
+   item 2 is a record about that dataset, without the significant positive control that
+   backs the fixed arms' null there.
 4. **No trained row is significantly above a classical baseline.** On the control `A-hybrid`
    is significantly below C/mlp (0.791) at 4 of the 7 `V/Ω` (0.1, 0.3, 1 and 100) and is
    not significantly different from C/linear (0.215) at any. Its best mean, 0.602 at
@@ -952,8 +976,8 @@ addition:
   scaling and joint training. MCC per 1,000 parameters sets the score beside the count; it
   is not a test.
 - **The ideal model, past the device.** The trained arms are the exact model at the nominal
-  register, with `Ω_max = 2Ω = 25.1` rad/µs, above Aquila's 15.8 rad/µs, and are not checked against
-  a device (runner docstring, *Trained pulses*).
+  register, with `Ω_max = 2Ω = 25.1` rad/µs, above Aquila's 15.8 rad/µs, and are not checked
+  against a device (runner docstring, *Trained pulses*).
 - **One pulse shape and one tuning budget.** `K = 2` segments only, and the tuning budget of
   the other arms (4 trials over `lr` ∈ {0.003, 0.01, 0.03} and batch sizes 32 and 128). The
   largest learning rate of that space, 0.03, was chosen on 77 of the 91 `A-hybrid` lines on
