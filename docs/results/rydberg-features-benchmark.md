@@ -734,7 +734,9 @@ pipeline to detect anything.
   folds' fits and none of their tuning folds' fits is degenerate.
 - **Not tried:** pair correlations as features, a second geometry (since run on a ring and a
   `2 × 2` grid in [a companion note](rydberg-geometries-benchmark.md), #737),
-  time-dependent pulses, differentiable pulse training (#420), device constraints, shots,
+  time-dependent pulses, differentiable pulse training (#420; since run without dephasing,
+  with a two-segment pulse trained end to end with a linear head, in
+  [a companion note](rydberg-trained-pulses-benchmark.md), #918), device constraints, shots,
   more than four atoms, a tuned architecture, more than 4 tuning trials.
 
 ## References
