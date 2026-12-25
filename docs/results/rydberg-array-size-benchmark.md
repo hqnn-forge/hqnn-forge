@@ -231,10 +231,12 @@ resident memory by `/usr/bin/time -v`, every run with `--no-cache`, before the r
 ## Results
 
 - **Raw results:** two files in `docs/results/`, the runner's exact JSONL, xz-compressed, 793
-  lines each (13 folds × 61 lines of arms A to D), written by the commands of *Reproduce* at
-  commit `8368db4` (the code of `1829b35`; that commit added this page and its nav entry only):
-  `rydberg_array_size_control_n6.jsonl.xz` and `rydberg_array_size_churn_n6.jsonl.xz`. The
-  published files are unchanged.
+  lines each (13 folds × 61 lines of arms A to D), written by the commands of *Reproduce* with
+  the code of commit `1829b35`: `rydberg_array_size_control_n6.jsonl.xz` and
+  `rydberg_array_size_churn_n6.jsonl.xz`. The published files are unchanged. *Scope*, *Setup*,
+  *Statistics*, *Reproduce* and *Cost* were written before the run and committed (`8368db4`,
+  this page and its nav entry only) four minutes after it started, before its first line was
+  read; since then they changed only where they cite this section's counts.
 - **Same rows:** on Iranian Churn all 793 lines equal #502's line of the same arm, head, grid
   point and fold in `data_sha256`, `n_splits`, `train_idx`, `val_idx`, `test_idx`, `seeds` and
   `n_synthetic`, and the summariser's `--against` guard passed. On the positive control all
@@ -245,7 +247,7 @@ resident memory by `/usr/bin/time -v`, every run with `--no-cache`, before the r
   a tuning fold. Iranian Churn was read from an existing local copy of `Customer Churn.csv`,
   so without `--download`; its lines record the `data_sha256` of #502's lines. In the first
   two folds of the Iranian Churn run, the summariser ran twice on the control's file (about
-  19 s each) and a script counted folds in it (a few seconds), beside the run; nothing else
+  19 s each) and short scripts read it (a few seconds in all), beside the run; nothing else
   ran beside a run, and neither run was repeated.
 - **Run time,** wall time by `/usr/bin/time`: positive control 3,926 s, Iranian Churn
   23,589 s, in all 27,515 s, **7.6 hours**, against the estimate of 8.05.
