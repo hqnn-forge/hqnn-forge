@@ -762,6 +762,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside `--device`, so a `--device aquila` run keeps its configs, cache keys and lines
   (`settings` gains the field at `0.0`); the runner's docstring gives the two commands that
   bracket the error, `δ = +0.63` and `−0.63` rad/µs (#906, #910)
+- A results page, `docs/results/rydberg-array-size-benchmark.md`: the Rydberg benchmark on a
+  chain of six atoms, the positive control and Iranian Churn, 13 folds of #502, `γ/Ω` 0 and
+  0.1, paired by fold with #502's four-atom lines on Iranian Churn. Eight atoms were timed
+  (about 160 h, 8.5 h at `γ = 0` alone) and not run. Raw output is in
+  `docs/results/rydberg_array_size_*_n6.jsonl.xz`. From four atoms to six no A − B difference
+  on Iranian Churn changed significantly, the interactions still added nothing a head could
+  use there, and the positive control still detected its effect with the linear head (#890,
+  #927)
 
 ### Changed
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
