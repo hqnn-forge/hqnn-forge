@@ -723,9 +723,9 @@ Iranian Churn.
    significant. That is #502's result for Iranian Churn at four atoms (one significant gain
    and one significant loss among its 56, no gain above 0.053), here with no significant gain
    and one significant loss among 28.
-3. **Six atoms raise the MLP rows on Iranian Churn, for A and B alike, and leave the linear
-   rows mostly as they were** (the rows of the paired family). A/mlp gains +0.066 to +0.125
-   over four atoms, significantly at 10 of its 14 grid points (Holm 0.0159 to 0.0388), and
+3. **Six atoms raise the MLP rows on Iranian Churn, for A and B alike, and change the linear
+   rows significantly at 2 of their 16** (the rows of the paired family). A/mlp gains +0.066
+   to +0.125 over four atoms, significantly at 9 of its 14 grid points (Holm 0.0159 to 0.0388), and
    B/mlp +0.092 and +0.117 (Holm 0.0159 each). A/linear gains significantly at `V/Ω` 1 and 3
    with `γ = 0` (+0.129 and +0.070, Holm 0.0278 each), and elsewhere by −0.012 to +0.101
    (Holm ≥ 0.0889); B/linear changes by +0.002 and +0.001. Arm C, the inputs themselves,
@@ -760,9 +760,9 @@ Iranian Churn.
    0.0239 to 0.0254), never significantly positive; at four atoms it was at `V/Ω` 3 and 100
    (#502). The MLP can form the label's products
    from B's features itself, so this is no check of the pipeline (#502).
-7. **Weak dephasing changes little.** In each of the 28 pairs of A − B cells of the two
-   files (dataset, head, `V/Ω`), the value at `γ/Ω = 0.1` lies within 0.045 of that at
-   `γ = 0`, as #502 found at four atoms (within 0.072
+7. **Weak dephasing moves A − B by at most 0.046.** In each of the 28 pairs of A − B cells of
+   the two files (dataset, head, `V/Ω`), the value at `γ/Ω = 0.1` lies within 0.046 of that at
+   `γ = 0` (0.0454 at most, before rounding), as #502 found at four atoms (within 0.072
    and 0.043 there, PR #924's Decision).
 8. **Mechanism.** On the control the linear head's A − B moves with the Fisher ratio's
    (ρ = 0.98) and the kernel alignment's (ρ = 0.97), the MLP head's with the effective
