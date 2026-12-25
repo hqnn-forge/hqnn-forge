@@ -735,7 +735,9 @@ pipeline to detect anything.
 - **Not tried:** pair correlations as features, a second geometry (since run on a ring and a
   `2 × 2` grid in [a companion note](rydberg-geometries-benchmark.md), #737),
   time-dependent pulses, differentiable pulse training (#420), device constraints, shots,
-  more than four atoms, a tuned architecture, more than 4 tuning trials.
+  more than four atoms (since run on a chain of six in
+  [a companion note](rydberg-array-size-benchmark.md), #890), a tuned architecture, more
+  than 4 tuning trials.
 
 ## References
 
