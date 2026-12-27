@@ -176,8 +176,9 @@ class BinaryClassifierBase(ClassifierBase):
     -----------------------
     ``forward(x)`` takes ``(batch, n_input_features)`` and returns raw logits of
     shape ``(batch, 1)``, from a trainable head or, in
-    :class:`~hqnn_forge.models.FullyQuantumClassifier`, a fixed readout map.  ``predict_proba`` and ``predict`` are derived from it
-    and must not be overridden to keep the two models interchangeable.
+    :class:`~hqnn_forge.models.FullyQuantumClassifier`, a fixed readout map.
+    ``predict_proba`` and ``predict`` are derived from it and must not be
+    overridden to keep the two models interchangeable.
 
     Methods
     -------

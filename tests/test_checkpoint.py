@@ -881,7 +881,7 @@ CONSTRUCTOR_ARGS = {
 #: The arguments each class had when checkpoints of it were first written: the
 #: binary classifiers at #120 (31c9879), the multiclass one at #156 (11936cf),
 #: ClassicalBaseline at #250, LinearClassifier at #501, FullyQuantumClassifier
-#: at #917.
+#: at #923.
 FIRST_CHECKPOINTED_ARGS = {
     HybridBinaryClassifier: {
         "n_input_features",
