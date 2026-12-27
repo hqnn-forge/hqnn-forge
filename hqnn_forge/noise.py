@@ -341,6 +341,7 @@ from scipy.stats import binom
 from torch import nn
 
 from hqnn_forge._resolve import resolve_encoding_layer
+from hqnn_forge.rydberg.register import _held_count
 from hqnn_forge.utils.rng import device_generator
 
 __all__: list[str] = [
@@ -1018,12 +1019,28 @@ def run_with_training_noise(
     noisy_qnode: qml.QNode,
     x: torch.Tensor,
     n_trajectories: int = 1,
+    *,
+    name: str = "n_trajectories",
 ) -> torch.Tensor:
     """
     Evaluate ``qlayer`` on ``x`` with ``noisy_qnode`` in place of its QNode.
 
     ``n_trajectories > 1`` (the ``"trajectories"`` method only) runs each
     sample that many times and returns the mean, each run with its own draw.
+    The ``k = n_trajectories`` runs are one batch: ``x`` repeated ``k`` times
+    sample by sample, ``x.repeat_interleave(k, dim=0)``, with a single sample
+    (``x.ndim == 1``) taken as a batch of one.  That copy holds ``k · b``
+    bytes, ``b`` those of ``x``, and torch holds at most ``(2^63 − 1) // b``
+    draws (it counts a tensor's bytes in ``int64``), so a ``k`` above that is
+    refused with a ``ValueError`` naming it (``name``: the layers pass
+    ``"noise_trajectories"``, #895).  Above it torch fails naming no
+    argument, ``Storage size calculation overflowed`` or ``Overflow when
+    unpacking long long``; at the bound it is reached and refuses to
+    allocate, stating the bytes.  The repeat is the first tensor built from
+    the count, so a larger one never gets past it, and one torch can
+    allocate goes on to the circuit as a batch of ``k`` times as many
+    samples, as any batch of that size would.  With ``k = 1``, or inside a
+    noise block (below), nothing is repeated and ``k`` is not used.
 
     If :func:`apply_depolarizing_noise` is active on the layer, its channel
     (none at ``p = 0``) is kept and the training-time one is not applied: the
@@ -1032,19 +1049,25 @@ def run_with_training_noise(
     """
     if getattr(qlayer, "_hqnn_noise_depth", 0) > 0:
         return qlayer(x)
-    with _swapped_qnode(qlayer, noisy_qnode):
-        if n_trajectories == 1:
+    if n_trajectories == 1:
+        with _swapped_qnode(qlayer, noisy_qnode):
             return qlayer(x)
-        # Sample-major repeat: rows k·i … k·i + k − 1 are sample i's draws.
-        batched = x.ndim > 1
-        repeated = (
-            x.repeat_interleave(n_trajectories, dim=0)
-            if batched
-            else x.expand(n_trajectories, *x.shape)
-        )
+    batched = x.ndim > 1
+    dtype = str(x.dtype).removeprefix("torch.")
+    # max(…, 1): an empty batch repeats to nothing, but the count must still be an int64.
+    _held_count(
+        n_trajectories,
+        n_trajectories,
+        name,
+        max(x.numel() * x.element_size(), 1),
+        f"draws whose repeat of the {tuple(x.shape)} {dtype} inputs",
+    )
+    # Sample-major repeat: rows k·i … k·i + k − 1 are sample i's draws.
+    repeated = (x if batched else x.unsqueeze(0)).repeat_interleave(n_trajectories, dim=0)
+    with _swapped_qnode(qlayer, noisy_qnode):
         out = qlayer(repeated)
-        out = out.reshape(-1, n_trajectories, *out.shape[1:]).mean(dim=1)
-        return out if batched else out[0]
+    out = out.reshape(-1, n_trajectories, *out.shape[1:]).mean(dim=1)
+    return out if batched else out[0]
 
 
 def validate_noise_method(method: str, n_trajectories: object) -> None:
@@ -1306,7 +1329,9 @@ class TrainingNoiseMixin:
             target = self._training_noise_qnode
             if not torch.is_grad_enabled():
                 target = self._eval_qnode_for(target)
-            return run_with_training_noise(self.qlayer, target, x, self.noise_trajectories)
+            return run_with_training_noise(
+                self.qlayer, target, x, self.noise_trajectories, name="noise_trajectories"
+            )
         target = self.qlayer.qnode
         if not torch.is_grad_enabled():
             target = self._eval_qnode_for(target)
