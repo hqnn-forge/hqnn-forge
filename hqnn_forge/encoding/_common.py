@@ -620,10 +620,11 @@ def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None 
     Every builder passes ``n_qubits``, and a count above that is refused
     here, naming ``shots``.  Above it the run failed naming no argument:
     ``lightning.qubit`` refused a vector "larger than max_size()", crashed
-    the process at counts from ``⌈2^64 / n⌉`` on (``n ≥ 2``) whose product
-    wraps around to a size it does hold (``2^63`` on two wires; ``3 · 2^62``
-    wraps to ``2^63`` and is refused again), and refused ``2^64`` and more
-    with a ``TypeError``;
+    the process, with every wire read out, at counts from ``⌈2^64 / n⌉`` on
+    (``n ≥ 2``) whose product with ``n`` wraps around to a size it can
+    allocate (``2^63`` on two wires wraps to 0; ``3 · 2^62`` wraps to
+    ``2^63`` and is refused again, ``2^63 + 2^58`` to ``2^59``, which fails
+    to allocate), and refused ``2^64`` and more with a ``TypeError``;
     ``default.qubit`` draws a ``(shots,)`` ``float64`` array first, which
     NumPy refuses as "too big" from ``2^60`` and cannot convert beyond
     ``int64``.  At the bound both are reached and fail to allocate, NumPy
