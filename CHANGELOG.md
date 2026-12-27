@@ -1513,8 +1513,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DataReuploadingLayer`, `AmplitudeEncodingLayer`) refuse three counts beyond what torch or
   PennyLane's simulators hold with a `ValueError` naming the count, where torch's `TypeError`,
   `ValueError` or `RuntimeError`, NumPy's `OverflowError` or `ValueError`, or lightning's
-  `ValueError` named no argument, and `lightning.qubit` crashed the process from
-  `⌈2^64 / n_qubits⌉` shots on: `n_layers` above `(2^63 - 1) // (24 n_qubits)`
+  `ValueError` named no argument, and `lightning.qubit` crashed the process at shot counts
+  from `⌈2^64 / n_qubits⌉` on whose product with `n_qubits` wraps around to a size it holds:
+  `n_layers` above `(2^63 - 1) // (24 n_qubits)`
   (`// (8 n_qubits)` for `"hardware_efficient"`), the most layers whose `float64` weights
   torch holds; `shots` above `(2^63 - 1) // (8 n_qubits)`, the most shots whose
   `(shots, n_qubits)` 64-bit samples the simulators hold, also in the `build_*_qnode`
