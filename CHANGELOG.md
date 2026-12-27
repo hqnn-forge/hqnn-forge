@@ -772,7 +772,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
-  has none; code typed against the base that reads `head` needs the concrete class (#917, #923)
+  has none; code typed against the base that reads `head` needs the concrete class. Every
+  other binary classifier still has `head`, typed `nn.Linear` and now documented on each
+  class (`ClassicalBaseline` gains an *Attributes* section), and nothing changes at runtime:
+  state-dict keys are the same and earlier checkpoints load bit-identically (#917, #923)
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
   detuning `Δ_local`, a local one of `−Δ_local` on the pattern `1 − h_k` (with `levels`, level
   `m` exported as level `L − 1 − m`), ramped from and to 0 on 0.051 µs edges before and after

@@ -6,7 +6,7 @@ Shared inference and bookkeeping API for the classifiers.
 :class:`ClassifierBase` holds what does not depend on the head: the recorded
 constructor arguments (``get_config``, which checkpoints rely on), parameter
 counting, and the eval-mode, gradient-free forward pass every ``predict``
-starts from.  :class:`BinaryClassifierBase` adds the single-logit head's
+starts from.  :class:`BinaryClassifierBase` adds the single logit's
 sigmoid ``predict_proba`` and thresholded ``predict``;
 :class:`~hqnn_forge.models.MulticlassHybridClassifier` adds its softmax and
 one-vs-rest ones.  Each piece lives here once, so a fix applies to every model

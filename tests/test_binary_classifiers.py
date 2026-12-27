@@ -128,10 +128,13 @@ class TestBaseClass:
         assert shipped == set(build_kwargs), "add the new subclass to build_kwargs"
 
         # head is not declared on the base: FullyQuantumClassifier has none (#917).
+        # Every other subclass keeps the nn.Linear head the base used to declare.
         hints = get_type_hints(BinaryClassifierBase)
         assert "head" not in hints
         for cls, kwargs in build_kwargs.items():
             model = cls(**kwargs)
+            if cls is not FullyQuantumClassifier:
+                assert isinstance(getattr(model, "head", None), nn.Linear), cls.__name__
             for name, hint in hints.items():
                 assert hasattr(model, name), f"{cls.__name__} lacks declared {name!r}"
                 if isinstance(hint, type):
