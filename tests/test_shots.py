@@ -394,6 +394,18 @@ class TestShotSweep:
         with pytest.raises(ValueError, match="both y and score_fn"):
             shot_sweep(model, x, [100], y=y)
 
+    def test_no_quantum_layer_names_shot_sweep(self) -> None:
+        # Resolved up front for any count (#919), where a finite one used to
+        # reach apply_shots first and the TypeError named it instead.
+        class _NoLayer(torch.nn.Module):
+            def predict_proba(self, x: torch.Tensor) -> torch.Tensor:
+                return x[..., 0]
+
+        for counts in ([10], [None]):
+            with pytest.raises(TypeError, match="^shot_sweep expects"):
+                shot_sweep(_NoLayer(), torch.zeros(1, 2), counts)
+        assert shot_sweep(_NoLayer(), torch.zeros(1, 2), []) == []
+
 
 # ---------------------------------------------------------------------------
 # The most shots apply_shots and shot_sweep take (#919)
