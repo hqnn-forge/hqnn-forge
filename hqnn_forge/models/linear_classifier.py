@@ -99,6 +99,7 @@ class LinearClassifier(BinaryClassifierBase):
     """
 
     n_input_features: int
+    head: nn.Linear
 
     def __init__(self, n_input_features: int, *, init_seed: int | None = None) -> None:
         super().__init__()

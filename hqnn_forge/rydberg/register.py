@@ -195,7 +195,9 @@ _MOST_BYTES = 2**63 - 1
 _MOST_POSITIONS = _MOST_BYTES // 16
 
 
-def _held_count(count: int, value: Any, name: str, row_bytes: int, rows: str) -> int:
+def _held_count(
+    count: int, value: Any, name: str, row_bytes: int, rows: str, *, holder: str = "torch holds"
+) -> int:
     """
     ``count``, or a ``ValueError`` naming it if torch cannot hold that many rows.
 
@@ -210,12 +212,16 @@ def _held_count(count: int, value: Any, name: str, row_bytes: int, rows: str) ->
     3) float64 pulse"``.  Each caller sets the bound where its count becomes
     that tensor (#884), as #868 set the atom counts' where they become
     positions: a count that becomes no tensor keeps no upper bound.
+    ``holder`` ends the message, naming what holds the rows, for an array
+    that is not a torch tensor: NumPy and ``std::vector`` refuse more than
+    ``2^63 − 1`` bytes as well, and PennyLane's simulators keep their samples
+    in one or the other (``"PennyLane's simulators hold"``, #895).
     """
     most = _MOST_BYTES // row_bytes
     if count > most:
         raise ValueError(
             f"{name} must be at most (2^63 - 1) // {row_bytes} = {most}, the most {rows} "
-            f"torch holds; got {_shown(value)}."
+            f"{holder}; got {_shown(value)}."
         )
     return count
 

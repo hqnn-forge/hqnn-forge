@@ -72,7 +72,8 @@ closure itself, and passes the model it trains as ``model=`` if none was given.
 The classical head: exact gradients at no extra circuit cost
 ------------------------------------------------------------
 Parameters that act *after* the circuit -- the classifiers' ``head``, and the
-classical MLP branch of ``ParallelHybridClassifier``, which runs beside it --
+classical MLP branch of ``ParallelHybridClassifier``, which runs beside it
+(``FullyQuantumClassifier`` has neither, so SPSA takes all its parameters) --
 have exact gradients that need no circuit gradient: backpropagating the loss
 to them stops at the circuit's output.  Give them to a gradient optimiser and
 pass it as ``gradient_optimizer``.  SPSA then perturbs only its own

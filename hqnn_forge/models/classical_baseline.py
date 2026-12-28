@@ -61,6 +61,14 @@ class ClassicalBaseline(BinaryClassifierBase):
         draws them from a private RNG seeded with it, so the same seed gives
         the same weights and the global RNG is left exactly as it was.
 
+    Attributes
+    ----------
+    body    : nn.Sequential
+        ``Linear`` and ``activation`` for each hidden layer.
+    dropout : nn.Dropout or nn.Identity
+    head    : nn.Linear
+        ``Linear(hidden_dims[-1] → 1)``, the output layer producing the logit.
+
     Examples
     --------
     >>> model = ClassicalBaseline(n_input_features=30, hidden_dims=[10])

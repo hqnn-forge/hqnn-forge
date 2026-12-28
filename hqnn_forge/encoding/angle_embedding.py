@@ -439,7 +439,7 @@ def build_encoding_qnode(
         )
 
     device_name, diff_method = resolve_backend(device_name, diff_method, n_qubits, shots=shots)
-    validate_shots(shots, diff_method)
+    validate_shots(shots, diff_method, n_qubits=n_qubits)
     device = resolve_device(device_name, n_qubits, seed=seed)
     validate_device_shots(device, shots)
     circuit_fn = _make_angle_embedding_circuit(
@@ -517,7 +517,10 @@ class QuantumEncodingLayer(TrainingNoiseMixin, nn.Module):
         Number of entangling + rotation blocks in the VQC ansatz.  Default: 2.
         At 1, ⟨Z_0⟩ does not see feature 0 under the default ring and RX,
         so ``readout="first"`` wants 2 or more; see step 2 of
-        :func:`_make_angle_embedding_circuit`.
+        :func:`_make_angle_embedding_circuit`.  At most
+        ``(2^63 − 1) // (24 n_qubits)`` (``// (8 n_qubits)`` for
+        ``"hardware_efficient"``), the most layers whose ``float64`` weights
+        torch holds (:func:`variational_weight_shape`).
     rotation:
         Pauli axis for AngleEmbedding: ``"X"`` | ``"Y"``; ``"Z"`` raises, see
         :func:`build_encoding_qnode`.
@@ -588,7 +591,10 @@ class QuantumEncodingLayer(TrainingNoiseMixin, nn.Module):
         Default 1; must be 1 for ``"density"``.  Use 8 or more at noise of a
         few percent per gate: with fewer draws some runs on the breast-cancer
         proxy had not started to train within 30 epochs (#347, #480; see
-        :mod:`hqnn_forge.noise`).
+        :mod:`hqnn_forge.noise`).  A train-mode forward runs the draws as one
+        batch, the input repeated that many times, and refuses more draws
+        than torch holds in it, ``(2^63 − 1) // b`` for an input of ``b``
+        bytes (:func:`hqnn_forge.noise.run_with_training_noise`).
     noise_channel:
         The channel ``noise_level`` is the strength of: ``"depolarizing"``
         (default), ``"amplitude_damping"`` (T1), ``"phase_damping"`` (T2),
@@ -605,8 +611,10 @@ class QuantumEncodingLayer(TrainingNoiseMixin, nn.Module):
         ``noise_method="trajectories"``.  The samples come from the device's
         own generator, which neither ``torch.manual_seed`` nor
         ``numpy.random.seed`` reaches: pass ``seed`` for samples that repeat
-        run to run.  The ``shots`` attribute
-        reads the QNode the layer runs, so it follows
+        run to run.  At most ``(2^63 − 1) // (8 n_qubits)``, the most shots
+        whose ``(shots, n_qubits)`` samples PennyLane's simulators hold (see
+        ``validate_shots`` in ``hqnn_forge.encoding._common``).  The ``shots``
+        attribute reads the QNode the layer runs, so it follows
         :func:`hqnn_forge.noise.apply_shots`.
     seed:
         Seed of the device's generator, which draws the shot samples; a
