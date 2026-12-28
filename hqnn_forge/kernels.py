@@ -86,12 +86,12 @@ refuse the layer (#711).
 The circuit takes one sample at a time (``default.mixed`` does not
 broadcast its density-matrix preparation), but it adds nothing to the
 ``ρ(T)`` it prepares, which is computed in torch for any batch.  So the
-kernels do not replay it: they compute ``ρ(x)`` for all of ``X`` and ``Y``
-at once (or ``batch_size`` rows at a time) with the function the circuit
-calls, and at ``"end"`` apply the depolarising channel's Kraus map to every
-atom of the result, at every ``noise_level`` and with
-``differentiable=True`` alike (#928; derived term by term in
-``_dephased_density_matrices``).  The result equals the replay of one
+kernels do not replay it: at ``noise_level = 0`` and at ``"end"`` and
+``"all"``, with ``differentiable=True`` or not, they compute ``ρ(x)`` for
+all of ``X`` and ``Y`` at once (or ``batch_size`` rows at a time) with the
+function the circuit calls, and at ``"end"`` apply the depolarising
+channel's Kraus map to every atom of the result (#928; derived term by term
+in ``_dephased_density_matrices``).  The result equals the replay of one
 circuit per row to rounding, ``1e-12`` in every entry of ρ and of the
 kernel in the tests, so a kernel computed before #928 can differ from one
 computed after it in its last digits.  The whole batch's ρ and propagators
