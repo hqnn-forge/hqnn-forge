@@ -1559,7 +1559,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument; `QuantumEncodingLayer`, `IQPEncodingLayer` and `AmplitudeEncodingLayer` refuse a
   negative one the same way, where torch raised `RuntimeError: Trying to create tensor with
   negative dimension`. `DataReuploadingLayer` words its refusal of `0` and below the same way
-  (`n_layers must be a positive int; got 0.`). NumPy integers are still accepted (#920)
+  (`n_layers must be a positive int; got 0.`). NumPy integers are still accepted (#920, #932)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
