@@ -11,6 +11,7 @@ errors, and the variance against the binomial ``(1 − ⟨Z⟩²) / shots``.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -29,7 +30,7 @@ from hqnn_forge.models import (
     MulticlassHybridClassifier,
     ParallelHybridClassifier,
 )
-from hqnn_forge.noise import apply_depolarizing_noise, apply_shots, shot_sweep
+from hqnn_forge.noise import apply_depolarizing_noise, apply_shots, qnode_shots, shot_sweep
 from hqnn_forge.utils import load_checkpoint, save_checkpoint
 
 Z = 5.0
@@ -392,6 +393,175 @@ class TestShotSweep:
             shot_sweep(model, x, [100, 0])
         with pytest.raises(ValueError, match="both y and score_fn"):
             shot_sweep(model, x, [100], y=y)
+
+    def test_no_quantum_layer_names_shot_sweep(self) -> None:
+        # Resolved up front for any count (#919), where a finite one used to
+        # reach apply_shots first and the TypeError named it instead.
+        class _NoLayer(torch.nn.Module):
+            def predict_proba(self, x: torch.Tensor) -> torch.Tensor:
+                return x[..., 0]
+
+        for counts in ([10], [None]):
+            with pytest.raises(TypeError, match="^shot_sweep expects"):
+                shot_sweep(_NoLayer(), torch.zeros(1, 2), counts)
+        assert shot_sweep(_NoLayer(), torch.zeros(1, 2), []) == []
+
+
+# ---------------------------------------------------------------------------
+# The most shots apply_shots and shot_sweep take (#919)
+# ---------------------------------------------------------------------------
+
+
+def _most_shots(n_wires: int) -> int:
+    # The (shots, n_wires) int64 samples of a sampled run, which NumPy and
+    # std::vector hold up to 2^63 − 1 bytes of (validate_shots, #895).
+    return (2**63 - 1) // (8 * n_wires)
+
+
+def _shots_message(shots: int, n_wires: int) -> str:
+    return (
+        f"shots must be at most (2^63 - 1) // {8 * n_wires} = {_most_shots(n_wires)}, the most "
+        f"shots whose (shots, {n_wires}) int64 samples PennyLane's simulators hold; "
+        f"got {shots!r}."
+    )
+
+
+class _AncillaLayer(torch.nn.Module):
+    """
+    A circuit layer whose device has one wire more than its ``n_qubits``, or no wires.
+
+    Without device wires the circuit stays on its ``n_qubits`` wires, as the
+    encoding contract has it: default.qubit then samples the circuit's wires,
+    so an ancilla would put a third wire into the samples that the device
+    cannot report.
+    """
+
+    def __init__(self, n_qubits: int, *, device_wires: bool = True) -> None:
+        super().__init__()
+        self.n_qubits = n_qubits
+        device = (
+            qml.device("default.qubit", wires=n_qubits + 1)
+            if device_wires
+            else qml.device("default.qubit")
+        )
+        target = n_qubits if device_wires else n_qubits - 1
+
+        @qml.qnode(device, interface="torch", diff_method="backprop")
+        def circuit(inputs: torch.Tensor, weights: torch.Tensor) -> Any:
+            for i in range(n_qubits):
+                qml.RY(inputs[..., i] + weights[i], wires=i)
+            qml.CNOT(wires=[0, target])
+            return [qml.expval(qml.Z(i)) for i in range(n_qubits)]
+
+        self.qlayer = qml.qnn.TorchLayer(circuit, {"weights": (n_qubits,)})
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out: torch.Tensor = self.qlayer(x)
+        return out
+
+
+class _AncillaModel(torch.nn.Module):
+    """The least shot_sweep takes: a ``predict_proba`` and a ``quantum_layer``."""
+
+    def __init__(self, n_qubits: int) -> None:
+        super().__init__()
+        self.quantum_layer = _AncillaLayer(n_qubits)
+
+    def predict_proba(self, x: torch.Tensor) -> torch.Tensor:
+        return (1 - self.quantum_layer(x)[..., 0]) / 2
+
+
+class TestTheMostShots:
+    def test_the_bound_is_the_one_of_the_layers(self) -> None:
+        # Written out, so that a wrong formula in the helpers fails too.
+        assert _most_shots(2) == 576460752303423487 == 2**59 - 1
+        assert _most_shots(3) == 384307168202282325
+
+    @pytest.mark.parametrize("n_qubits", [2, 3])
+    def test_apply_shots_takes_the_most_shots(self, n_qubits: int) -> None:
+        # Entering the block runs nothing: the device samples only in a forward.
+        most = _most_shots(n_qubits)
+        layer = QuantumEncodingLayer(n_qubits, 1, **EXACT)
+        with apply_shots(layer, most):
+            assert layer.shots == most
+        assert layer.shots is None
+
+    @pytest.mark.parametrize("n_qubits", [2, 3])
+    @pytest.mark.parametrize("beyond", [1, 10**30], ids=["most+1", "1e30"])
+    def test_apply_shots_refuses_one_more_and_leaves_the_layer(
+        self, n_qubits: int, beyond: int
+    ) -> None:
+        shots = _most_shots(n_qubits) + 1 if beyond == 1 else beyond
+        model = HybridBinaryClassifier(n_input_features=4, n_qubits=n_qubits, n_layers=2, **EXACT)
+        qlayer = model.quantum_layer.qlayer
+        original = qlayer.qnode
+        noise_qnode = model.quantum_layer._training_noise_qnode
+        message = _shots_message(shots, n_qubits)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"), apply_shots(model, shots):
+            pass
+        assert qlayer.qnode is original
+        assert getattr(qlayer, "_hqnn_shots_original", None) is None
+        assert model.quantum_layer._training_noise_qnode is noise_qnode
+
+    @pytest.mark.parametrize("n_qubits", [2, 3])
+    def test_shot_sweep_checks_every_count_before_the_first_evaluation(
+        self, monkeypatch: pytest.MonkeyPatch, n_qubits: int
+    ) -> None:
+        # The most shots pass the check, and the next count stops the sweep
+        # before predict_proba runs at either of them.
+        most = _most_shots(n_qubits)
+        model = HybridBinaryClassifier(n_input_features=4, n_qubits=n_qubits, n_layers=2, **EXACT)
+        original = model.quantum_layer.qlayer.qnode
+        calls: list[int | None] = []
+        predict = model.predict_proba
+
+        def counted_predict(inputs: torch.Tensor) -> torch.Tensor:
+            calls.append(model.quantum_layer.shots)
+            return predict(inputs)
+
+        monkeypatch.setattr(model, "predict_proba", counted_predict)
+        message = _shots_message(most + 1, n_qubits)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            shot_sweep(model, torch.zeros(2, 4), [None, 10, most, most + 1])
+        assert calls == []
+        assert model.quantum_layer.qlayer.qnode is original
+
+    def test_the_bound_counts_the_wires_of_the_device(self) -> None:
+        # Two qubits read out on a three-wire device sample (shots, 3).
+        layer = _AncillaLayer(2)
+        assert len(layer.qlayer.qnode.device.wires) == 3
+        most = _most_shots(3)
+        with apply_shots(layer, most):
+            assert qnode_shots(layer.qlayer.qnode) == most
+        message = _shots_message(most + 1, 3)
+        with (
+            pytest.raises(ValueError, match=f"^{re.escape(message)}$"),
+            apply_shots(layer, most + 1),
+        ):
+            pass
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            shot_sweep(_AncillaModel(2), torch.zeros(1, 2), [most, most + 1])
+        # Below the bound the ancilla layer samples as any other.
+        with apply_shots(layer, 7), torch.no_grad():
+            assert _on_shot_lattice(layer(torch.zeros(1, 2)), 7)
+
+    def test_a_device_without_wires_takes_the_layer_width(self) -> None:
+        layer = _AncillaLayer(2, device_wires=False)
+        assert layer.qlayer.qnode.device.wires is None
+        # The two wires default.qubit samples are the circuit's.
+        tape = qml.workflow.construct_tape(layer.qlayer.qnode)(
+            torch.zeros(2), layer.qlayer.weights
+        )
+        assert len(tape.wires) == 2
+        most = _most_shots(2)
+        with apply_shots(layer, most):
+            assert qnode_shots(layer.qlayer.qnode) == most
+        message = _shots_message(most + 1, 2)
+        with (
+            pytest.raises(ValueError, match=f"^{re.escape(message)}$"),
+            apply_shots(layer, most + 1),
+        ):
+            pass
 
 
 def test_any_pennylane_device_runs_a_layer() -> None:
