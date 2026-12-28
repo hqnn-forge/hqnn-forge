@@ -174,13 +174,13 @@ def build_iqp_qnode(
     """
     Build and return a PennyLane QNode for the IQP feature map.
 
-    ``n_layers`` is an integer of at least 0, as for
+    ``n_layers`` is an integer of at least 1, as for
     :class:`~hqnn_forge.encoding.IQPEncodingLayer`; anything else raises a
     ``ValueError`` naming it, as ``n_qubits < 2`` does.
     """
     if n_qubits < 2:
         raise ValueError(f"n_qubits must be ≥ 2; got {n_qubits}.")
-    validate_n_layers(n_layers, least=0)
+    validate_n_layers(n_layers)
 
     device_name, diff_method = resolve_backend(device_name, diff_method, n_qubits, shots=shots)
     validate_shots(shots, diff_method, n_qubits=n_qubits)
@@ -225,11 +225,12 @@ class IQPEncodingLayer(TrainingNoiseMixin, nn.Module):
     ``shots`` and ``seed`` finite-shot sampling and its device seed, exactly as in
     :class:`~hqnn_forge.encoding.QuantumEncodingLayer`.  So does ``n_layers``,
     the number of variational blocks after the ``n_repeats`` embeddings: an
-    integer (NumPy integers too) of at least 0, where only the embedding
-    runs, and at most the bound of
-    :func:`~hqnn_forge.encoding.angle_embedding.variational_weight_shape`; a
-    ``bool`` or a value that is not an integer is refused, naming
-    ``n_layers``.
+    integer (NumPy integers too) of at least 1, and at most the bound of
+    :func:`~hqnn_forge.encoding.angle_embedding.variational_weight_shape`; 0,
+    a ``bool`` or a value that is not an integer is refused, naming
+    ``n_layers``.  At 0 (``n_repeats=1``) only ``D(x) H^{⊗n} |0…0⟩`` would
+    be measured, with ``D(x)`` diagonal, so every ``⟨Z_i⟩`` would be 0
+    whatever the input.
     """
 
     def __init__(

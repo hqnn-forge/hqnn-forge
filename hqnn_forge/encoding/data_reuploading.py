@@ -281,7 +281,7 @@ def build_data_reuploading_qnode(
     """
     if n_qubits < 2:
         raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
-    validate_n_layers(n_layers, least=1)
+    validate_n_layers(n_layers)
     validate_circuit_options(
         n_qubits,
         entangler,

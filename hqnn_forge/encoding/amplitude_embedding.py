@@ -264,7 +264,7 @@ def build_amplitude_qnode(
         Number of qubits.  The state has ``2**n_qubits`` amplitudes.
     n_layers:
         Number of entangling + rotation layers in the VQC ansatz, an integer
-        of at least 0.
+        of at least 1.
     device_name, diff_method, entangler, readout:
         As for :func:`hqnn_forge.encoding.build_encoding_qnode`.
     atom_register, blockade_radius, ccz:
@@ -274,7 +274,7 @@ def build_amplitude_qnode(
     Raises
     ------
     ValueError
-        If ``n_qubits < 2``, or ``n_layers`` is not an integer ``≥ 0`` (or is
+        If ``n_qubits < 2``, or ``n_layers`` is not an integer ``≥ 1`` (or is
         a ``bool``), or ``entangler`` or ``readout`` is unknown, or
         for an ``atom_register``, ``blockade_radius`` or ``ccz`` that does
         not fit (see
@@ -282,7 +282,7 @@ def build_amplitude_qnode(
     """
     if n_qubits < 2:
         raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
-    validate_n_layers(n_layers, least=0)
+    validate_n_layers(n_layers)
     validate_circuit_options(
         n_qubits,
         entangler,
@@ -389,9 +389,8 @@ class AmplitudeEncodingLayer(TrainingNoiseMixin, nn.Module):
         Number of qubits.  Default: 8 (256 amplitudes).
     n_layers:
         Entangling + rotation blocks in the VQC ansatz.  Default: 2.  An
-        integer (NumPy integers too) of at least 0, where only the embedding
-        runs; a ``bool`` or a value that is not an integer is refused, naming
-        ``n_layers``.  At most the bound of
+        integer (NumPy integers too) of at least 1; 0, a ``bool`` or a value
+        that is not an integer is refused, naming ``n_layers``.  At most the bound of
         :func:`~hqnn_forge.encoding.angle_embedding.variational_weight_shape`,
         the most layers whose ``float64`` weights torch holds.
     n_features:
