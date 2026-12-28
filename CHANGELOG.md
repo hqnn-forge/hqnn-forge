@@ -1064,7 +1064,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unit in the last place), so results can differ in their last digits; `gamma = 0` is
   unchanged bit for bit. One epoch of the final fit of `A-hybrid` at `V/Ω = 1`, `γ/Ω = 0.1`
   in `examples/benchmark_rydberg_features.py` takes 0.59 s instead of 6.2 s on the positive
-  control and 5.1 s instead of 66 s on Iranian Churn (one 16-thread laptop) (#925)
+  control and 5.1 s instead of 66 s on Iranian Churn (one 16-thread laptop) (#925, #929)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
