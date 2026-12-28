@@ -799,7 +799,7 @@ addition:
   torch 2.14.1. In this environment 11 of #502's 793 Iranian Churn lines come out otherwise,
   all MLP heads (PR #924, *Setup*). As a check, the paired comparison was also run against
   that run's own four-atom lines, computed in this environment at the same commit
-  (`rydberg_trained_pulses_churn.jsonl.xz` of PR #924 at `61e6282`, not on `main`): every
+  (`rydberg_trained_pulses_churn.jsonl.xz` of PR #924, as committed at `61e6282`): every
   Holm-adjusted p and every ✓ of the 65 comparisons is the same, and the means differ by at most
   0.002, all in MLP rows and MLP A − B cells.
 - **Three families.** The Holm correction controls the error within each family as printed
