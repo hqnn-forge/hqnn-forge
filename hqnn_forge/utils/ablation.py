@@ -58,7 +58,7 @@ Matched capacity
 ----------------
 :func:`classical_baseline` returns an untrained
 :class:`~hqnn_forge.models.ClassicalBaseline` whose trainable parameter count
-is the closest it can get to the hybrid model's **live** count:
+is the closest it can get to the model's **live** count:
 ``count_parameters()`` minus the circuit weights that can never move the
 output, ``circuit_summary(model).n_inert_params`` (#234).  Every other
 rotation angle counts as one parameter.  A dead weight adds no capacity, so a
@@ -86,17 +86,60 @@ capacity with width:
 * ``ParallelHybridClassifier`` → its classical branch plus a head,
   ``Linear(n_in → w) → ReLU → Linear(w → w) → ReLU → Linear(w → 1)``, the
   branch widened from ``classical_hidden_dim`` to the ``w`` that matches.
+* ``FullyQuantumClassifier`` → the serial control,
+  ``Linear(n_in → h) → tanh → Linear(h → 1)`` on the model's own
+  ``n_input_features`` (``n_qubits``, or up to ``2**n_qubits`` under amplitude
+  encoding).  The circuit is the whole model and, as in the serial hybrid, the
+  only path from input to logit, so one hidden layer replaces it.  The model
+  has no dropout, so the control has ``dropout_p=0``.
+
+The counts, in parameters, as functions of the width (each ``Linear(a → b)``
+holds ``a·b`` weights and ``b`` biases)::
+
+    one hidden layer:  count(h) = (n_in·h + h) + (h + 1)
+                                = (n_in + 2) h + 1
+    parallel:          count(w) = (n_in·w + w) + (w² + w) + (w + 1)
+                                = w² + (n_in + 3) w + 1
+
+Both increase strictly with the width.  The rule picks, for the target ``T``
+(the live count), the width ``h ≥ 1`` minimising ``|count(h) − T|``, the
+smaller on a tie.  For one hidden layer that is
+``h = max(1, ⌈u − 1/2⌉)`` with ``u = (T − 1)/(n_in + 2)``: ``u`` is the real
+width whose count is exactly ``T``, ``count`` is linear in ``h``, so the
+closest integer width is ``u`` rounded to the nearest integer, halves down,
+which is ``⌈u − 1/2⌉``.  The code finds the same width for either shape without the
+closed form: it steps up from 1 to the first width at or past ``T``, then
+keeps whichever of it and the one below is closer.
 
 Widths are integers, so the match is to within half the parameters one more
 unit adds: ``(n_in + 2) / 2`` for the serial control, ``(2w + n_in + 4) / 2``
-for the parallel one.  At 30 features, 8 qubits and 2 layers that bound is
-5.4% of the serial model's 297 live parameters (305 in total: with the
-all-qubit readout the 8 last-layer ``ω`` are inert; the control has 289) and
-3.4% of the parallel model's 1081 (1089 in total; the control has 1061).  ``dropout_p`` is carried over, and so is
+for the parallel one, whenever some width reaches ``T`` (below).  At 30
+features, 8 qubits and 2 layers that bound is 5.4% of the serial model's 297
+live parameters (305 in total: with the all-qubit readout the 8 last-layer
+``ω`` are inert; the control has 289) and 3.4% of the parallel model's 1081
+(1089 in total; the control has 1061).  At its defaults (8 qubits, 2 ring
+layers, ⟨Z_0⟩) the fully quantum model has 48 parameters, 20 of them live,
+and gets a 21-parameter control of width 2.  ``dropout_p`` is carried over
+(0 for the fully quantum model), and so is
 ``init_seed``: a seeded hybrid gets a control seeded with the same seed, so the
 pair is reproducible without touching the global torch RNG (#175), and an
 unseeded one gets a control drawn from the global RNG as before.  For another
 seed, rebuild it: ``ClassicalBaseline(**{**control.get_config(), "init_seed": s})``.
+
+**A target no width reaches.**  Widths start at 1 (``ClassicalBaseline``
+refuses 0), and ``count(1)`` is ``n_in + 3`` for one hidden layer and
+``n_in + 5`` for the parallel shape.  Below that the closest width is 1: the
+control is the smallest of its shape, larger than the model by
+``count(1) − T``.  That is within half a step, ``(count(2) − count(1))/2``,
+for ``T ≥ (n_in + 4)/2`` and beyond it below, for either shape
+(``n_in + 3 − (n_in + 2)/2 = n_in + 5 − (n_in + 6)/2 = (n_in + 4)/2``).  The
+fully quantum model lands here often: under ``entangler="hardware_efficient"``
+its whole count is ``n_layers · n_qubits``, and at 4 qubits and 1 layer one
+of those 4 angles is live, against a 7-parameter control.  A smaller control
+would need another shape, such as :class:`~hqnn_forge.models.LinearClassifier`
+(``n_in + 1`` parameters); the control keeps its shape instead, and
+``control.count_parameters()`` minus the live count says how many parameters
+it has beyond the model's.
 """
 
 from __future__ import annotations
@@ -119,33 +162,37 @@ def classical_baseline(model: nn.Module) -> ClassicalBaseline:
     Untrained classical control for ``model``, matched in parameter count.
 
     See "Matched capacity" above for the architecture and the matching rule.
-    Train it on the same data with the same recipe as the hybrid model; its
-    score is the classical reference the hybrid's has to beat.
+    Train it on the same data with the same recipe as ``model``; its score is
+    the classical reference ``model``'s has to beat.
 
     Parameters
     ----------
     model:
-        A ``HybridBinaryClassifier`` or ``ParallelHybridClassifier``.
+        A ``HybridBinaryClassifier``, ``ParallelHybridClassifier`` or
+        ``FullyQuantumClassifier``.
 
     Returns
     -------
     ClassicalBaseline
-        With ``count_parameters()`` within half a width step of ``model``'s
+        With ``count_parameters()`` the closest a width can get to ``model``'s
         live count, ``model.count_parameters() -
-        circuit_summary(model).n_inert_params``, and ``model``'s
-        ``n_input_features``,
-        ``dropout_p`` and ``init_seed``.
+        circuit_summary(model).n_inert_params``: within half a width step of
+        it, unless the live count is below the smallest control's, where the
+        control has width 1 (see "A target no width reaches" above).  It takes
+        ``model``'s ``n_input_features``, ``dropout_p`` (0 for
+        ``FullyQuantumClassifier``, which has no dropout) and ``init_seed``.
 
     Raises
     ------
     TypeError
-        If ``model`` is not one of the two binary hybrid classifiers.
+        If ``model`` is none of these three binary classifiers.
     """
     # Imported here: hqnn_forge.models and hqnn_forge.diagnostics import
     # hqnn_forge.utils.
     from hqnn_forge.diagnostics import circuit_summary
     from hqnn_forge.models import (
         ClassicalBaseline,
+        FullyQuantumClassifier,
         HybridBinaryClassifier,
         ParallelHybridClassifier,
     )
@@ -157,7 +204,7 @@ def classical_baseline(model: nn.Module) -> ClassicalBaseline:
             return [width, width]
 
         activation = "relu"
-    elif isinstance(model, HybridBinaryClassifier):
+    elif isinstance(model, HybridBinaryClassifier | FullyQuantumClassifier):
 
         def shape(width: int) -> list[int]:
             return [width]
@@ -165,12 +212,14 @@ def classical_baseline(model: nn.Module) -> ClassicalBaseline:
         activation = "tanh"
     else:
         raise TypeError(
-            f"classical_baseline expects a HybridBinaryClassifier or "
-            f"ParallelHybridClassifier; got {type(model).__name__}."
+            f"classical_baseline expects a HybridBinaryClassifier, "
+            f"ParallelHybridClassifier or FullyQuantumClassifier; got {type(model).__name__}."
         )
 
     config = model.get_config()
     n_in = config["n_input_features"]
+    # FullyQuantumClassifier has no dropout, and no dropout_p in its config.
+    dropout_p = 0.0 if isinstance(model, FullyQuantumClassifier) else config["dropout_p"]
     # Matched on the live count (#234): a weight that can never move the output
     # adds no capacity for the control to match.
     target = model.count_parameters() - circuit_summary(model).n_inert_params
@@ -181,6 +230,8 @@ def classical_baseline(model: nn.Module) -> ClassicalBaseline:
     # count is increasing in width: step up to the first width at or past the
     # target, then keep whichever of it and the one below is closer (the
     # smaller on a tie, so the control is never the larger model by choice).
+    # A target below count(1) never enters the loop and keeps width 1, the
+    # closest there is ("A target no width reaches" above).
     width = 1
     while count(width) < target:
         width += 1
@@ -190,7 +241,7 @@ def classical_baseline(model: nn.Module) -> ClassicalBaseline:
         n_in,
         shape(width),
         activation=activation,
-        dropout_p=config["dropout_p"],
+        dropout_p=dropout_p,
         init_seed=config["init_seed"],
     )
 

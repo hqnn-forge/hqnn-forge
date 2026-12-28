@@ -2,11 +2,14 @@
 tests/test_classical_baseline.py
 ================================
 ``ClassicalBaseline`` and ``classical_baseline(model)`` (#178): the classical
-control of an ablation study, matched in parameter count to the hybrid model.
+control of an ablation study, matched in parameter count to the hybrid model,
+and to ``FullyQuantumClassifier`` (#922).
 """
 
 from __future__ import annotations
 
+import math
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +21,7 @@ import torch.nn as nn
 from hqnn_forge.diagnostics import circuit_summary
 from hqnn_forge.models import (
     ClassicalBaseline,
+    FullyQuantumClassifier,
     HybridBinaryClassifier,
     MulticlassHybridClassifier,
     ParallelHybridClassifier,
@@ -244,5 +248,144 @@ class TestShapes:
         multiclass = MulticlassHybridClassifier(
             n_input_features=4, n_qubits=2, n_layers=1, n_classes=3, **CPU
         )
-        with pytest.raises(TypeError, match="classical_baseline"):
+        with pytest.raises(TypeError, match="FullyQuantumClassifier"):
             classical_baseline(multiclass)
+
+
+def _closed_form_width(n_in: int, target: int) -> int:
+    """
+    The width the matching rule picks for a one-hidden-layer control, in closed form.
+
+    ``count(h) = (n_in + 2) h + 1`` is linear in ``h``, so the real width that
+    hits ``target`` is ``u = (target − 1)/(n_in + 2)``; the nearest integer,
+    halves rounded down, is ``⌈u − 1/2⌉``, and widths start at 1.  Exact
+    arithmetic, so a tie is a tie.
+    """
+    u = Fraction(target - 1, n_in + 2)
+    return max(1, math.ceil(u - Fraction(1, 2)))
+
+
+@pytest.mark.parametrize("n_in", [1, 4, 8, 30])
+def test_half_a_step_holds_from_n_in_plus_4_over_2_for_either_shape(n_in: int) -> None:
+    """
+    The documented threshold for width 1: ``count(1) − T ≤ (count(2) − count(1))/2``
+    exactly when ``T ≥ (n_in + 4)/2``, for one hidden layer and the parallel shape.
+    """
+    for dims in ([1], [1, 1]):
+        c1 = mlp_parameter_count(n_in, dims)
+        c2 = mlp_parameter_count(n_in, [d + 1 for d in dims])
+        assert Fraction(c1) - Fraction(c2 - c1, 2) == Fraction(n_in + 4, 2)
+
+
+class TestFullyQuantum:
+    """
+    #922: the control of ``FullyQuantumClassifier``, the serial one-hidden-layer
+    tanh MLP on the same ``n_input_features``, with
+    ``(n_input_features + 2) h + 1`` parameters.
+    """
+
+    @pytest.mark.parametrize(
+        ("options", "total", "live", "width", "n_control"),
+        [
+            # Ring, ⟨Z_0⟩: u = 11/6, h = ⌈4/3⌉ = 2, 6·2 + 1.
+            (dict(n_input_features=4, n_qubits=4, n_layers=2), 24, 12, 2, 13),
+            # u = 19/10, h = ⌈1.4⌉ = 2, 10·2 + 1.
+            (dict(n_input_features=8, n_qubits=8, n_layers=2), 48, 20, 2, 21),
+            # u = 69/10, h = ⌈6.4⌉ = 7, 10·7 + 1.
+            (
+                dict(n_input_features=8, n_qubits=8, n_layers=4, entangler="strongly_entangling"),
+                96,
+                70,
+                7,
+                71,
+            ),
+            # Amplitude, 5 features on 3 qubits: u = 9/7, h = 1, 7·1 + 1.
+            (
+                dict(n_input_features=5, n_qubits=3, n_layers=2, encoding_type="amplitude"),
+                18,
+                10,
+                1,
+                8,
+            ),
+            # 24 weights + 8 input scales.  u = 21/6 = 3.5: h = 3 (19) and h = 4 (25)
+            # are both 3 from 22, and the tie goes to the smaller model.
+            (
+                dict(
+                    n_input_features=4,
+                    n_qubits=4,
+                    n_layers=2,
+                    encoding_type="reuploading",
+                    trainable_input_scaling=True,
+                ),
+                32,
+                22,
+                3,
+                19,
+            ),
+        ],
+        ids=["ring-4", "ring-8", "strongly-entangling", "amplitude", "reuploading-tie"],
+    )
+    def test_matched_count_against_the_closed_form(
+        self, options: dict, total: int, live: int, width: int, n_control: int
+    ) -> None:
+        model = FullyQuantumClassifier(**options, **CPU)
+        assert (model.count_parameters(), _live(model)) == (total, live)
+        n_in = options["n_input_features"]
+        assert _closed_form_width(n_in, live) == width
+        control = classical_baseline(model)
+        assert control.get_config()["hidden_dims"] == [width]
+        assert control.count_parameters() == (n_in + 2) * width + 1 == n_control
+        assert abs(n_control - live) <= (n_in + 2) / 2
+
+    def test_shape_and_carried_options(self) -> None:
+        """One tanh hidden layer on the model's own input width, no dropout (the
+        model has none) and the model's ``init_seed``."""
+        model = FullyQuantumClassifier(
+            n_input_features=6,
+            n_qubits=3,
+            n_layers=2,
+            encoding_type="amplitude",
+            init_seed=7,
+            **CPU,
+        )
+        control = classical_baseline(model)
+        assert control.get_config() == {
+            "n_input_features": 6,
+            "hidden_dims": [_closed_form_width(6, _live(model))],
+            "activation": "tanh",
+            "dropout_p": 0.0,
+            "init_seed": 7,
+        }
+        assert control.forward(torch.zeros(2, 6)).shape == (2, 1)
+
+    @pytest.mark.parametrize(
+        ("options", "live"),
+        [
+            # n_layers · n_qubits = 4 RY angles; ⟨Z_0⟩ = cos x_0 cos θ_0 (worked in
+            # tests/test_fully_quantum_classifier.py), so 1 is live: against
+            # count(1) = 7, 6 apart, beyond half a step (3).
+            (dict(n_input_features=4, n_qubits=4, n_layers=1), 1),
+            # 18 RY angles, 12 structurally inert: 6 live against count(1) = 9,
+            # 3 apart, within half a step (4).
+            (dict(n_input_features=6, n_qubits=6, n_layers=3), 6),
+        ],
+        ids=["gap-beyond-half-a-step", "gap-within-half-a-step"],
+    )
+    def test_too_small_for_any_width(self, options: dict, live: int) -> None:
+        """
+        Below ``count(1) = n_in + 3`` no width reaches the target: the rule's
+        closest width is 1, the smallest control, larger than the model by
+        ``n_in + 3 − live``.  That is within half a width step only for a live
+        count of at least ``(n_in + 4)/2``.
+        """
+        model = FullyQuantumClassifier(**options, entangler="hardware_efficient", **CPU)
+        assert model.count_parameters() == options["n_layers"] * options["n_qubits"]
+        assert _live(model) == live
+        n_in = options["n_input_features"]
+        assert live < n_in + 3
+        control = classical_baseline(model)
+        assert control.get_config()["hidden_dims"] == [1]
+        assert control.count_parameters() == n_in + 3
+        gap = control.count_parameters() - live
+        assert gap == n_in + 3 - live
+        assert (gap <= (n_in + 2) / 2) == (live >= (n_in + 4) / 2)
