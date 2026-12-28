@@ -96,8 +96,61 @@ differentiated by backprop, before the same ``⟨Z_i⟩``.  That costs ``4^N``
 entries per sample instead of ``2^N``, and training keeps the state of every
 splitting step for the backward pass, ``K · n_steps`` matrices of ``4^N``
 entries per sample.  ``default.mixed`` does not broadcast a density-matrix
-preparation over a batch (PennyLane 0.45), so ``qlayer`` runs a batch
-sample by sample, whichever QNode it holds.
+preparation over a batch (PennyLane 0.45), so the circuit takes one sample
+at a time.
+
+The readout of a batch with dephasing
+-------------------------------------
+``ρ(T)`` itself is computed in torch for any batch (``evolve`` takes
+``(*batch, 2^N, 2^N)``), and the circuit adds nothing to it but the
+measurement.  So while ``qlayer`` runs the QNode the layer was built with,
+its ``forward`` does not call that QNode: it computes ``ρ(T)`` of the whole
+batch with the function the circuit calls (the chain of ``evolve`` above
+with the same arguments, so the same state to rounding: the batch is one
+tensor through its linear algebra) and reads every output from its diagonal
+in torch (#925)::
+
+    ⟨Z_i⟩ = Tr[ρ(T) Z_i] = Σ_k (1 − 2 b_i(k)) ρ(T)_kk = Tr ρ(T) − 2 ⟨n_i⟩,
+    ⟨n_i⟩ = Σ_k b_i(k) ρ(T)_kk
+
+with ``b_i(k)`` as above (:func:`~hqnn_forge.rydberg.readout`) and the real
+parts of the diagonal taken, which is real for a Hermitian ρ.  ``Z_i`` is
+diagonal in the basis, so only the diagonal of ρ enters, and ``Tr ρ(T) = 1``
+to rounding (the splitting keeps the trace: its unitary step is a similarity
+transform and its dissipator leaves the diagonal alone).  This is the
+expectation value ``qml.expval(qml.PauliZ(i))`` returns for the prepared
+``ρ(T)``, for the atoms of ``readout`` in their order, cast to the dtype of
+the inputs as ``qml.qnn.TorchLayer`` casts the QNode's result, with the
+weights cast to the inputs' dtype first, as it casts them.  Both paths
+compute in ``complex128``/``float64``: they agree to rounding (``1e-12`` in
+the tests, outputs and gradients, on 2, 3 and 4 atoms and ``K`` 1 to 3),
+and in ``float32`` to one unit in the last place (``2^-23``).  A result of
+a run before #925 can therefore differ in its last digits.
+
+Which path each option takes, with ``gamma > 0``:
+
+* **Batched, in torch:** the layer without noise options, ``readout="all"``
+  and ``"first"``; a ``noise_level > 0`` layer in eval mode (its training
+  noise is off there); ``readout_error`` and
+  :func:`~hqnn_forge.noise.apply_readout_error`, which map ``qlayer``'s output
+  afterwards (``TrainingNoiseMixin._run_circuit``); and
+  :func:`~hqnn_forge.noise.apply_depolarizing_noise` at ``p = 0``, which
+  swaps no QNode.
+* **The QNode, once per sample:** every QNode swapped into ``qlayer`` --
+  training noise (``noise_level > 0``, density or trajectories) in train
+  mode, :func:`~hqnn_forge.noise.apply_depolarizing_noise` and so
+  :func:`~hqnn_forge.noise.noise_sweep` at ``p > 0``, and
+  :func:`~hqnn_forge.noise.apply_shots`, with any ``shots``.  The channels and
+  the sampling act on the circuit, so they need it.  ``shots`` at
+  construction is refused (the layer's ``shots`` parameter).
+  ``qlayer.qnode`` called directly is the circuit, one sample at a time.
+
+The batched path holds ``ρ`` and the propagators of the whole batch at once,
+``batch · 4^N`` ``complex128`` entries per matrix, as the unitary layer holds
+its ``U_k`` (*Size*); in training the per-sample path kept every sample's
+states for the backward pass as well, so the memory of a training step is
+of the same order, while an evaluation without gradients no longer runs one
+sample at a time.
 
 Gate-model noise with dephasing
 -------------------------------
@@ -394,7 +447,8 @@ def _make_analog_circuit(
     ) -> list[qml.measurements.ExpectationMP]:
         if inputs.ndim > 1:
             # default.mixed does not broadcast QubitDensityMatrix (PennyLane 0.45);
-            # the layer's qlayer runs a batch sample by sample instead.
+            # the layer's qlayer reads its own batch from ρ(T) in torch, and runs any
+            # other QNode (noise, shots) sample by sample (_DephasedTorchLayer).
             raise ValueError(
                 f"The circuit of AnalogRydbergLayer with gamma > 0 prepares one density "
                 f"matrix and takes one sample of shape ({len(wires)},) at a time; got inputs "
@@ -415,20 +469,57 @@ def _make_analog_circuit(
     return circuit
 
 
-class _SampleBySampleTorchLayer(qml.qnn.TorchLayer):  # type: ignore[misc]
+def _z_expectations(rho: torch.Tensor, wires: Sequence[int]) -> torch.Tensor:
     """
-    A ``TorchLayer`` that runs its QNode once per sample of a batch.
+    ``⟨Z_i⟩ = Tr ρ − 2 ⟨n_i⟩`` for the atoms ``wires``, from ``ρ`` of shape ``(*batch, 2^N, 2^N)``.
 
-    The circuit with ``gamma > 0`` starts from ``qml.QubitDensityMatrix``, which
-    ``default.mixed`` does not broadcast over a batch; every QNode the layer
-    runs (its own, the training-noise one, one swapped in by
-    :func:`~hqnn_forge.noise.apply_depolarizing_noise` or
-    :func:`~hqnn_forge.noise.apply_shots`) goes through ``forward``, so the
-    loop applies to all of them.  The result equals what one broadcast call
-    would return.
+    ``float64``, shape ``(*batch, len(wires))``, in the order of ``wires``;
+    derived in *The readout of a batch with dephasing* in the module
+    docstring.
     """
+    trace = rho.diagonal(dim1=-2, dim2=-1).real.sum(dim=-1, keepdim=True)
+    return (trace - 2 * readout(rho))[..., list(wires)]
+
+
+class _DephasedTorchLayer(qml.qnn.TorchLayer):  # type: ignore[misc]
+    """
+    The ``TorchLayer`` of the circuit with ``gamma > 0``: its readout batched in torch, other QNodes per sample.
+
+    While ``qnode`` is the QNode the layer was built with, ``forward``
+    computes ``ρ(T)`` of the whole batch by :func:`_final_density_matrix`, the
+    function that circuit calls, and reads ``⟨Z_i⟩`` of the atoms ``wires``
+    from its diagonal, without the QNode (*The readout of a batch with
+    dephasing* in the module docstring).  Any other QNode (the training-noise
+    one, one swapped in by :func:`~hqnn_forge.noise.apply_depolarizing_noise`
+    or :func:`~hqnn_forge.noise.apply_shots`) starts from
+    ``qml.QubitDensityMatrix``, which ``default.mixed`` does not broadcast
+    over a batch, and runs once per sample; that result equals what one
+    broadcast call would return.  A layer pickled before #925 has no
+    ``_hqnn_own_qnode`` and runs every QNode per sample.
+    """
+
+    def __init__(
+        self,
+        qnode: qml.QNode,
+        weight_shapes: dict[str, tuple[int, ...]],
+        *,
+        pulse: _AnalogPulse,
+        wires: Sequence[int],
+    ) -> None:
+        super().__init__(qnode, weight_shapes)
+        self._hqnn_own_qnode = qnode
+        self._hqnn_pulse = pulse
+        self._hqnn_readout_wires = list(wires)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        if self.qnode is getattr(self, "_hqnn_own_qnode", None):
+            # As TorchLayer: the rows of every batch axis, the weights in the
+            # inputs' dtype, the result cast to it.
+            rows = inputs.reshape(-1, inputs.shape[-1])
+            weights = self.qnode_weights["weights"].to(inputs)
+            rho = _final_density_matrix(self._hqnn_pulse, rows, weights)
+            out = _z_expectations(rho, self._hqnn_readout_wires).to(inputs.dtype)
+            return out.reshape(*inputs.shape[:-1], out.shape[-1])
         if inputs.ndim < 2:
             return super().forward(inputs)  # type: ignore[no-any-return]
         rows = inputs.reshape(-1, inputs.shape[-1])
@@ -630,7 +721,12 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         coherence decays at ``γ/2``).  Default ``0.0``: the unitary circuit.
         With ``gamma > 0`` the layer evolves the density matrix segment by
         segment and runs on ``default.mixed`` whatever ``device_name`` says;
-        see *Dephasing during the pulse* in the module docstring.
+        see *Dephasing during the pulse* in the module docstring.  Its
+        ``forward`` then reads a whole batch from ``ρ(T)`` in torch, and
+        runs the circuit once per sample only for the options that need it
+        (training noise in train mode, ``apply_depolarizing_noise`` at
+        ``p > 0``, ``apply_shots``); *The readout of a batch with dephasing*
+        in the module docstring lists every option's path.
     n_steps:
         Splitting steps of :func:`~hqnn_forge.rydberg.evolve` per segment, an
         integer ``>= 1``.  Required when ``gamma > 0``, without a default:
@@ -805,8 +901,13 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
             gamma=pulse.gamma,
             n_steps=pulse.n_steps,
         )
-        torch_layer = _SampleBySampleTorchLayer if pulse.gamma > 0 else qml.qnn.TorchLayer
-        self.qlayer = torch_layer(qnode, {"weights": (self.n_segments, 3)})
+        weight_shapes: dict[str, tuple[int, ...]] = {"weights": (self.n_segments, 3)}
+        if pulse.gamma > 0:
+            self.qlayer = _DephasedTorchLayer(
+                qnode, weight_shapes, pulse=pulse, wires=readout_wires(self.n_qubits, readout)
+            )
+        else:
+            self.qlayer = qml.qnn.TorchLayer(qnode, weight_shapes)
         # The constructor's pulse: every raw value 0, i.e. Ω_k = Ω_max/2, Δ_k = 0, φ_k = 0.
         with torch.no_grad():
             self.qlayer.weights.zero_()
@@ -925,7 +1026,9 @@ class AnalogRydbergLayer(TrainingNoiseMixin, nn.Module):
         docstring, *Dephasing during the pulse*); with ``gamma = 0`` it is
         ``ψψ†`` of :meth:`states` to rounding.  With ``gamma > 0`` it is the
         state the circuit prepares before its readout, without the gate-model
-        noise options.  Basis ordering as in the module docstring.
+        noise options, and the state ``forward`` reads its outputs from
+        when no QNode is swapped in (*The readout of a batch with
+        dephasing*).  Basis ordering as in the module docstring.
         """
         return _final_density_matrix(self._pulse, self.prepare_inputs(x), self.qlayer.weights)
 

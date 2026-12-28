@@ -258,6 +258,7 @@ class TestAgainstTheLiouvillian:
         assert np.abs(expected - _reference_density_matrix(layer, x[0].numpy(), 0.0)).max() > 1e-2
 
     def test_a_batch_equals_its_samples_one_by_one(self) -> None:
+        """To rounding: the batch is one tensor through ``evolve`` and the readout (#925)."""
         layer = _layer(3, 2, segment_duration=0.2, gamma=1.5, n_steps=5)
         layer.set_pulse(omega=[6.0, 3.0], detuning=[1.0, -2.0], phase=[0.0, 1.0])
         x = torch.randn(2, 3, 3, dtype=F64, generator=torch.Generator().manual_seed(3))
@@ -265,7 +266,7 @@ class TestAgainstTheLiouvillian:
         assert batched.shape == (2, 3, 3)
         for i in range(2):
             for j in range(3):
-                assert torch.equal(batched[i, j], layer(x[i, j]))
+                torch.testing.assert_close(batched[i, j], layer(x[i, j]), rtol=0, atol=1e-14)
 
     def test_the_readout_is_the_diagonal_of_the_density_matrix(self) -> None:
         """``⟨Z_i⟩ = 1 − 2 Σ_k b_i(k) ρ_kk``, atom 0 the most significant bit; also ``"first"``."""
@@ -331,6 +332,229 @@ class TestGradients:
         torch.testing.assert_close(
             x.grad, _central_difference(loss, x.detach().clone()), rtol=1e-6, atol=1e-8
         )
+
+
+# ---------------------------------------------------------------------------
+# The batched readout (#925)
+# ---------------------------------------------------------------------------
+
+#: Layers of every size the cases below need, as ``(label, n_qubits,
+#: n_segments, settings)``: a chain of 2 atoms with one segment, a 2-D register
+#: of 3 atoms without symmetry and with three segments, and the layer of
+#: ``A-hybrid`` in ``examples/benchmark_rydberg_features.py`` at ``V/Ω = 1``,
+#: ``γ/Ω = 0.1`` as its lines record it (4 atoms in a chain at the spacing of
+#: ``V = Ω = 4π`` rad/µs, ``K = 2``, ``Ω_max = 2Ω``), at 5 steps instead of 100.
+BATCHED_CASES: list[tuple[str, int, int, dict[str, object]]] = [
+    ("chain of 2, K = 1", 2, 1, {"gamma": 0.7, "n_steps": 3, "segment_duration": 0.3}),
+    (
+        "2-D register of 3, K = 3",
+        3,
+        3,
+        {
+            "register": AtomRegister([[0.0, 0.0], [5.0, 1.0], [2.0, 6.5]]),
+            "gamma": 2.0,
+            "n_steps": 4,
+            "segment_duration": 0.2,
+        },
+    ),
+    (
+        "A-hybrid's chain of 4, K = 2",
+        4,
+        2,
+        {
+            "register": AtomRegister([[8.692355131311515 * i, 0.0] for i in range(4)]),
+            "omega_max": 8 * math.pi,
+            "detuning_max": 2 * math.sqrt(3) * 4 * math.pi,
+            "local_detuning_max": math.sqrt(3) * 4 * math.pi,
+            "segment_duration": 0.125,
+            "gamma": 0.1 * 4 * math.pi,
+            "n_steps": 5,
+        },
+    ),
+]
+
+
+def _batched_layer(
+    case: tuple[str, int, int, dict[str, object]],
+    readout: str = "all",
+    dtype: torch.dtype = F64,
+    **kwargs: object,
+) -> AnalogRydbergLayer:
+    """The case's layer in ``dtype``, with a pulse that differs in every segment."""
+    _, n_qubits, n_segments, settings = case
+    torch.manual_seed(0)
+    layer = AnalogRydbergLayer(n_qubits, n_segments, readout=readout, **settings, **kwargs)  # type: ignore[arg-type]
+    layer = layer.to(dtype)
+    with torch.no_grad():
+        layer.qlayer.weights.copy_(
+            torch.randn(n_segments, 3, generator=torch.Generator().manual_seed(n_qubits))
+        )
+    return layer
+
+
+def _qnode_per_sample(layer: AnalogRydbergLayer, x: torch.Tensor) -> torch.Tensor:
+    """
+    ``⟨Z_i⟩`` of the layer's own QNode run on every row of ``x`` (the path of
+    every forward before #925): ``qml.QubitDensityMatrix(ρ(T))`` on
+    ``default.mixed`` and PennyLane's ``expval(PauliZ(i))``, with the weights
+    and the result cast to the dtype of ``x`` as ``TorchLayer`` casts them.
+    """
+    weights = layer.qlayer.weights.to(x)
+    rows = x.reshape(-1, x.shape[-1])
+    out = torch.stack([torch.stack(list(layer.qlayer.qnode(row, weights))) for row in rows])
+    return out.to(x.dtype).reshape(*x.shape[:-1], out.shape[-1])
+
+
+def _record_evolutions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, ...]]:
+    """The input shape of every ``ρ(T)`` the layer computes, call by call."""
+    shapes: list[tuple[int, ...]] = []
+    original = analog_rydberg._final_density_matrix
+
+    def recording(pulse: Any, inputs: torch.Tensor, *args: Any) -> torch.Tensor:
+        shapes.append(tuple(inputs.shape))
+        return original(pulse, inputs, *args)
+
+    monkeypatch.setattr(analog_rydberg, "_final_density_matrix", recording)
+    return shapes
+
+
+class TestBatchedReadout:
+    """
+    With ``gamma > 0`` the layer reads ``⟨Z_i⟩`` from the batched ``ρ(T)`` in
+    torch while its ``qlayer`` runs its own QNode, and runs a swapped-in QNode
+    (training noise, ``apply_depolarizing_noise``, ``apply_shots``) once per
+    sample as before (#925).  The two paths agree to rounding in ``float64``
+    (``1e-12``) and to one unit in the last place of ``float32``
+    (``2^-23``, the spacing of ``float32`` at 1), in the outputs and their
+    gradients.
+    """
+
+    @pytest.mark.parametrize("readout", ["all", "first"])
+    @pytest.mark.parametrize("case", BATCHED_CASES, ids=[c[0] for c in BATCHED_CASES])
+    def test_the_outputs_equal_the_qnode_per_sample(
+        self, case: tuple[str, int, int, dict[str, object]], readout: str
+    ) -> None:
+        n = case[1]
+        x = torch.randn(5, n, dtype=F64, generator=torch.Generator().manual_seed(7))
+        layer = _batched_layer(case, readout)
+        expected = _qnode_per_sample(layer, x)
+        assert expected.shape == (5, n if readout == "all" else 1)
+        torch.testing.assert_close(layer(x), expected, rtol=0, atol=1e-12)
+        # float32 weights and inputs, the models' default: both paths round
+        # the same float64 values to float32.
+        layer32 = _batched_layer(case, readout, dtype=torch.float32)
+        x32 = x.float()
+        out32 = layer32(x32)
+        assert out32.dtype == torch.float32
+        torch.testing.assert_close(out32, _qnode_per_sample(layer32, x32), rtol=0, atol=2.0**-23)
+        # the outputs are not trivial at this tolerance
+        assert (expected - expected.mean(dim=0)).abs().max() > 1e-3
+
+    @pytest.mark.parametrize("readout", ["all", "first"])
+    @pytest.mark.parametrize("case", BATCHED_CASES, ids=[c[0] for c in BATCHED_CASES])
+    def test_the_gradients_equal_the_qnode_per_sample(
+        self, case: tuple[str, int, int, dict[str, object]], readout: str
+    ) -> None:
+        """``∂L/∂weights`` and ``∂L/∂x`` of ``L = Σ c_bi ⟨Z_i⟩(x_b)`` with random ``c``."""
+        n = case[1]
+        generator = torch.Generator().manual_seed(8)
+        x = torch.randn(4, n, dtype=F64, generator=generator)
+        layer = _batched_layer(case, readout)
+        c = torch.randn(4, layer.n_outputs, dtype=F64, generator=generator)
+        grads = []
+        for run in (lambda v: _qnode_per_sample(layer, v), layer):
+            layer.qlayer.weights.grad = None
+            leaf = x.clone().requires_grad_(True)
+            (c * run(leaf)).sum().backward()
+            assert layer.qlayer.weights.grad is not None and leaf.grad is not None
+            grads.append((layer.qlayer.weights.grad.clone(), leaf.grad.clone()))
+        (w_qnode, x_qnode), (w_batched, x_batched) = grads
+        torch.testing.assert_close(w_batched, w_qnode, rtol=1e-10, atol=1e-12)
+        torch.testing.assert_close(x_batched, x_qnode, rtol=1e-10, atol=1e-12)
+        assert w_qnode.abs().max() > 1e-3
+
+    @pytest.mark.parametrize("case", BATCHED_CASES[:2], ids=[c[0] for c in BATCHED_CASES[:2]])
+    def test_one_sample_and_more_batch_axes(
+        self, case: tuple[str, int, int, dict[str, object]]
+    ) -> None:
+        n = case[1]
+        layer = _batched_layer(case)
+        x = torch.randn(2, 3, n, dtype=F64, generator=torch.Generator().manual_seed(9))
+        torch.testing.assert_close(layer(x), _qnode_per_sample(layer, x), rtol=0, atol=1e-12)
+        one = layer(x[1, 2])
+        assert one.shape == (n,)
+        torch.testing.assert_close(one, _qnode_per_sample(layer, x[1, 2]), rtol=0, atol=1e-12)
+
+    def test_a_readout_error_maps_the_batched_outputs(self) -> None:
+        """``readout_error`` is applied to ``qlayer``'s output, so it stays on the batched path."""
+        layer = _batched_layer(BATCHED_CASES[1], readout_error=(0.05, 0.1)).train()
+        x = torch.randn(3, 3, dtype=F64, generator=torch.Generator().manual_seed(10))
+        expected = (1 - 0.15) * _qnode_per_sample(layer, x) + (0.1 - 0.05)
+        torch.testing.assert_close(layer(x), expected, rtol=0, atol=1e-12)
+
+    def test_the_layer_evolves_the_batch_at_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One ``ρ(T)`` computation for the whole batch, in train and eval mode, and for ``qlayer``."""
+        layer = _batched_layer(BATCHED_CASES[1], readout_error=(0.05, 0.1))
+        x = torch.randn(5, 3, dtype=F64, generator=torch.Generator().manual_seed(11))
+        shapes = _record_evolutions(monkeypatch)
+        layer.train()(x)
+        layer.eval()(x)
+        layer.qlayer(x)
+        assert shapes == [(5, 3)] * 3
+
+    def test_options_that_need_the_qnode_run_it_per_sample(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        Training noise in train mode, ``apply_depolarizing_noise`` and
+        ``apply_shots`` swap the QNode, which takes one sample at a time.  The
+        noisy outputs are checked against the batched exact ones: depolarising
+        at the end scales every ``⟨Z_i⟩`` by ``1 − 4p/3``.
+        """
+        from hqnn_forge.noise import apply_shots
+
+        p = 0.15
+        layer = _batched_layer(BATCHED_CASES[1], noise_level=p, noise_position="end")
+        x = torch.randn(4, 3, dtype=F64, generator=torch.Generator().manual_seed(12))
+        shapes = _record_evolutions(monkeypatch)
+        exact = layer.eval()(x)
+        assert shapes == [(4, 3)]  # eval mode: no training noise, the layer's own QNode
+        shapes.clear()
+        noisy = layer.train()(x)
+        assert shapes == [(3,)] * 4
+        torch.testing.assert_close(noisy, exact * (1 - 4 * p / 3), rtol=0, atol=1e-12)
+        shapes.clear()
+        with apply_depolarizing_noise(layer.eval(), p, position="end"):
+            torch.testing.assert_close(layer(x), noisy, rtol=0, atol=1e-12)
+        assert shapes == [(3,)] * 4
+        shapes.clear()
+        with apply_depolarizing_noise(layer, 0.0):  # p = 0 swaps nothing
+            assert torch.equal(layer(x), exact)
+        assert shapes == [(4, 3)]
+        shapes.clear()
+        with torch.no_grad(), apply_shots(layer, 20000):
+            sampled = layer(x)
+        assert shapes == [(3,)] * 4
+        # Standard error sqrt((1 − ⟨Z⟩²)/S) <= 0.0071; five of them.
+        assert bool(((sampled - exact).abs() < 0.036).all())
+        assert not torch.equal(sampled, exact)
+
+    def test_gamma_zero_keeps_the_broadcast_qnode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """
+        ``gamma = 0`` runs the unchanged ``TorchLayer`` of the unitary circuit,
+        one broadcast QNode call per batch; no density matrix is computed.
+        """
+        import pennylane as qml
+
+        layer = _layer(3, 2, segment_duration=0.2)
+        assert type(layer.qlayer) is qml.qnn.TorchLayer
+        shapes = _record_evolutions(monkeypatch)
+        x = torch.randn(4, 3, dtype=F64, generator=torch.Generator().manual_seed(13))
+        out = layer(x)
+        assert shapes == []
+        psi = layer.states(x).detach()
+        bits = torch.tensor([[(k >> (2 - i)) & 1 for i in range(3)] for k in range(8)], dtype=F64)
+        torch.testing.assert_close(out, 1 - 2 * (psi.abs() ** 2 @ bits), rtol=0, atol=1e-12)
 
 
 # ---------------------------------------------------------------------------
