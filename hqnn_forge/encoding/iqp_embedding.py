@@ -223,9 +223,9 @@ class IQPEncodingLayer(TrainingNoiseMixin, nn.Module):
     channel), ``readout_error`` a train-mode readout error ``(p01, p10)`` on
     the outputs, and
     ``shots`` and ``seed`` finite-shot sampling and its device seed, exactly as in
-    :class:`~hqnn_forge.encoding.QuantumEncodingLayer`.  So does ``n_layers``,
-    the number of variational blocks after the ``n_repeats`` embeddings: an
-    integer (NumPy integers too) of at least 1, and at most the bound of
+    :class:`~hqnn_forge.encoding.QuantumEncodingLayer`.  ``n_layers``, the
+    number of variational blocks after the ``n_repeats`` embeddings, is also
+    as there: an integer (NumPy integers too) of at least 1, and at most the bound of
     :func:`~hqnn_forge.encoding.angle_embedding.variational_weight_shape`; 0,
     a ``bool`` or a value that is not an integer is refused, naming
     ``n_layers``.  At 0 (``n_repeats=1``) only ``D(x) H^{⊗n} |0…0⟩`` would

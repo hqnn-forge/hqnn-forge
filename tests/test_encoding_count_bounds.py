@@ -279,8 +279,9 @@ NOT_INTEGERS = [
 
 #: Counts below the range.  Before #920 the single-upload layers built 0 with
 #: no variational block and failed on a negative count in torch
-#: (``Trying to create tensor with negative dimension``).
-BELOW = [0, -1, -(2**70)]
+#: (``Trying to create tensor with negative dimension``).  A NumPy integer is
+#: a count (see below), so its 0 is refused as below the range too.
+BELOW = [0, -1, -(2**70), np.int32(0)]
 
 
 class TestLayersBelowTheRangeOrNotAnInteger:

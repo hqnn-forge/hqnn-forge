@@ -175,6 +175,16 @@ class TestValidation:
         with pytest.raises(ValueError, match="at least two features; got n_features = 1"):
             QuantumKernelClassifier(encoding=encoding).fit(X[:, :1], y)  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize("encoding", ["angle", "iqp", "reuploading", "amplitude"])
+    def test_zero_layers_are_refused_in_fit_naming_n_layers(self, encoding: str) -> None:
+        # Fitted on main before #920 for the single-upload encoders; noiselessly
+        # the kernel at 0 was the one at 1, since the ansatz cancels in it.
+        X, y = _data()
+        est = QuantumKernelClassifier(encoding=encoding, n_layers=0)  # type: ignore[arg-type]
+        with pytest.raises(ValueError) as refused:
+            est.fit(X, y)
+        assert str(refused.value) == "n_layers must be a positive int; got 0."
+
     @pytest.mark.parametrize(
         "params, labels, match",
         [
