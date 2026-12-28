@@ -299,6 +299,16 @@ class TestFullyQuantum:
                 7,
                 71,
             ),
+            # u = 86/10, h = ⌈8.1⌉ = 9, 10·9 + 1.  87 is 6 above h = 8 (81) and 4
+            # below h = 9 (91): a count off by +1 (82, 92) would tie and pick 8,
+            # the tie case below catches one off by −1.
+            (
+                dict(n_input_features=8, n_qubits=8, n_layers=5, entangler="strongly_entangling"),
+                120,
+                87,
+                9,
+                91,
+            ),
             # Amplitude, 5 features on 3 qubits: u = 9/7, h = 1, 7·1 + 1.
             (
                 dict(n_input_features=5, n_qubits=3, n_layers=2, encoding_type="amplitude"),
@@ -323,7 +333,14 @@ class TestFullyQuantum:
                 19,
             ),
         ],
-        ids=["ring-4", "ring-8", "strongly-entangling", "amplitude", "reuploading-tie"],
+        ids=[
+            "ring-4",
+            "ring-8",
+            "strongly-entangling",
+            "strongly-entangling-near-tie",
+            "amplitude",
+            "reuploading-tie",
+        ],
     )
     def test_matched_count_against_the_closed_form(
         self, options: dict, total: int, live: int, width: int, n_control: int
