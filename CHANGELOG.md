@@ -794,6 +794,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and give the half-step bound only above `(n_in + 4)/2` (#922, #931)
 
 ### Changed
+- **`n_layers=0` is no longer accepted** by `QuantumEncodingLayer`, `IQPEncodingLayer`,
+  `AmplitudeEncodingLayer` and their `build_*_qnode` functions, and so neither by
+  `QuantumKernelClassifier` nor by the classifiers and estimators that pass `n_layers`
+  through (with `init_strategy="normal"` or `"block_local"`; the default `"restricted"` already
+  refused it). Before, 0 built a layer with no variational block: the default
+  `IQPEncodingLayer` then measured 0 for every input, and `circuit_summary` and
+  `gradient_variance` failed without naming `n_layers`. Each now raises
+  `ValueError: n_layers must be a positive int; got 0.`, the message `DataReuploadingLayer`
+  now gives too (it said `n_layers must be ≥ 1 (one upload per layer); got 0.`). Use
+  `n_layers=1`: the noiseless fidelity kernel is the same as at 0, since the ansatz cancels
+  in it. Under `noise_level > 0` it is not, and the noisy kernel of the embedding alone has no
+  replacement yet (#936) (#920, #932)
 - `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
   has none; code typed against the base that reads `head` needs the concrete class. Every
   other binary classifier still has `head`, typed `nn.Linear` and now documented on each
@@ -1567,6 +1579,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(2^63 - 1) // b` for an input of `b` bytes, the most draws whose repeat of the input torch
   holds (also in `AnalogRydbergLayer`, and naming `n_trajectories` in
   `run_with_training_noise`) (#895, #921)
+- The same layers, and their `build_*_qnode` functions, refuse an `n_layers` that is not an
+  integer (`1.5`, `2.0`, `None`) or is a `bool` with a `ValueError` naming it, as `shots` and
+  `noise_trajectories` are refused, where torch's `TypeError` in `TorchLayer` named no
+  argument. `QuantumEncodingLayer`, `IQPEncodingLayer` and `AmplitudeEncodingLayer` refuse a
+  negative `n_layers` the same way, where torch raised `RuntimeError: Trying to create tensor
+  with negative dimension`. NumPy integers are still accepted (#920, #932)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)

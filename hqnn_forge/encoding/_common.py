@@ -34,7 +34,7 @@ from hqnn_forge.circuits import (
     rydberg_chain,
     strongly_entangling_layer,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _held_count
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _held_count, _shown
 from hqnn_forge.utils.rng import as_seed
 
 logger = logging.getLogger(__name__)
@@ -311,8 +311,9 @@ def variational_weight_shape(
     n_qubits)`` at most, never holds more.  At the bound itself torch is
     reached and refuses to allocate, stating the bytes; with a ``float32``
     default the weights take half as many bytes, but no count near the bound
-    can be allocated either way.  A count that is not an integer is left to
-    the caller, as before.
+    can be allocated either way.  A count that is not an integer, or one
+    below 1, is refused before this, by ``validate_n_layers``
+    in ``hqnn_forge.encoding._common``, which every builder calls (#920).
 
     Raises
     ------
@@ -591,6 +592,32 @@ def _stacklevel_outside_package() -> int:
 
 
 SHOT_FREE_METHODS = ("adjoint", "backprop", "finite-diff")
+
+
+def validate_n_layers(n_layers: int) -> None:
+    """
+    Raise ``ValueError`` unless ``n_layers`` is an integer of at least 1.
+
+    The lower end of the ``n_layers`` range of every gate-model encoding layer
+    (#920), checked by its builder before the circuit or its weights are made.
+    :class:`~hqnn_forge.encoding.DataReuploadingLayer` uploads once per layer.
+    The single-upload layers refuse 0 as well, where torch built them with
+    ``(0, n_qubits, 3)`` weights and only the embedding ran: the default
+    :class:`~hqnn_forge.encoding.IQPEncodingLayer` (``n_repeats=1``) then
+    measures ``⟨Z_i⟩`` on ``D(x) H^{⊗n} |0…0⟩`` with ``D(x)`` diagonal, which
+    is 0 for every input, the constant layer ``rotation="Z"`` is refused for;
+    ``circuit_summary`` and ``gradient_variance`` find no weights to read; and
+    noiselessly the fidelity kernel is the same as at 1, since the ansatz
+    cancels in it (:mod:`hqnn_forge.kernels`).  A Python or NumPy integer
+    (``numbers.Integral``) is a count, as it was before; a ``bool`` is a flag,
+    not a count, and is refused, as for ``shots`` and ``noise_trajectories``.
+    Before this check torch refused a float, a ``bool`` or ``None`` in
+    ``TorchLayer`` with a ``TypeError`` naming no argument, and a negative count
+    with ``Trying to create tensor with negative dimension``.  The upper end is
+    :func:`variational_weight_shape`'s.
+    """
+    if isinstance(n_layers, bool) or not isinstance(n_layers, numbers.Integral) or n_layers < 1:
+        raise ValueError(f"n_layers must be a positive int; got {_shown(n_layers)}.")
 
 
 def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None = None) -> None:

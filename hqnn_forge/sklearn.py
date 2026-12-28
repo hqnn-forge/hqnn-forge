@@ -650,10 +650,14 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
         for ``"amplitude"`` (whose features are zero-padded to ``2**n_qubits``).
         With one feature per qubit it must equal ``n_features``.
     n_layers:
-        Variational layers of the encoding layer.  For the single-upload
-        encoders the ansatz cancels in the fidelity kernel (see
-        :mod:`hqnn_forge.kernels`); it matters for ``"reuploading"``, where
-        the weights sit between uploads.  Default: 2.
+        Variational layers of the encoding layer, an integer of at least 1
+        (``fit`` refuses 0, naming ``n_layers``, as the encoding layers do;
+        #920).  For the single-upload encoders the ansatz cancels in the
+        noiseless fidelity kernel (see :mod:`hqnn_forge.kernels`), so 1
+        gives the same kernel as any other count; with ``noise_level > 0``
+        it does not cancel, and each block's noise shapes the kernel.  It
+        matters for ``"reuploading"``, where the weights sit between
+        uploads.  Default: 2.
     trainable_input_scaling:
         ``"reuploading"`` only: a trainable scale per upload.  Default: False.
     align_steps, align_lr, align_subset_size:

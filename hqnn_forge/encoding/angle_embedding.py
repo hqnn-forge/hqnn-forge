@@ -79,6 +79,7 @@ from hqnn_forge.encoding._common import (
     shots_repr,
     validate_circuit_options,
     validate_device_shots,
+    validate_n_layers,
     validate_seed,
     validate_shots,
     variational_weight_shape,
@@ -364,6 +365,7 @@ def build_encoding_qnode(
     n_layers:
         Number of entangling + rotation layers in the VQC ansatz.
         More layers increase expressibility but deepen the circuit.  Default: 2.
+        An integer of at least 1, as for :class:`QuantumEncodingLayer`.
     rotation:
         Pauli rotation axis for AngleEmbedding: ``"X"`` (default) or ``"Y"``.
         ``"Z"`` raises: a single ``RZ`` on ``|0⟩`` is only a phase, so the
@@ -410,7 +412,8 @@ def build_encoding_qnode(
     Raises
     ------
     ValueError
-        If ``n_qubits < 2`` (minimum for a meaningful entangling ring), or if
+        If ``n_qubits < 2`` (minimum for a meaningful entangling ring), or
+        ``n_layers`` is not an integer ``≥ 1`` (or is a ``bool``), or if
         ``rotation``, ``entangler`` or ``readout`` is not one of the values
         above, or if ``rotation="Z"``, or for an ``atom_register``,
         ``blockade_radius`` or ``ccz`` that does not fit (see
@@ -426,6 +429,7 @@ def build_encoding_qnode(
     """
     if n_qubits < 2:
         raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
+    validate_n_layers(n_layers)
     if rotation == "Z":
         # The inputs are embedded once, on |0…0⟩, where RZ(x) only multiplies
         # each wire by a phase: the state entering the ansatz is the same for
@@ -517,7 +521,10 @@ class QuantumEncodingLayer(TrainingNoiseMixin, nn.Module):
         Number of entangling + rotation blocks in the VQC ansatz.  Default: 2.
         At 1, ⟨Z_0⟩ does not see feature 0 under the default ring and RX,
         so ``readout="first"`` wants 2 or more; see step 2 of
-        :func:`_make_angle_embedding_circuit`.  At most
+        :func:`_make_angle_embedding_circuit`.  An integer (NumPy integers
+        too) of at least 1; 0, a ``bool`` or a value that is not an integer
+        is refused, naming ``n_layers`` (``validate_n_layers`` in
+        ``hqnn_forge.encoding._common``).  At most
         ``(2^63 − 1) // (24 n_qubits)`` (``// (8 n_qubits)`` for
         ``"hardware_efficient"``), the most layers whose ``float64`` weights
         torch holds (:func:`variational_weight_shape`).
