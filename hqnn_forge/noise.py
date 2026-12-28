@@ -189,9 +189,11 @@ the noisy QNode through the same function, so training noise,
 ``"end"`` and ``"cz"`` are inserted into the circuit as before: ``"end"``
 acts once on ``ρ(T)``, and ``"cz"`` raises, as the pulse has no CZ.  The
 kernels (:func:`hqnn_forge.kernels.quantum_kernel_matrix`) run no circuit
-for this layer: they compute ρ of the whole batch in torch with the
-function that circuit calls, the same Kraus map after every segment at
-``"all"`` and once on every atom of ``ρ(T)`` at ``"end"`` (#928).
+for this layer at ``"all"`` and ``"end"`` while it holds its own QNode:
+they compute ρ of the whole batch in torch with the function that circuit
+calls, the same Kraus map after every segment at ``"all"`` and once on
+every atom of ``ρ(T)`` at ``"end"``.  ``"cz"`` and a QNode swapped in
+are replayed, and ``"cz"`` raises there (#928).
 
 ``noise_method="trajectories"`` at ``"all"`` is refused on that circuit, by
 :func:`trajectory_noise_qnode` and so when the layer is built (#717).
