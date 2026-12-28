@@ -762,6 +762,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside `--device`, so a `--device aquila` run keeps its configs, cache keys and lines
   (`settings` gains the field at `0.0`); the runner's docstring gives the two commands that
   bracket the error, `δ = +0.63` and `−0.63` rad/µs (#906, #910)
+- `FullyQuantumClassifier`: a binary classifier that is the circuit alone, with no classical
+  encoder and no head. The inputs reach the quantum layer unscaled and the logit is the fixed
+  map `−2 atanh((1 − 2ε) ⟨Z_0⟩)`, `ε = 1e-6`, so `predict_proba` is `ε + (1 − 2ε)` times the
+  probability that qubit 0 reads 1 and the only parameters are the circuit's weights (and
+  `input_scaling` under re-uploading). `ε` bounds the logit at ±13.8 and a sample's BCE at 13.8
+  where ⟨Z_0⟩ is ±1, as with `shots` when every shot agrees. It takes the serial model's
+  circuit, noise, shot and register options, and its checkpoints round-trip (#917, #923)
 - A results page, `docs/results/rydberg-trained-pulses-benchmark.md`: the Rydberg benchmark
   with the trained analog arms `A-hybrid` and `B-hybrid`, on the chain, the positive control
   and Iranian Churn, 13 folds of #502. Arms A to D ran at `γ/Ω` 0 and 0.1 and the trained arms
@@ -774,6 +781,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#918, #924)
 
 ### Changed
+- `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
+  has none; code typed against the base that reads `head` needs the concrete class. Every
+  other binary classifier still has `head`, typed `nn.Linear` and now documented on each
+  class (`ClassicalBaseline` gains an *Attributes* section), and nothing changes at runtime:
+  state-dict keys are the same and earlier checkpoints load bit-identically (#917, #923)
 - `to_braket_ahs` writes a local detuning that Aquila accepts, with the same features: a global
   detuning `Δ_local`, a local one of `−Δ_local` on the pattern `1 − h_k` (with `levels`, level
   `m` exported as level `L − 1 − m`), ramped from and to 0 on 0.051 µs edges before and after
@@ -1519,6 +1531,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `2^1024 - 2^970`, the counts for which the step `t / n_steps` is a `float64`. At
   `gamma = 0` `n_steps` still takes any count; for `jitter_samples` without interactions see
   `detuning_jitter` in *Added* (#884, #894)
+- The gate-model encoding layers (`QuantumEncodingLayer`, `IQPEncodingLayer`,
+  `DataReuploadingLayer`, `AmplitudeEncodingLayer`) refuse three counts beyond what torch or
+  PennyLane's simulators hold with a `ValueError` naming the count, where torch's `TypeError`,
+  `ValueError` or `RuntimeError`, NumPy's `OverflowError` or `ValueError`, or lightning's
+  `ValueError` named no argument, and `lightning.qubit`, with every wire read out, crashed
+  the process at shot counts from `⌈2^64 / n_qubits⌉` on whose product with `n_qubits`
+  wraps around to a size it can allocate: `n_layers` above `(2^63 - 1) // (24 n_qubits)`
+  (`// (8 n_qubits)` for `"hardware_efficient"`), the most layers whose `float64` weights
+  torch holds; `shots` above `(2^63 - 1) // (8 n_qubits)`, the most shots whose
+  `(shots, n_qubits)` 64-bit samples the simulators hold, also in the `build_*_qnode`
+  functions; and, in a train-mode forward with trajectory noise, `noise_trajectories` above
+  `(2^63 - 1) // b` for an input of `b` bytes, the most draws whose repeat of the input torch
+  holds (also in `AnalogRydbergLayer`, and naming `n_trajectories` in
+  `run_with_training_noise`) (#895, #921)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)

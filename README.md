@@ -89,7 +89,7 @@ Ablation of a trained model's quantum layer remains a separate call
 | **Custom angle encoding** | Angle-embedding feature map (8 qubits by default) with a CNOT-ring VQC ansatz; strongly-entangling, brickwork and hardware-efficient (CZ + RY) entanglers are options |
 | **Imbalance-robust losses** | Focal Loss & inverse-frequency weighted BCE |
 | **Pure-NumPy pre-processing** | PCA + standardisation without scikit-learn runtime dependency |
-| **Three hybrid topologies** | Serial `HybridBinaryClassifier`, parallel `ParallelHybridClassifier` (classical MLP branch ‖ quantum branch) and multiclass `MulticlassHybridClassifier` (softmax or one-vs-rest heads on a shared quantum layer), with angle or IQP encoding |
+| **Three hybrid topologies, and the circuit alone** | Serial `HybridBinaryClassifier`, parallel `ParallelHybridClassifier` (classical MLP branch ‖ quantum branch) and multiclass `MulticlassHybridClassifier` (softmax or one-vs-rest heads on a shared quantum layer), with angle or IQP encoding; `FullyQuantumClassifier` is the same circuit with no classical encoder or head, its probability the chance that qubit 0 reads 1, so it shows what the hybrid's classical layers add |
 | **Data-driven decision threshold** | `find_optimal_threshold` picks the threshold that maximises MCC, F1 or balanced accuracy on validation probabilities, instead of the default 0.5 that is rarely the right operating point on imbalanced data |
 | **Quantum ablation** | `disable_quantum_layer` replaces a trained model's quantum-layer output with a constant for the duration of a `with` block, so re-scoring a `ParallelHybridClassifier` shows how much the circuit adds to its classical branch (in the serial `HybridBinaryClassifier` the circuit is the only path, so the ablated model is a constant predictor) |
 | **Checkpoints** | `save_checkpoint` / `load_checkpoint` store a classifier's class, constructor arguments and weights, and rebuild the model from that file; a file written by a different `hqnn_forge` version is refused unless `allow_version_mismatch=True` |
@@ -435,6 +435,20 @@ Options shared by both models:
   equal `n_qubits`.
 - `dropout_p` on the features entering the head, and `predict_proba` / `predict`, which always
   run in eval mode.
+
+### `FullyQuantumClassifier` (circuit only)
+
+The circuit without any classical parameter: the inputs enter the quantum layer as given (as with
+`use_classical_encoder=False`, so already in the encoding's range, e.g. from
+`PCANormalizer(scale_to_pi=True)`), qubit 0 is read out, and the logit is the fixed map
+`−2 atanh((1 − 2ε) ⟨Z_0⟩)` with `ε = 1e-6`. Its `predict_proba` is therefore
+`ε + (1 − 2ε) · P(qubit 0 reads 1)`, and `count_parameters()` is the number of circuit weights
+(plus `input_scaling` under re-uploading with `trainable_input_scaling=True`). `ε` keeps the logit
+within ±13.8 when ⟨Z_0⟩ is exactly ±1, as it is with `shots` when every shot agrees. It takes the
+serial model's circuit options (`encoding_type`, `entangler`, `n_layers`, `init_strategy`, the
+backend, `shots`, training noise, `readout_error`, the neutral-atom and analog options) and has no
+bias: the decision threshold comes from `find_optimal_threshold`. The class docstring derives the
+map and states what `ε` does to the loss and its gradient.
 
 ### Classical control
 
