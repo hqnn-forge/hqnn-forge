@@ -98,11 +98,12 @@ model, heads, tuning budget, splits and seeds.
 - **Environment:** Python 3.14.7, hqnn-forge 0.1.0, PennyLane 0.45.1, pennylane-lightning
   0.45.0, torch 2.16.0, NumPy 2.5.3, scikit-learn 1.9.1, SciPy 1.18.1, Linux 7.3.8 (glibc
   2.44) on the laptop of #502 (one AMD Ryzen 7 250 CPU, 16 threads). #502 ran on Python
-  3.13.15 and torch 2.14.1. The environment of the trained-pulse run (PR #924, at the same
-  commit) gives #502's four-atom lines on Iranian Churn except 11 MLP-head lines, in folds 1,
-  6, 8 and 11, which differ by −0.036 to +0.023 in MCC; every linear-head line there is
-  equal. So in the paired comparison with four atoms an MLP row's difference can hold a
-  part of the environment in those folds, and a linear row's cannot (*Limits*).
+  3.13.15 and torch 2.14.1. The environment of the trained-pulse run
+  ([its note](rydberg-trained-pulses-benchmark.md), *Setup*, #924, at the same commit) gives
+  #502's four-atom lines on Iranian Churn except 11 MLP-head lines, in folds 1, 6, 8 and 11,
+  which differ by −0.036 to +0.023 in MCC; every linear-head line there is equal. So in the
+  paired comparison with four atoms an MLP row's difference can hold a part of the
+  environment in those folds, and a linear row's cannot (*Limits*).
 
 ### Statistics
 
@@ -176,7 +177,8 @@ resident memory by `/usr/bin/time -v`, every run with `--no-cache`, before the r
   --max-folds 1 --validation-folds 4 --epochs 6 --batch-size 32 --patience 0 --trials 2
   --inner-folds 2 --samples 160`, arms A to D), with `--n-atoms` 4, 6, 8 and
   `--gamma-over-omega` 0 and 0.1. Their search space is the default one (`--quick`'s is
-  `lr` ∈ {0.01, 0.05}, which no option sets), as in PR #924.
+  `lr` ∈ {0.01, 0.05}, which no option sets), as in the trained-pulse run
+  ([its note](rydberg-trained-pulses-benchmark.md), *Cost*, #924).
 
     | atoms | wall time, `γ/Ω = 0` | wall time, `γ/Ω = 0.1` | arm A's matrices, `γ/Ω = 0` | arm A's matrices, `γ/Ω = 0.1` | peak memory |
     |---|---|---|---|---|---|
@@ -203,7 +205,8 @@ resident memory by `/usr/bin/time -v`, every run with `--no-cache`, before the r
     | positive control, 8 atoms, `γ/Ω = 0` only, every `V/Ω`, arms A to D | 214.4 s |
     | positive control, 8 atoms, `γ/Ω = 0.1`, `V/Ω = 1`, arm A only | 885.5 s |
 
-  At four atoms the first two took 82.3 s and 514.3 s (PR #924, *Cost*, R1). Most of the time
+  At four atoms the first two took 82.3 s and 514.3 s
+  ([the trained-pulse note](rydberg-trained-pulses-benchmark.md), *Cost*, R1). Most of the time
   is arm A's and B's matrices at `γ/Ω = 0.1`: per grid point the fold's and its three tuning
   folds' matrices took 27.6 s on the control and 139.5 s on Iranian Churn at six atoms, and
   879.6 s on the control at eight, 32 times six atoms' (a product of two dense
@@ -797,11 +800,12 @@ addition:
   table is a record. Each control is a check of the pipeline at its own size.
 - **The four-atom lines come from another environment.** #502 ran on Python 3.13.15 and
   torch 2.14.1. In this environment 11 of #502's 793 Iranian Churn lines come out otherwise,
-  all MLP heads (PR #924, *Setup*). As a check, the paired comparison was also run against
-  that run's own four-atom lines, computed in this environment at the same commit
-  (`rydberg_trained_pulses_churn.jsonl.xz` of PR #924, as committed at `61e6282`): every
-  Holm-adjusted p and every ✓ of the 65 comparisons is the same, and the means differ by at most
-  0.002, all in MLP rows and MLP A − B cells.
+  all MLP heads ([the trained-pulse note](rydberg-trained-pulses-benchmark.md), *Setup*). As a
+  check, the paired comparison was also run against that run's own four-atom lines, computed
+  in this environment at the same commit (`rydberg_trained_pulses_churn.jsonl.xz` of
+  [the trained-pulse note](rydberg-trained-pulses-benchmark.md), #924): every Holm-adjusted p
+  and every ✓ of the 65 comparisons is the same, and the means differ by at most 0.002, all in
+  MLP rows and MLP A − B cells.
 - **Three families.** The Holm correction controls the error within each family as printed
   (98, 98 and 65), not across them, and a ✓ of one is not set against one of another or of
   #502's family of 190.

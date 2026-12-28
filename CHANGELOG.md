@@ -769,6 +769,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `input_scaling` under re-uploading). `ε` bounds the logit at ±13.8 and a sample's BCE at 13.8
   where ⟨Z_0⟩ is ±1, as with `shots` when every shot agrees. It takes the serial model's
   circuit, noise, shot and register options, and its checkpoints round-trip (#917, #923)
+- A results page, `docs/results/rydberg-trained-pulses-benchmark.md`: the Rydberg benchmark
+  with the trained analog arms `A-hybrid` and `B-hybrid`, on the chain, the positive control
+  and Iranian Churn, 13 folds of #502. Arms A to D ran at `γ/Ω` 0 and 0.1 and the trained arms
+  at `γ/Ω = 0` only: the dephased part was timed at about 520 to 870 h and is deferred to
+  #926. Raw output is in `docs/results/rydberg_trained_pulses_*.jsonl.xz`, and the trained
+  pulses are refitted by the new `examples/refit_trained_pulses.py`. Training the pulse gained
+  significantly only on Iranian Churn, at the two `V/Ω` where the fixed pulse lost most. Once
+  the pulse was trained, the interactions added nothing significant on either dataset. Per
+  1,000 parameters, the trained arms score below arm A's linear head at 12 of 14 grid points
+  (#918, #924)
 - A results page, `docs/results/rydberg-array-size-benchmark.md`: the Rydberg benchmark on a
   chain of six atoms, the positive control and Iranian Churn, 13 folds of #502, `γ/Ω` 0 and
   0.1, paired by fold with #502's four-atom lines on Iranian Churn. Eight atoms were timed
