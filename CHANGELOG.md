@@ -787,8 +787,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Iranian Churn changed significantly, the interactions still added nothing a head could
   use there, and the positive control still detected its effect with the linear head (#890,
   #927)
+- `classical_baseline(model)` accepts a `FullyQuantumClassifier`: its control is the serial
+  one, `Linear(n_in → h) → tanh → Linear(h → 1)` on the model's inputs, without dropout,
+  matched to its live parameter count. A live count below the smallest control's (`n_in + 3`)
+  gets width 1, larger than the model, as it already did for any model; the docs now say so
+  and give the half-step bound only above `(n_in + 4)/2` (#922, #931)
 
 ### Changed
+- **`n_layers=0` is no longer accepted** by `QuantumEncodingLayer`, `IQPEncodingLayer`,
+  `AmplitudeEncodingLayer` and their `build_*_qnode` functions, and so neither by
+  `QuantumKernelClassifier` nor by the classifiers and estimators that pass `n_layers`
+  through (with `init_strategy="normal"` or `"block_local"`; the default `"restricted"` already
+  refused it). Before, 0 built a layer with no variational block: the default
+  `IQPEncodingLayer` then measured 0 for every input, and `circuit_summary` and
+  `gradient_variance` failed without naming `n_layers`. Each now raises
+  `ValueError: n_layers must be a positive int; got 0.`, the message `DataReuploadingLayer`
+  now gives too (it said `n_layers must be ≥ 1 (one upload per layer); got 0.`). Use
+  `n_layers=1`: the noiseless fidelity kernel is the same as at 0, since the ansatz cancels
+  in it. Under `noise_level > 0` it is not, and the noisy kernel of the embedding alone has no
+  replacement yet (#936) (#920, #932)
 - `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
   has none; code typed against the base that reads `head` needs the concrete class. Every
   other binary classifier still has `head`, typed `nn.Linear` and now documented on each
@@ -1056,6 +1073,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own `AnalogHybridClassifier` is removed. Their lines record `"class":
   "HybridBinaryClassifier"` and its config as `model`; every other field, scores included, is
   the same as before (#902, #908)
+- `AnalogRydbergLayer` with `gamma > 0` reads its outputs for a whole batch from the batched
+  `ρ(T)` in torch, `⟨Z_i⟩ = Tr ρ − 2⟨n_i⟩`, instead of running its `default.mixed` QNode once
+  per sample, while no QNode is swapped in; training noise in train mode,
+  `apply_depolarizing_noise` at `p > 0` and `apply_shots` still run the circuit per sample.
+  Outputs and gradients agree with the per-sample QNode to rounding (`float32` outputs to one
+  unit in the last place), so results can differ in their last digits; `gamma = 0` is
+  unchanged bit for bit. One epoch of the final fit of `A-hybrid` at `V/Ω = 1`, `γ/Ω = 0.1`
+  in `examples/benchmark_rydberg_features.py` takes 0.59 s instead of 6.2 s on the positive
+  control and 5.1 s instead of 66 s on Iranian Churn (one 16-thread laptop) (#925, #929)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
@@ -1553,6 +1579,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(2^63 - 1) // b` for an input of `b` bytes, the most draws whose repeat of the input torch
   holds (also in `AnalogRydbergLayer`, and naming `n_trajectories` in
   `run_with_training_noise`) (#895, #921)
+- The same layers, and their `build_*_qnode` functions, refuse an `n_layers` that is not an
+  integer (`1.5`, `2.0`, `None`) or is a `bool` with a `ValueError` naming it, as `shots` and
+  `noise_trajectories` are refused, where torch's `TypeError` in `TorchLayer` named no
+  argument. `QuantumEncodingLayer`, `IQPEncodingLayer` and `AmplitudeEncodingLayer` refuse a
+  negative `n_layers` the same way, where torch raised `RuntimeError: Trying to create tensor
+  with negative dimension`. NumPy integers are still accepted (#920, #932)
 - `apply_shots` and `shot_sweep` refuse a shot count above `(2^63 - 1) // (8 n)`, `n` the
   wires of the layer's device, with the same `ValueError` naming `shots` as the layers'
   own (#895), before the layer is changed or, in `shot_sweep`, before the first evaluation,

@@ -26,18 +26,29 @@ What they do **not** claim:
 ## Controls
 
 `classical_baseline(model)` (`hqnn_forge.utils`) builds an **untrained** multilayer perceptron
-for a given hybrid model, which is trained from scratch with the same recipe. Reusing the
-hybrid's trained classical layers, or switching its circuit off (`disable_quantum_layer`),
-would measure a model trained *with* the circuit, not what a classical model achieves alone.
+for a given hybrid or fully quantum model, which is trained from scratch with the same recipe.
+Reusing the hybrid's trained classical layers, or switching its circuit off
+(`disable_quantum_layer`), would measure a model trained *with* the circuit, not what a
+classical model achieves alone.
 
 - **Serial hybrid** (`HybridBinaryClassifier`): `Linear(n_in → h) → tanh → Linear(h → 1)`, one
   hidden layer in place of encoder, circuit and head.
 - **Parallel hybrid** (`ParallelHybridClassifier`): its classical branch plus a head,
   `Linear(n_in → w) → ReLU → Linear(w → w) → ReLU → Linear(w → 1)`, the branch widened to the
   matching width.
-- **Matching rule.** The width is the integer whose parameter count is closest to the hybrid's
+- **Fully quantum** (`FullyQuantumClassifier`): the serial control,
+  `Linear(n_in → h) → tanh → Linear(h → 1)` on the model's own `n_in` inputs, one hidden layer
+  in place of the circuit, with no dropout (the model has none).
+- **Matching rule.** The width is the integer whose parameter count is closest to the model's
   live count (next bullet), ties to the smaller model, so the two differ by at most half a
-  width step. `dropout_p` and `init_seed` are carried over.
+  width step whenever some width reaches the live count. `dropout_p` and `init_seed` are
+  carried over. Widths start at 1, so a live count below the smallest control's (`n_in + 3`
+  parameters with one hidden layer, `n_in + 5` for the parallel shape) gets width 1, larger
+  than the model by the difference: more than half a step larger, for either shape, below a
+  live count of `(n_in + 4)/2`. The fully quantum model often lands there: under
+  `entangler="hardware_efficient"` at 4 qubits and 1 layer it has 4 parameters, 1 of them live,
+  against a 7-parameter control. The control keeps its shape rather than switch to a smaller
+  family; compare its `count_parameters()` with the live count.
 - **Which count.** Matching uses the structurally *live* count,
   `count_parameters() - circuit_summary(model).n_inert_params`: a circuit weight that can never
   reach the measurement adds no capacity. For the published SHNN that is 106 of 122 (16
