@@ -1953,7 +1953,11 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
     TypeError
         If ``model`` has no quantum layer.
     ValueError
-        If ``shots`` is invalid or the device cannot execute without shots.
+        If ``shots`` is invalid, above ``(2^63 − 1) // (8 n)``, the most
+        whose ``(shots, n)`` samples the simulators hold on the ``n`` wires
+        of the layer's device (as for the layers' own ``shots``, #895), or the
+        device cannot execute without shots; raised before the layer is
+        changed.
     RuntimeError
         If the layer is already inside ``apply_shots`` or a ``p > 0``
         :func:`apply_depolarizing_noise` block, whose exact channel shots
@@ -1976,6 +1980,7 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
             "simulates the exact channel on default.mixed."
         )
     original = qlayer.qnode
+    _check_sampled_shots(shots, original, layer.n_qubits)
     validate_device_shots(original.device, shots)
     func = original.func
     # A circuit function that checks its own input gradients (amplitude
@@ -2033,6 +2038,27 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
             layer._training_noise_qnode = noise_original  # type: ignore[attr-defined]
 
 
+def _check_sampled_shots(shots: int | None, qnode: qml.QNode, n_qubits: int) -> None:
+    """
+    Raise ``ValueError`` if ``qnode``'s device cannot hold ``shots`` samples.
+
+    :func:`~hqnn_forge.encoding._common.validate_shots` with ``n_qubits`` the
+    wires of ``qnode``'s device (for a device built without wires, the
+    layer's ``n_qubits``, its circuit's width): a sampled run keeps ``(shots, n)`` 8-byte samples of the
+    ``n`` wires it simulates, and NumPy and lightning's ``std::vector`` hold
+    at most ``2^63 − 1`` bytes, so at most ``(2^63 − 1) // (8 n)`` shots
+    (derived there, #895).  It counts the device's wires rather than the
+    layer's ``n_qubits``, which an ancilla wire would leave one short.  The
+    message is the layers' own, naming ``shots``; above the bound the run
+    failed naming no argument, or crashed the process on ``lightning.qubit``
+    (#919).
+    """
+    from hqnn_forge.encoding._common import validate_shots
+
+    wires = qnode.device.wires
+    validate_shots(shots, "parameter-shift", n_qubits=n_qubits if wires is None else len(wires))
+
+
 class ShotSweepPoint(NamedTuple):
     """One shot count of a sweep."""
 
@@ -2069,8 +2095,9 @@ def shot_sweep(
     ------
     ValueError
         If ``n_repeats < 1``, only one of ``y`` and ``score_fn`` is given, a
-        shot count is invalid, or ``shots`` contains ``None`` and the device
-        cannot execute without shots -- checked before the first evaluation.
+        shot count is invalid or above the most :func:`apply_shots` takes, or
+        ``shots`` contains ``None`` and the device cannot execute without
+        shots -- every count checked before the first evaluation.
     TypeError
         If ``model`` has no ``predict_proba`` or no quantum layer.
     """
@@ -2088,8 +2115,11 @@ def shot_sweep(
     counts = list(shots)
     for count in counts:
         validate_shots(count, "parameter-shift")
+    if counts:
+        layer, qlayer, _ = resolve_encoding_layer(model, "shot_sweep")
+        for count in counts:
+            _check_sampled_shots(count, qlayer.qnode, layer.n_qubits)
     if None in counts:
-        _, qlayer, _ = resolve_encoding_layer(model, "shot_sweep")
         validate_device_shots(qlayer.qnode.device, None)
     points = []
     for count in counts:

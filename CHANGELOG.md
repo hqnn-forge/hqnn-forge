@@ -1553,6 +1553,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(2^63 - 1) // b` for an input of `b` bytes, the most draws whose repeat of the input torch
   holds (also in `AnalogRydbergLayer`, and naming `n_trajectories` in
   `run_with_training_noise`) (#895, #921)
+- `apply_shots` and `shot_sweep` refuse a shot count above `(2^63 - 1) // (8 n)`, `n` the
+  wires of the layer's device, with the same `ValueError` naming `shots` as the layers'
+  own (#895), before the layer is changed or, in `shot_sweep`, before the first evaluation,
+  where NumPy's `OverflowError` named no argument and `lightning.qubit` could crash the
+  process (#919, #PRNUM)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
