@@ -1273,12 +1273,13 @@ model's two parts, its ``quantum_layer`` and ``head``
 
 *Cost.*  The layer trains through
 :func:`~hqnn_forge.rydberg.evolve` on every minibatch, and under dephasing
-through the Lindblad solver one sample at a time (``default.mixed`` does not
-batch its state preparation).  ``--quick`` (one fold at ``γ = 0.1 Ω``, 40
-steps, 6 epochs, 2 trials on 2 tuning folds) took 33 to 37 s of wall time
-with them against 4.2 s without (#891, 16 cores), almost all of it each
-trained arm's final fit, 3.5 to 4.0 s, and its tuning, 12 to 13 s, against
-0.13 and 0.41 s for ``D-hybrid``.  A default run has 21 grid points with
+through the Lindblad solver, on the whole minibatch at once since #925
+(before it, one sample at a time through ``default.mixed``, which does not
+batch its state preparation).  Before #925, ``--quick`` (one fold at
+``γ = 0.1 Ω``, 40 steps, 6 epochs, 2 trials on 2 tuning folds) took 33 to
+37 s of wall time with them against 4.2 s without (#891, 16 cores), almost
+all of it each trained arm's final fit, 3.5 to 4.0 s, and its tuning, 12 to
+13 s, against 0.13 and 0.41 s for ``D-hybrid``.  A default run has 21 grid points with
 dephasing, 5 times the steps, about 4 times the rows and up to 100 epochs,
 per fold, hence the arms run only when named.
 
