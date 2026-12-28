@@ -122,9 +122,10 @@ expectation value ``qml.expval(qml.PauliZ(i))`` returns for the prepared
 ``ρ(T)``, for the atoms of ``readout`` in their order, cast to the dtype of
 the inputs as ``qml.qnn.TorchLayer`` casts the QNode's result, with the
 weights cast to the inputs' dtype first, as it casts them.  Both paths
-compute in ``complex128``/``float64``: they agree to rounding (``1e-12`` in
-the tests, outputs and gradients, on 2, 3 and 4 atoms and ``K`` 1 to 3),
-and in ``float32`` to one unit in the last place (``2^-23``).  A result of
+compute in ``complex128``/``float64``: they agree to rounding (in the
+tests ``1e-12`` for the outputs and ``rtol=1e-10`` for the gradients, on 2,
+3 and 4 atoms and ``K`` 1 to 3), and the ``float32`` outputs to one unit in
+the last place (``2^-23``).  A result of
 a run before #925 can therefore differ in its last digits.
 
 Which path each option takes, with ``gamma > 0``:
@@ -149,8 +150,8 @@ The batched path holds ``ρ`` and the propagators of the whole batch at once,
 ``batch · 4^N`` ``complex128`` entries per matrix, as the unitary layer holds
 its ``U_k`` (*Size*); in training the per-sample path kept every sample's
 states for the backward pass as well, so the memory of a training step is
-of the same order, while an evaluation without gradients no longer runs one
-sample at a time.
+of the same order, while an evaluation without gradients now holds the
+whole batch where it held one sample.
 
 Gate-model noise with dephasing
 -------------------------------
