@@ -459,7 +459,8 @@ data. Its trainable parameter count is matched to the hybrid's **live** count,
 (`circuit_summary(model).n_inert_params`), with every other rotation angle counted as one
 parameter, so the two models are compared at the same usable parameter budget. The serial
 model's control is one hidden layer in place of encoder, circuit and head; the parallel model's
-is its classical branch plus a head, widened to the matching width. The published SHNN's 122
+is its classical branch plus a head, widened to the matching width; `FullyQuantumClassifier`
+gets the serial control on its own inputs, without dropout. The published SHNN's 122
 parameters, 102 of them live, get a 101-parameter control; matched on the total it would get
 121. The structural inert count is a lower bound (16 of the 20 here), so the control is never
 smaller than an exact live match would make it. Efficiency figures (MCC/kParam) still use the

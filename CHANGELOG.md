@@ -787,6 +787,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on Iranian Churn changed significantly, the interactions still added nothing a head could
   use there, and the positive control still detected its effect with the linear head (#890,
   #927)
+- `classical_baseline(model)` accepts a `FullyQuantumClassifier`: its control is the serial
+  one, `Linear(n_in → h) → tanh → Linear(h → 1)` on the model's inputs, without dropout,
+  matched to its live parameter count. A live count below the smallest control's (`n_in + 3`)
+  gets width 1, larger than the model, as it already did for any model; the docs now say so
+  and give the half-step bound only above `(n_in + 4)/2` (#922, #931)
 
 ### Changed
 - `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
