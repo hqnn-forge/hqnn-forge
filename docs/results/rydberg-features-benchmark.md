@@ -737,7 +737,9 @@ pipeline to detect anything.
   time-dependent pulses, differentiable pulse training (#420; since run without dephasing,
   with a two-segment pulse trained end to end with a linear head, in
   [a companion note](rydberg-trained-pulses-benchmark.md), #918), device constraints, shots,
-  more than four atoms, a tuned architecture, more than 4 tuning trials.
+  more than four atoms (since run on a chain of six in
+  [a companion note](rydberg-array-size-benchmark.md), #890), a tuned architecture, more
+  than 4 tuning trials.
 
 ## References
 

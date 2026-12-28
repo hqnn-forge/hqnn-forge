@@ -779,6 +779,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the pulse was trained, the interactions added nothing significant on either dataset. Per
   1,000 parameters, the trained arms score below arm A's linear head at 12 of 14 grid points
   (#918, #924)
+- A results page, `docs/results/rydberg-array-size-benchmark.md`: the Rydberg benchmark on a
+  chain of six atoms, the positive control and Iranian Churn, 13 folds of #502, `γ/Ω` 0 and
+  0.1, paired by fold with #502's four-atom lines on Iranian Churn. Eight atoms were timed
+  (about 160 h, 8.5 h at `γ = 0` alone) and not run. Raw output is in
+  `docs/results/rydberg_array_size_*_n6.jsonl.xz`. From four atoms to six no A − B difference
+  on Iranian Churn changed significantly, the interactions still added nothing a head could
+  use there, and the positive control still detected its effect with the linear head (#890,
+  #927)
 
 ### Changed
 - `BinaryClassifierBase` no longer declares `head: nn.Linear`, since `FullyQuantumClassifier`
