@@ -107,9 +107,9 @@ smaller on a tie.  For one hidden layer that is
 ``h = max(1, ⌈u − 1/2⌉)`` with ``u = (T − 1)/(n_in + 2)``: ``u`` is the real
 width whose count is exactly ``T``, ``count`` is linear in ``h``, so the
 closest integer width is ``u`` rounded to the nearest integer, halves down,
-which is ``⌈u − 1/2⌉``.  The code finds the same width for either shape without the
-closed form: it steps up from 1 to the first width at or past ``T``, then
-keeps whichever of it and the one below is closer.
+which is ``⌈u − 1/2⌉``.  The code finds the same width for either shape
+without the closed form: it steps up from 1 to the first width at or past
+``T``, then keeps whichever of it and the one below is closer.
 
 Widths are integers, so the match is to within half the parameters one more
 unit adds: ``(n_in + 2) / 2`` for the serial control, ``(2w + n_in + 4) / 2``

@@ -41,10 +41,11 @@ classical model achieves alone.
   in place of the circuit, with no dropout (the model has none).
 - **Matching rule.** The width is the integer whose parameter count is closest to the model's
   live count (next bullet), ties to the smaller model, so the two differ by at most half a
-  width step. `dropout_p` and `init_seed` are carried over. Widths start at 1, so a live count
-  below the smallest control's (`n_in + 3` parameters with one hidden layer, `n_in + 5` for
-  the parallel shape) gets width 1, larger than the model by the difference: more than half a
-  step larger, for either shape, below a live count of `(n_in + 4)/2`. The fully quantum model often lands there: under
+  width step whenever some width reaches the live count. `dropout_p` and `init_seed` are
+  carried over. Widths start at 1, so a live count below the smallest control's (`n_in + 3`
+  parameters with one hidden layer, `n_in + 5` for the parallel shape) gets width 1, larger
+  than the model by the difference: more than half a step larger, for either shape, below a
+  live count of `(n_in + 4)/2`. The fully quantum model often lands there: under
   `entangler="hardware_efficient"` at 4 qubits and 1 layer it has 4 parameters, 1 of them live,
   against a 7-parameter control. The control keeps its shape rather than switch to a smaller
   family; compare its `count_parameters()` with the live count.
