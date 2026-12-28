@@ -771,8 +771,8 @@ Iranian Churn.
    8.00e-04. These are over 14 dependent grid points and not corrected, so they rank the
    measures and test nothing.
 9. **Cost.** Arm A's matrix of a fold took about 0.28 s on the control and 2.05 s on Iranian
-   Churn at `γ = 0`, and 7.3 s and 39.1 to 40.7 s at `γ/Ω = 0.1`, against 0.02 s, 0.14 s, 0.10 s
-   and 2.05 to 2.09 s at four atoms (#502). Counting the tuning folds' matrices
+   Churn at `γ = 0`, and 7.3 s and 39.1 to 40.7 s at `γ/Ω = 0.1`, against 0.02 s, 0.14 s,
+   0.09 to 0.13 s and 2.05 to 2.09 s at four atoms (#502). Counting the tuning folds' matrices
    (`total feature s`), a dephased grid point of Iranian Churn cost about 145 s per fold,
    the largest part of the run.
 
