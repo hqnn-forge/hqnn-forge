@@ -175,8 +175,10 @@ the order the atoms are visited in.  A segment's evolution and the
 channel do not commute in general, and this order, the channel after the whole
 segment, is the one ``"all"`` gives without dephasing; ``γ → 0`` gives that
 circuit's state.  :mod:`hqnn_forge.noise` builds this circuit for training
-noise, :func:`~hqnn_forge.noise.apply_depolarizing_noise`,
-:func:`~hqnn_forge.noise.noise_sweep` and the kernels alike.
+noise, :func:`~hqnn_forge.noise.apply_depolarizing_noise` and
+:func:`~hqnn_forge.noise.noise_sweep` alike, and the kernels
+(:mod:`hqnn_forge.kernels`) make the same call to the chain of ``evolve``
+with the channel in it, for the whole batch at once (#928).
 ``noise_method="trajectories"`` at ``"all"`` is refused with ``gamma > 0``:
 drawn after the one preparation, its errors would act once, as at
 ``"end"``, and drawn between the segments they would save nothing, since
@@ -512,13 +514,39 @@ class _DephasedTorchLayer(qml.qnn.TorchLayer):  # type: ignore[misc]
         self._hqnn_pulse = pulse
         self._hqnn_readout_wires = list(wires)
 
+    def runs_own_qnode(self) -> bool:
+        """
+        Whether ``qnode`` is the QNode the layer was built with, not one swapped in.
+
+        Then ``forward`` and the kernels (:mod:`hqnn_forge.kernels`) compute
+        ``ρ(T)`` of a whole batch with :meth:`final_density_matrix` instead of
+        running the circuit once per sample.
+        """
+        return self.qnode is getattr(self, "_hqnn_own_qnode", None)
+
+    def final_density_matrix(
+        self,
+        inputs: torch.Tensor,
+        weights: torch.Tensor,
+        operators: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """
+        ``ρ(T)`` of the inputs ``(*batch, N)``, by the function the circuit calls.
+
+        :func:`_final_density_matrix` with the layer's pulse settings and the
+        raw ``weights`` ``(K, 3)``; ``operators``, Kraus operators
+        ``(k, 2, 2)``, act on every atom after every segment.  Shape
+        ``(*batch, 2^N, 2^N)``, ``complex128``.
+        """
+        return _final_density_matrix(self._hqnn_pulse, inputs, weights, operators)
+
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        if self.qnode is getattr(self, "_hqnn_own_qnode", None):
+        if self.runs_own_qnode():
             # As TorchLayer: the rows of every batch axis, the weights in the
             # inputs' dtype, the result cast to it.
             rows = inputs.reshape(-1, inputs.shape[-1])
             weights = self.qnode_weights["weights"].to(inputs)
-            rho = _final_density_matrix(self._hqnn_pulse, rows, weights)
+            rho = self.final_density_matrix(rows, weights)
             out = _z_expectations(rho, self._hqnn_readout_wires).to(inputs.dtype)
             return out.reshape(*inputs.shape[:-1], out.shape[-1])
         if inputs.ndim < 2:

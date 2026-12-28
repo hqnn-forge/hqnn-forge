@@ -15,7 +15,9 @@ during the pulse, against values obtained another way:
 * the two-run estimate of a chain of segments with one shared step count
   (#760) is the error of the layer's chain against that exponential, and the
   count of ``AnalogRydbergLayer.step_count`` meets ``tol`` against it (#769),
-  in the trace distance of ``ρ(T)`` with ``target="state"`` (#774).
+  in the trace distance of ``ρ(T)`` with ``target="state"`` (#774);
+* the kernels' ``ρ(x)``, computed for the whole input in torch, equals the
+  replay of the circuit one row at a time, gradients included (#928).
 
 Every layer is converted to ``float64`` (``.double()``) before a pulse is set,
 as in ``tests/test_analog_rydberg_embedding.py``.
@@ -1181,6 +1183,205 @@ class TestKernelsAndSummary:
         # Every pulse value shapes ρ(T), so none is inert.
         assert (summary.n_trainable_params, summary.n_inert_params) == (12, 0)
         assert summary.device_name == "default.mixed"
+
+
+#: The kernels' noise settings on the dephased layer, ``(noise_level,
+#: noise_position)``: no channel, the depolarising channel once on every atom
+#: of ``ρ(T)``, and on every atom after every segment.
+KERNEL_NOISE: list[tuple[float, Position]] = [(0.0, "all"), (0.1, "end"), (0.1, "all")]
+
+
+def _replayed_per_row(
+    layer: AnalogRydbergLayer,
+    x: torch.Tensor,
+    noise_level: float,
+    noise_position: Position,
+    differentiable: bool = False,
+) -> torch.Tensor:
+    """
+    ``ρ(x)`` of every row of ``x`` from the layer's QNode, one tape per row on
+    ``default.mixed`` with ``qml.density_matrix`` as the measurement: the
+    kernels' path for this layer before #928.  The noisy QNode is the one
+    :mod:`hqnn_forge.noise` builds, so at ``"end"`` the channel is PennyLane's
+    ``DepolarizingChannel`` inserted after the preparation by
+    ``qml.noise.insert``, not the Kraus map in torch.
+    """
+    import pennylane as qml
+
+    from hqnn_forge.noise import _noisy_qnode
+
+    n, dim = layer.n_qubits, 2**layer.n_qubits
+    weights = layer.qlayer.weights if differentiable else layer.qlayer.weights.detach()
+    qnode, level = layer.qlayer.qnode, 0
+    if noise_level > 0:
+        qnode = _noisy_qnode(qnode, n, noise_level, noise_position, "depolarizing")
+        level = "user"  # type: ignore[assignment]
+    measurement = qml.density_matrix(wires=range(n))
+    tapes = [
+        qml.workflow.construct_tape(qnode, level=level)(row, weights=weights.to(F64)).copy(
+            measurements=[measurement]
+        )
+        for row in x.to(F64)
+    ]
+    device = qml.device("default.mixed", wires=n, seed=None)
+    results = qml.execute(tapes, device, diff_method="backprop" if differentiable else None)
+    return torch.stack(
+        [torch.as_tensor(r).to(torch.complex128).reshape(dim, dim) for r in results]
+    )
+
+
+def _trace_products(rho_x: torch.Tensor, rho_y: torch.Tensor) -> torch.Tensor:
+    """``Tr[ρ_a σ_b]`` of every pair, by the trace of the matrix product."""
+    return torch.einsum("aij,bji->ab", rho_x, rho_y).real
+
+
+class TestBatchedKernels:
+    """
+    ``quantum_kernel_matrix`` and ``encoded_density_matrices`` compute ``ρ(x)``
+    of the dephased layer for the whole input (or each ``batch_size`` slice) in
+    torch, at ``noise_level = 0``, ``"end"`` and ``"all"`` (#928).  Against the
+    replay of one tape per row they agree to ``1e-12`` in every entry of ρ and
+    of the kernel, and the gradients of a kernel to ``rtol=1e-10``.
+    """
+
+    @pytest.mark.parametrize("noise", KERNEL_NOISE, ids=[f"{p}-{pos}" for p, pos in KERNEL_NOISE])
+    @pytest.mark.parametrize("case", BATCHED_CASES, ids=[c[0] for c in BATCHED_CASES])
+    def test_the_states_and_kernels_equal_the_replay_per_row(
+        self, case: tuple[str, int, int, dict[str, object]], noise: tuple[float, Position]
+    ) -> None:
+        from hqnn_forge.kernels import encoded_density_matrices, quantum_kernel_matrix
+
+        noise_level, noise_position = noise
+        settings = {"noise_level": noise_level, "noise_position": noise_position}
+        n = case[1]
+        generator = torch.Generator().manual_seed(21)
+        x = torch.randn(5, n, dtype=F64, generator=generator)
+        y = torch.randn(3, n, dtype=F64, generator=generator)
+        layer = _batched_layer(case)
+        rho_x = _replayed_per_row(layer, x, noise_level, noise_position)
+        rho_y = _replayed_per_row(layer, y, noise_level, noise_position)
+        for batch_size in (None, 2):
+            got = encoded_density_matrices(x, layer, batch_size=batch_size, **settings)  # type: ignore[arg-type]
+            assert got.dtype == torch.complex128
+            torch.testing.assert_close(got, rho_x, rtol=0, atol=1e-12)
+            square = quantum_kernel_matrix(x, layer, batch_size=batch_size, **settings)  # type: ignore[arg-type]
+            torch.testing.assert_close(square, _trace_products(rho_x, rho_x), rtol=0, atol=1e-12)
+            against_y = quantum_kernel_matrix(x, layer, Y=y, batch_size=batch_size, **settings)  # type: ignore[arg-type]
+            torch.testing.assert_close(
+                against_y, _trace_products(rho_x, rho_y), rtol=0, atol=1e-12
+            )
+        # Not trivial at this tolerance: the rows differ, and so does the noise.
+        assert (rho_x - rho_x.mean(dim=0)).abs().max() > 1e-3
+        if noise_level > 0:
+            assert (rho_x - _replayed_per_row(layer, x, 0.0, "all")).abs().max() > 1e-3
+
+    @pytest.mark.parametrize("noise", KERNEL_NOISE, ids=[f"{p}-{pos}" for p, pos in KERNEL_NOISE])
+    @pytest.mark.parametrize("case", BATCHED_CASES, ids=[c[0] for c in BATCHED_CASES])
+    def test_the_kernel_gradients_equal_the_replay_per_row(
+        self, case: tuple[str, int, int, dict[str, object]], noise: tuple[float, Position]
+    ) -> None:
+        """``∂L/∂weights`` of ``L = Σ c_ab K_ab`` with random ``c``, square and against ``Y``."""
+        from hqnn_forge.kernels import quantum_kernel_matrix
+
+        noise_level, noise_position = noise
+        n = case[1]
+        generator = torch.Generator().manual_seed(22)
+        x = torch.randn(4, n, dtype=F64, generator=generator)
+        y = torch.randn(2, n, dtype=F64, generator=generator)
+        c_square = torch.randn(4, 4, dtype=F64, generator=generator)
+        c_xy = torch.randn(4, 2, dtype=F64, generator=generator)
+        layer = _batched_layer(case)
+        weights = layer.qlayer.weights
+
+        def gradient(loss: torch.Tensor) -> torch.Tensor:
+            weights.grad = None
+            loss.backward()
+            assert weights.grad is not None
+            return weights.grad.clone()
+
+        rho = _replayed_per_row(layer, torch.cat([x, y]), noise_level, noise_position, True)
+        expected = gradient(
+            (c_square * _trace_products(rho[:4], rho[:4])).sum()
+            + (c_xy * _trace_products(rho[:4], rho[4:])).sum()
+        )
+        settings = {"noise_level": noise_level, "noise_position": noise_position}
+        square = quantum_kernel_matrix(x, layer, differentiable=True, batch_size=3, **settings)  # type: ignore[arg-type]
+        against_y = quantum_kernel_matrix(x, layer, Y=y, differentiable=True, **settings)  # type: ignore[arg-type]
+        got = gradient((c_square * square).sum() + (c_xy * against_y).sum())
+        torch.testing.assert_close(got, expected, rtol=1e-10, atol=1e-12)
+        assert expected.abs().max() > 1e-3
+
+    @pytest.mark.parametrize("noise", KERNEL_NOISE, ids=[f"{p}-{pos}" for p, pos in KERNEL_NOISE])
+    def test_the_kernels_evolve_the_input_at_once(
+        self, noise: tuple[float, Position], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        One ``ρ(T)`` computation for ``X`` and ``Y`` together, or one per
+        ``batch_size`` slice, and no circuit run.
+        """
+        import pennylane as qml
+
+        from hqnn_forge.kernels import encoded_density_matrices, quantum_kernel_matrix
+
+        settings = {"noise_level": noise[0], "noise_position": noise[1]}
+        layer = _batched_layer(BATCHED_CASES[1])
+        generator = torch.Generator().manual_seed(23)
+        x = torch.randn(5, 3, dtype=F64, generator=generator)
+        y = torch.randn(3, 3, dtype=F64, generator=generator)
+        shapes = _record_evolutions(monkeypatch)
+
+        def no_circuit(*args: object, **kwargs: object) -> None:
+            raise AssertionError("the kernels ran a circuit")
+
+        monkeypatch.setattr(qml, "execute", no_circuit)
+        quantum_kernel_matrix(x, layer, Y=y, **settings)  # type: ignore[arg-type]
+        assert shapes == [(8, 3)]
+        shapes.clear()
+        quantum_kernel_matrix(x, layer, differentiable=True, **settings)  # type: ignore[arg-type]
+        assert shapes == [(5, 3)]
+        shapes.clear()
+        encoded_density_matrices(x, layer, batch_size=2, **settings)  # type: ignore[arg-type]
+        assert shapes == [(2, 3), (2, 3), (1, 3)]
+
+    def test_cz_is_still_refused_by_the_kernels(self) -> None:
+        """
+        The pulse has no CZ or CCZ; at ``noise_level = 0`` no channel is
+        placed, so ``"cz"`` is the noiseless state as at any position.
+        """
+        from hqnn_forge.kernels import encoded_density_matrices, quantum_kernel_matrix
+
+        layer = _batched_layer(BATCHED_CASES[0])
+        x = torch.randn(3, 2, dtype=F64, generator=torch.Generator().manual_seed(24))
+        for function in (encoded_density_matrices, quantum_kernel_matrix):
+            with pytest.raises(ValueError, match="this circuit has no CZ or CCZ"):
+                function(x, layer, noise_level=0.1, noise_position="cz")
+        torch.testing.assert_close(
+            encoded_density_matrices(x, layer, noise_position="cz"),
+            _replayed_per_row(layer, x, 0.0, "all"),
+            rtol=0,
+            atol=1e-12,
+        )
+
+    def test_a_qnode_swapped_in_is_still_replayed_per_row(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        Inside ``apply_depolarizing_noise(layer, p, position="all")`` the
+        layer holds the noisy QNode, which carries no transform; the kernels
+        replay it one row at a time, as before #928, so they return the
+        states of that circuit: those of ``noise_level=p`` at ``"all"``.
+        """
+        from hqnn_forge.kernels import encoded_density_matrices
+
+        p = 0.1
+        layer = _batched_layer(BATCHED_CASES[1])
+        x = torch.randn(4, 3, dtype=F64, generator=torch.Generator().manual_seed(25))
+        expected = _replayed_per_row(layer, x, p, "all")
+        shapes = _record_evolutions(monkeypatch)
+        with apply_depolarizing_noise(layer, p, position="all"):
+            inside = encoded_density_matrices(x, layer)
+        assert shapes == [(3,)] * 4
+        torch.testing.assert_close(inside, expected, rtol=0, atol=1e-12)
 
 
 # ---------------------------------------------------------------------------

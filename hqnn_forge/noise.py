@@ -185,10 +185,13 @@ own: its circuit function builds a version that applies the channel's Kraus
 map to ρ on every atom after every segment, ``K`` times per atom, as ``"all"``
 does on the circuit with ``gamma = 0`` (#717).  Every density path builds
 the noisy QNode through the same function, so training noise,
-:func:`apply_depolarizing_noise`, :func:`noise_sweep` and the kernels
-(:func:`hqnn_forge.kernels.quantum_kernel_matrix`) all get it.  ``"end"``
-and ``"cz"`` are inserted into the circuit as before: ``"end"`` acts once on
-``ρ(T)``, and ``"cz"`` raises, as the pulse has no CZ.
+:func:`apply_depolarizing_noise` and :func:`noise_sweep` all get it.
+``"end"`` and ``"cz"`` are inserted into the circuit as before: ``"end"``
+acts once on ``ρ(T)``, and ``"cz"`` raises, as the pulse has no CZ.  The
+kernels (:func:`hqnn_forge.kernels.quantum_kernel_matrix`) run no circuit
+for this layer: they compute ρ of the whole batch in torch with the
+function that circuit calls, the same Kraus map after every segment at
+``"all"`` and once on every atom of ``ρ(T)`` at ``"end"`` (#928).
 
 ``noise_method="trajectories"`` at ``"all"`` is refused on that circuit, by
 :func:`trajectory_noise_qnode` and so when the layer is built (#717).
