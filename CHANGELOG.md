@@ -1056,6 +1056,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own `AnalogHybridClassifier` is removed. Their lines record `"class":
   "HybridBinaryClassifier"` and its config as `model`; every other field, scores included, is
   the same as before (#902, #908)
+- `AnalogRydbergLayer` with `gamma > 0` reads its outputs for a whole batch from the batched
+  `ρ(T)` in torch, `⟨Z_i⟩ = Tr ρ − 2⟨n_i⟩`, instead of running its `default.mixed` QNode once
+  per sample, while no QNode is swapped in; training noise in train mode,
+  `apply_depolarizing_noise` at `p > 0` and `apply_shots` still run the circuit per sample.
+  Outputs and gradients agree with the per-sample QNode to rounding (`float32` outputs to one
+  unit in the last place), so results can differ in their last digits; `gamma = 0` is
+  unchanged bit for bit. One epoch of the final fit of `A-hybrid` at `V/Ω = 1`, `γ/Ω = 0.1`
+  in `examples/benchmark_rydberg_features.py` takes 0.59 s instead of 6.2 s on the positive
+  control and 5.1 s instead of 66 s on Iranian Churn (one 16-thread laptop) (#925, #929)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool

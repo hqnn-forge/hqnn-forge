@@ -39,7 +39,7 @@ def test_every_encoder_layer_and_factory_is_exported() -> None:
     """
     The convention for future encoders: every layer and ``build_*_qnode`` factory.
 
-    A private module (``_SampleBySampleTorchLayer`` of the analog layer, a
+    A private class (``_DephasedTorchLayer`` of the analog layer, a
     ``TorchLayer`` it builds its ``qlayer`` from) is a helper, not an encoder.
     """
     missing = [
