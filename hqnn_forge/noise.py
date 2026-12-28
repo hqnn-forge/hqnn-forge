@@ -2043,15 +2043,17 @@ def _check_sampled_shots(shots: int | None, qnode: qml.QNode, n_qubits: int) -> 
     Raise ``ValueError`` if ``qnode``'s device cannot hold ``shots`` samples.
 
     :func:`~hqnn_forge.encoding._common.validate_shots` with ``n_qubits`` the
-    wires of ``qnode``'s device (for a device built without wires, the
-    layer's ``n_qubits``, its circuit's width): a sampled run keeps ``(shots, n)`` 8-byte samples of the
-    ``n`` wires it simulates, and NumPy and lightning's ``std::vector`` hold
-    at most ``2^63 − 1`` bytes, so at most ``(2^63 − 1) // (8 n)`` shots
-    (derived there, #895).  It counts the device's wires rather than the
-    layer's ``n_qubits``, which an ancilla wire would leave one short.  The
-    message is the layers' own, naming ``shots``; above the bound the run
-    failed naming no argument, or crashed the process on ``lightning.qubit``
-    (#919).
+    wires of ``qnode``'s device: a sampled run keeps ``(shots, n)`` 8-byte
+    samples of the ``n`` wires it simulates, and NumPy and lightning's
+    ``std::vector`` hold at most ``2^63 − 1`` bytes, so at most
+    ``(2^63 − 1) // (8 n)`` shots (derived there, #895).  It counts the
+    device's wires rather than the layer's ``n_qubits``, which an ancilla
+    wire would leave one short.  A device built without wires simulates the
+    wires its circuit uses, which the encoding contract fixes at the layer's
+    ``n_qubits``; that is the count then (a custom circuit reaching past
+    them would be held to too high a bound).  The message is the layers'
+    own, naming ``shots``; above the bound the run failed naming no
+    argument, or crashed the process on ``lightning.qubit`` (#919).
     """
     from hqnn_forge.encoding._common import validate_shots
 

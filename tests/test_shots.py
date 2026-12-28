@@ -415,7 +415,14 @@ def _shots_message(shots: int, n_wires: int) -> str:
 
 
 class _AncillaLayer(torch.nn.Module):
-    """A circuit layer whose device has one wire more than its ``n_qubits``, or no wires."""
+    """
+    A circuit layer whose device has one wire more than its ``n_qubits``, or no wires.
+
+    Without device wires the circuit stays on its ``n_qubits`` wires, as the
+    encoding contract has it: default.qubit then samples the circuit's wires,
+    so an ancilla would put a third wire into the samples that the device
+    cannot report.
+    """
 
     def __init__(self, n_qubits: int, *, device_wires: bool = True) -> None:
         super().__init__()
@@ -425,12 +432,13 @@ class _AncillaLayer(torch.nn.Module):
             if device_wires
             else qml.device("default.qubit")
         )
+        target = n_qubits if device_wires else n_qubits - 1
 
         @qml.qnode(device, interface="torch", diff_method="backprop")
         def circuit(inputs: torch.Tensor, weights: torch.Tensor) -> Any:
             for i in range(n_qubits):
                 qml.RY(inputs[..., i] + weights[i], wires=i)
-            qml.CNOT(wires=[0, n_qubits])
+            qml.CNOT(wires=[0, target])
             return [qml.expval(qml.Z(i)) for i in range(n_qubits)]
 
         self.qlayer = qml.qnn.TorchLayer(circuit, {"weights": (n_qubits,)})
@@ -528,6 +536,11 @@ class TestTheMostShots:
     def test_a_device_without_wires_takes_the_layer_width(self) -> None:
         layer = _AncillaLayer(2, device_wires=False)
         assert layer.qlayer.qnode.device.wires is None
+        # The two wires default.qubit samples are the circuit's.
+        tape = qml.workflow.construct_tape(layer.qlayer.qnode)(
+            torch.zeros(2), layer.qlayer.weights
+        )
+        assert len(tape.wires) == 2
         most = _most_shots(2)
         with apply_shots(layer, most):
             assert qnode_shots(layer.qlayer.qnode) == most
