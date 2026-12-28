@@ -423,10 +423,10 @@ class TestBatchedReadout:
     With ``gamma > 0`` the layer reads ``⟨Z_i⟩`` from the batched ``ρ(T)`` in
     torch while its ``qlayer`` runs its own QNode, and runs a swapped-in QNode
     (training noise, ``apply_depolarizing_noise``, ``apply_shots``) once per
-    sample as before (#925).  The two paths agree to rounding in ``float64``
-    (``1e-12``) and to one unit in the last place of ``float32``
-    (``2^-23``, the spacing of ``float32`` at 1), in the outputs and their
-    gradients.
+    sample as before (#925).  The two paths agree to rounding: the outputs in
+    ``float64`` to ``1e-12`` and in ``float32`` to one unit in the last place
+    (``2^-23``, the spacing of ``float32`` at 1), their ``float64`` gradients
+    to ``rtol=1e-10``.
     """
 
     @pytest.mark.parametrize("readout", ["all", "first"])
@@ -486,30 +486,46 @@ class TestBatchedReadout:
         torch.testing.assert_close(one, _qnode_per_sample(layer, x[1, 2]), rtol=0, atol=1e-12)
 
     def test_a_readout_error_maps_the_batched_outputs(self) -> None:
-        """``readout_error`` is applied to ``qlayer``'s output, so it stays on the batched path."""
+        """
+        ``readout_error`` and ``apply_readout_error`` are applied to
+        ``qlayer``'s output, so they stay on the batched path.
+        """
+        from hqnn_forge.noise import apply_readout_error
+
         layer = _batched_layer(BATCHED_CASES[1], readout_error=(0.05, 0.1)).train()
         x = torch.randn(3, 3, dtype=F64, generator=torch.Generator().manual_seed(10))
         expected = (1 - 0.15) * _qnode_per_sample(layer, x) + (0.1 - 0.05)
         torch.testing.assert_close(layer(x), expected, rtol=0, atol=1e-12)
+        # eval mode: the layer's own error is off, the block's applies
+        with apply_readout_error(layer.eval(), 0.05, 0.1):
+            torch.testing.assert_close(layer(x), expected, rtol=0, atol=1e-12)
 
     def test_the_layer_evolves_the_batch_at_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """One ``ρ(T)`` computation for the whole batch, in train and eval mode, and for ``qlayer``."""
+        """
+        One ``ρ(T)`` computation for the whole batch, in train and eval mode,
+        inside ``apply_readout_error`` and for ``qlayer``.
+        """
+        from hqnn_forge.noise import apply_readout_error
+
         layer = _batched_layer(BATCHED_CASES[1], readout_error=(0.05, 0.1))
         x = torch.randn(5, 3, dtype=F64, generator=torch.Generator().manual_seed(11))
         shapes = _record_evolutions(monkeypatch)
         layer.train()(x)
         layer.eval()(x)
+        with apply_readout_error(layer, 0.02, 0.03):
+            layer(x)
         layer.qlayer(x)
-        assert shapes == [(5, 3)] * 3
+        assert shapes == [(5, 3)] * 4
 
     def test_options_that_need_the_qnode_run_it_per_sample(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
-        Training noise in train mode, ``apply_depolarizing_noise`` and
-        ``apply_shots`` swap the QNode, which takes one sample at a time.  The
-        noisy outputs are checked against the batched exact ones: depolarising
-        at the end scales every ``⟨Z_i⟩`` by ``1 − 4p/3``.
+        Training noise in train mode (density and trajectories),
+        ``apply_depolarizing_noise`` and ``apply_shots`` swap the QNode, which
+        takes one sample at a time.  The noisy outputs are checked against the
+        batched exact ones: depolarising at the end scales every ``⟨Z_i⟩`` by
+        ``1 − 4p/3``.
         """
         from hqnn_forge.noise import apply_shots
 
@@ -538,6 +554,20 @@ class TestBatchedReadout:
         # Standard error sqrt((1 − ⟨Z⟩²)/S) <= 0.0071; five of them.
         assert bool(((sampled - exact).abs() < 0.036).all())
         assert not torch.equal(sampled, exact)
+        # trajectories: every sample's k = 2 draws, one row at a time
+        trajectories = _batched_layer(
+            BATCHED_CASES[1],
+            noise_level=p,
+            noise_position="end",
+            noise_method="trajectories",
+            noise_trajectories=2,
+        )
+        shapes.clear()
+        trajectories.train()(x)
+        assert shapes == [(3,)] * 8
+        shapes.clear()
+        torch.testing.assert_close(trajectories.eval()(x), exact, rtol=0, atol=1e-12)
+        assert shapes == [(4, 3)]
 
     def test_gamma_zero_keeps_the_broadcast_qnode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """
