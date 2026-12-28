@@ -139,7 +139,7 @@ from torch import nn
 
 from hqnn_forge._encoding_contract import EncodingLayer
 from hqnn_forge._resolve import require_prepare_inputs, resolve_encoding_layer
-from hqnn_forge.encoding.analog_rydberg import _SampleBySampleTorchLayer
+from hqnn_forge.encoding.analog_rydberg import _DephasedTorchLayer
 from hqnn_forge.noise import Position, _noisy_qnode, validate_noise
 
 __all__ = [
@@ -191,9 +191,10 @@ def _prepares_density_matrix(qlayer: qml.qnn.TorchLayer) -> bool:
 
     True for :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with
     ``gamma > 0``, whose circuit is one ``qml.QubitDensityMatrix`` on
-    ``default.mixed`` and whose ``qlayer`` runs a batch sample by sample.
+    ``default.mixed`` and takes one sample at a time (its ``qlayer`` reads a
+    batch from ``ρ(T)`` in torch, but the replay runs the circuit).
     """
-    return isinstance(qlayer, _SampleBySampleTorchLayer)
+    return isinstance(qlayer, _DephasedTorchLayer)
 
 
 def _refuse_mixed(qlayer: qml.qnn.TorchLayer, caller: str) -> None:
