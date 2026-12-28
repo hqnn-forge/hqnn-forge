@@ -1090,7 +1090,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agree with the replay to rounding (`1e-12` per entry in the tests), so kernels can differ
   in their last digits. The kernel of 562 rows on `A-hybrid`'s layer at `V/Ω = 1`,
   `γ/Ω = 0.1` takes 0.09 s instead of 1.4 s without a channel and 2.1 s with one (one
-  16-thread laptop) (#928)
+  16-thread laptop) (#928, #938)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
