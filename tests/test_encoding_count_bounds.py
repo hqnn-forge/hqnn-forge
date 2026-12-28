@@ -20,6 +20,12 @@ hold ``b`` bytes is held up to ``(2^63 − 1) // b``.
   batch in a train-mode forward.  Checked at that use, in
   ``run_with_training_noise``.
 
+#920 adds the lower end of ``n_layers``: a count that is not an integer, is a
+``bool`` or is below the least a layer takes (0, or 1 for re-uploading) is
+refused with a ``ValueError`` naming it, in the form ``shots`` and
+``noise_trajectories`` use, where torch failed in ``TorchLayer`` naming no
+argument.  Checked in ``validate_n_layers``, which every builder calls.
+
 Each class first checks the bound against torch, NumPy or lightning, then
 that the largest count accepted reaches them with exactly that size, then
 the full message for the smallest refused one and for every count that failed
@@ -220,6 +226,112 @@ class TestLayersBeyondWhatTorchHolds:
         message = layers_message("an int of 5001 digits")
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
             QuantumEncodingLayer(2, 10**5000, **EXACT)
+
+
+# ---------------------------------------------------------------------------
+# n_layers below its range or not an integer (#920)
+# ---------------------------------------------------------------------------
+
+
+def below_message(value: object, kind: str) -> str:
+    """The message a count of the wrong type or below its range gets, as ``shots``'s does."""
+    return f"n_layers must be a {kind} int; got {value}."
+
+
+#: The gate-model layers with the least ``n_layers`` each accepts, named as
+#: in the message: every re-uploading layer uploads at least once, and the
+#: single-upload layers take 0, the embedding alone (#920 leaves whether 0
+#: stays open).
+LEAST_LAYERS = [
+    pytest.param(QuantumEncodingLayer, "non-negative", id="angle"),
+    pytest.param(IQPEncodingLayer, "non-negative", id="iqp"),
+    pytest.param(
+        partial(AmplitudeEncodingLayer, n_features=3), "non-negative", id="amplitude-padded"
+    ),
+    pytest.param(DataReuploadingLayer, "positive", id="reuploading"),
+    pytest.param(
+        partial(DataReuploadingLayer, trainable_input_scaling=True),
+        "positive",
+        id="reuploading-scaled",
+    ),
+]
+
+#: The builders of the same circuits, which the layers call first.
+LEAST_LAYERS_BUILDERS = [
+    pytest.param(build_encoding_qnode, "non-negative", id="angle"),
+    pytest.param(build_iqp_qnode, "non-negative", id="iqp"),
+    pytest.param(build_amplitude_qnode, "non-negative", id="amplitude"),
+    pytest.param(build_data_reuploading_qnode, "positive", id="reuploading"),
+]
+
+#: Counts that are not integers: torch failed on each in ``TorchLayer`` with a
+#: ``TypeError`` naming no argument (``new() received an invalid combination
+#: of arguments - got (float, int, int)``).  ``False`` is 0 and ``True`` is 1,
+#: but a bool is a flag, not a count, as for ``shots`` and ``noise_trajectories``.
+NOT_INTEGERS = [
+    pytest.param(1.5, id="1.5"),
+    pytest.param(2.0, id="2.0"),
+    pytest.param(True, id="True"),
+    pytest.param(False, id="False"),
+    pytest.param("2", id="str"),
+    pytest.param(None, id="None"),
+    pytest.param(np.float64(2.0), id="np.float64(2.0)"),
+]
+
+
+def _below(kind: str) -> list[int]:
+    """Counts below the range: ``-1`` for the single-upload layers, also ``0`` for re-uploading."""
+    return [0, -1, -(2**70)] if kind == "positive" else [-1, -(2**70)]
+
+
+class TestLayersBelowTheRangeOrNotAnInteger:
+    @pytest.mark.parametrize(("factory", "kind"), LEAST_LAYERS)
+    @pytest.mark.parametrize("n_layers", NOT_INTEGERS)
+    def test_a_count_that_is_not_an_integer_is_refused_naming_n_layers(
+        self, factory: Any, kind: str, n_layers: Any
+    ) -> None:
+        with pytest.raises(ValueError) as refused:
+            factory(2, n_layers, **EXACT)
+        assert str(refused.value) == below_message(repr(n_layers), kind)
+
+    @pytest.mark.parametrize(("factory", "kind"), LEAST_LAYERS)
+    def test_a_count_below_the_range_is_refused_naming_n_layers(
+        self, factory: Any, kind: str
+    ) -> None:
+        for n_layers in _below(kind):
+            with pytest.raises(ValueError) as refused:
+                factory(2, n_layers, **EXACT)
+            assert str(refused.value) == below_message(repr(n_layers), kind)
+
+    @pytest.mark.parametrize(("builder", "kind"), LEAST_LAYERS_BUILDERS)
+    @pytest.mark.parametrize("n_layers", [1.5, True, None])
+    def test_the_builders_refuse_it_too(self, builder: Any, kind: str, n_layers: Any) -> None:
+        with pytest.raises(ValueError) as refused:
+            builder(n_qubits=2, n_layers=n_layers, **EXACT)
+        assert str(refused.value) == below_message(repr(n_layers), kind)
+        for below in _below(kind):
+            with pytest.raises(ValueError) as refused:
+                builder(n_qubits=2, n_layers=below, **EXACT)
+            assert str(refused.value) == below_message(repr(below), kind)
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        with pytest.raises(ValueError) as refused:
+            QuantumEncodingLayer(2, -(10**5000), **EXACT)
+        assert str(refused.value) == below_message("a negative int of 5001 digits", "non-negative")
+
+    @pytest.mark.parametrize(("factory", "kind"), LEAST_LAYERS)
+    @pytest.mark.parametrize("integer", [int, np.int64, np.uint8])
+    def test_python_and_numpy_integers_are_still_counts(
+        self, factory: Any, kind: str, integer: Any
+    ) -> None:
+        """A NumPy integer was accepted before #920 and gives the same layer as an ``int``."""
+        torch.manual_seed(0)
+        reference = factory(2, 2, **EXACT)
+        layer = factory(2, integer(2), **EXACT)
+        assert layer.qlayer.weights.shape == (2, 2, 3)
+        layer.load_state_dict(reference.state_dict())
+        x = torch.tensor([[0.4, -1.1, 0.7], [2.0, 0.3, -0.5]])[:, : reference.n_features]
+        assert torch.equal(layer(x), reference(x))
 
 
 # ---------------------------------------------------------------------------

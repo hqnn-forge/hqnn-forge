@@ -104,6 +104,7 @@ from hqnn_forge.encoding._common import (
     shots_repr,
     validate_circuit_options,
     validate_device_shots,
+    validate_n_layers,
     validate_seed,
     validate_shots,
     variational_weight_shape,
@@ -253,7 +254,8 @@ def build_data_reuploading_qnode(
     n_qubits:
         Number of qubits (= number of input features).
     n_layers:
-        Number of uploads, each followed by one entangling + rotation block.
+        Number of uploads, each followed by one entangling + rotation block:
+        an integer of at least 1.
     rotation:
         Pauli axis of the embedding rotations: ``"X"`` (default), ``"Y"``, ``"Z"``.
     device_name, diff_method:
@@ -268,7 +270,8 @@ def build_data_reuploading_qnode(
     Raises
     ------
     ValueError
-        If ``n_qubits < 2``, ``n_layers < 1``, ``rotation``, ``entangler`` or
+        If ``n_qubits < 2``, ``n_layers`` is not an integer ``≥ 1`` (or is a
+        ``bool``), ``rotation``, ``entangler`` or
         ``readout`` is not one of the values above, or ``rotation="Z"`` with
         ``n_layers=1`` (a lone ``RZ`` upload on ``|0⟩`` is a global phase, so
         the outputs would not depend on the inputs), or for an
@@ -278,8 +281,7 @@ def build_data_reuploading_qnode(
     """
     if n_qubits < 2:
         raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
-    if n_layers < 1:
-        raise ValueError(f"n_layers must be ≥ 1 (one upload per layer); got {n_layers}.")
+    validate_n_layers(n_layers, least=1)
     validate_circuit_options(
         n_qubits,
         entangler,
@@ -380,7 +382,9 @@ class DataReuploadingLayer(TrainingNoiseMixin, nn.Module):
         Number of qubits / input features.  Default: 8.
     n_layers:
         Number of uploads, each followed by one variational block of
-        ``entangler``.  Default: 2.  At most the bound of
+        ``entangler``.  Default: 2.  An integer (NumPy integers too) of at
+        least 1, one upload per layer; a ``bool`` or a value that is not an
+        integer is refused, naming ``n_layers``.  At most the bound of
         :func:`~hqnn_forge.encoding.angle_embedding.variational_weight_shape`,
         the most layers whose ``float64`` weights torch holds.
     rotation:

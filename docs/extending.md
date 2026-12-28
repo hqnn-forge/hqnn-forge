@@ -149,6 +149,9 @@ Beyond the protocol:
   - `validate_shots(shots, diff_method, n_qubits=n_qubits)` refuses a shot count the method
     cannot sample with, and one beyond the `(shots, n_qubits)` samples the simulators hold
     (#895).
+  - `validate_n_layers(n_layers, least=0)` (`least=1` for a layer that needs a block per
+    upload) refuses an `n_layers` that is not an integer, is a `bool` or is below `least`,
+    naming it; call it in the builder, before the QNode and the weights (#920).
 - **Name the angle tensor `weights`**, with dim 0 indexing layers. `gradient_variance` and the
   Fisher diagnostics find the rotation angles by that name (or as the only tensor), and the
   initialisers draw per layer along dim 0. Expose `n_layers` as an attribute. Set `n_outputs` to

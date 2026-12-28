@@ -1553,6 +1553,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(2^63 - 1) // b` for an input of `b` bytes, the most draws whose repeat of the input torch
   holds (also in `AnalogRydbergLayer`, and naming `n_trajectories` in
   `run_with_training_noise`) (#895, #921)
+- The same layers, and their `build_*_qnode` functions, refuse an `n_layers` that is not an
+  integer (`1.5`, `2.0`, `None`) or is a `bool` with a `ValueError` naming it, as `shots` and
+  `noise_trajectories` are refused, where torch's `TypeError` in `TorchLayer` named no
+  argument; `QuantumEncodingLayer`, `IQPEncodingLayer` and `AmplitudeEncodingLayer` refuse a
+  negative one the same way, where torch raised `RuntimeError: Trying to create tensor with
+  negative dimension`. `DataReuploadingLayer` words its refusal of `0` and below the same way
+  (`n_layers must be a positive int; got 0.`). NumPy integers are still accepted (#920)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
