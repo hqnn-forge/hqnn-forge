@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
@@ -884,7 +885,7 @@ class TestOverlapKernel:
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"shots": 0}, "shots must be a positive integer"),
+            ({"shots": 0}, "shots must be None or a positive int"),
             ({"project_psd": True, "Y": "same"}, "square matrix only"),
         ],
     )
@@ -902,6 +903,184 @@ class TestOverlapKernel:
         with apply_depolarizing_noise(layer, 0.1):
             with pytest.raises(RuntimeError, match="apply_depolarizing_noise"):
                 kernels.overlap_kernel_matrix(_angles(3), layer)
+
+
+def _most_shots(n_wires: int) -> int:
+    # The (shots, n_wires) int64 samples of a sampled run, which NumPy and
+    # std::vector hold up to 2^63 − 1 bytes of (validate_shots, #895).
+    return (2**63 - 1) // (8 * n_wires)
+
+
+def _shots_message(shots: int, n_wires: int) -> str:
+    return (
+        f"shots must be at most (2^63 - 1) // {8 * n_wires} = {_most_shots(n_wires)}, the most "
+        f"shots whose (shots, {n_wires}) int64 samples PennyLane's simulators hold; "
+        f"got {shots!r}."
+    )
+
+
+class _Reached(Exception):
+    """Raised in place of ``qml.execute``: the count got through to the device."""
+
+
+def _stop_at_execute(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
+    """Record the tapes and the device ``qml.execute`` gets, and run nothing."""
+    seen: list[tuple[Any, Any]] = []
+
+    def record(tapes, device, *args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append((list(tapes), device))
+        raise _Reached
+
+    monkeypatch.setattr(kernels.qml, "execute", record)
+    return seen
+
+
+def _overlap_layer(n_qubits: int) -> QuantumEncodingLayer:
+    torch.manual_seed(0)
+    return QuantumEncodingLayer(
+        n_qubits=n_qubits, n_layers=1, device_name="default.qubit", diff_method="backprop"
+    )
+
+
+class TestTheMostShots:
+    """
+    ``overlap_kernel_matrix`` holds ``shots`` to the bound of the layers
+    (#895, #934): ``(2^63 − 1) // (8 n)``, ``n`` the wires of the device the
+    compute-uncompute circuits run on.  The largest count accepted is shown
+    reaching ``qml.execute``, which is replaced so that nothing samples.
+    """
+
+    def test_the_bound_is_the_one_of_the_layers(self) -> None:
+        # Written out, so that a wrong formula in the helpers fails too.
+        assert _most_shots(2) == 576460752303423487 == 2**59 - 1
+        assert _most_shots(3) == 384307168202282325
+        assert _most_shots(5) == 230584300921369395
+
+    @pytest.mark.parametrize("n_qubits", [2, 3])
+    def test_the_most_shots_reach_the_default_device(
+        self, monkeypatch: pytest.MonkeyPatch, n_qubits: int
+    ) -> None:
+        seen = _stop_at_execute(monkeypatch)
+        most = _most_shots(n_qubits)
+        with pytest.raises(_Reached):
+            kernels.overlap_kernel_matrix(
+                torch.zeros(3, n_qubits), _overlap_layer(n_qubits), shots=most
+            )
+        [(tapes, device)] = seen
+        assert len(tapes) == 3
+        assert all(tape.shots.total_shots == most for tape in tapes)
+        assert all(len(tape.wires) == n_qubits for tape in tapes)
+        assert device.name == "default.qubit" and len(device.wires) == n_qubits
+
+    @pytest.mark.parametrize("n_qubits", [2, 3])
+    @pytest.mark.parametrize("beyond", [1, 10**30], ids=["most+1", "1e30"])
+    def test_one_more_is_refused_naming_shots(
+        self, monkeypatch: pytest.MonkeyPatch, n_qubits: int, beyond: int
+    ) -> None:
+        seen = _stop_at_execute(monkeypatch)
+        shots = _most_shots(n_qubits) + 1 if beyond == 1 else beyond
+        message = _shots_message(shots, n_qubits)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            kernels.overlap_kernel_matrix(
+                torch.zeros(3, n_qubits), _overlap_layer(n_qubits), shots=shots
+            )
+        assert seen == []
+
+    def test_the_rectangular_matrix_is_held_to_it_too(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen = _stop_at_execute(monkeypatch)
+        most = _most_shots(2)
+        layer = _overlap_layer(2)
+        with pytest.raises(_Reached):
+            kernels.overlap_kernel_matrix(torch.zeros(2, 2), layer, torch.ones(3, 2), shots=most)
+        message = _shots_message(most + 1, 2)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            kernels.overlap_kernel_matrix(
+                torch.zeros(2, 2), layer, torch.ones(3, 2), shots=most + 1
+            )
+        assert len(seen) == 1
+
+    def test_a_single_sample_is_held_to_it_although_no_circuit_runs(self) -> None:
+        # One sample is only the diagonal: refused all the same, as the layers
+        # refuse a count at construction whether or not they ever sample.
+        layer = _overlap_layer(2)
+        most = _most_shots(2)
+        assert kernels.overlap_kernel_matrix(torch.zeros(1, 2), layer, shots=most).tolist() == [
+            [1.0]
+        ]
+        message = _shots_message(most + 1, 2)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            kernels.overlap_kernel_matrix(torch.zeros(1, 2), layer, shots=most + 1)
+
+    def test_the_bound_counts_the_wires_of_a_given_device(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A two-qubit layer on a five-wire device: held to five wires, the
+        # most a simulator of that device samples, not to the layer's two.
+        device = qml.device("default.qubit", wires=5)
+        layer = _overlap_layer(2)
+        X = torch.zeros(2, 2)
+        seen = _stop_at_execute(monkeypatch)
+        most = _most_shots(5)
+        with pytest.raises(_Reached):
+            kernels.overlap_kernel_matrix(X, layer, shots=most, device=device)
+        [(tapes, run_on)] = seen
+        assert run_on is device and [tape.shots.total_shots for tape in tapes] == [most]
+        for shots in (most + 1, _most_shots(2)):
+            message = _shots_message(shots, 5)
+            with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+                kernels.overlap_kernel_matrix(X, layer, shots=shots, device=device)
+        assert len(seen) == 1
+
+    def test_a_device_without_wires_takes_the_layer_width(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Without wires the device simulates the circuit's, the layer's n_qubits.
+        device = qml.device("default.qubit")
+        assert device.wires is None
+        layer = _overlap_layer(3)
+        X = torch.zeros(2, 3)
+        seen = _stop_at_execute(monkeypatch)
+        most = _most_shots(3)
+        with pytest.raises(_Reached):
+            kernels.overlap_kernel_matrix(X, layer, shots=most, device=device)
+        message = _shots_message(most + 1, 3)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            kernels.overlap_kernel_matrix(X, layer, shots=most + 1, device=device)
+        assert len(seen) == 1
+
+    def test_a_wider_device_still_estimates_the_kernel(self) -> None:
+        # The circuits run on the layer's wires of the wider device; below the
+        # bound it gives the exact kernel, and with shots the sampled one.
+        layer = _overlap_layer(2)
+        X = torch.rand(4, 2, dtype=torch.float64)
+        exact = quantum_kernel_matrix(X, layer)
+        wide = kernels.overlap_kernel_matrix(X, layer, device=qml.device("default.qubit", wires=5))
+        torch.testing.assert_close(wide, exact, rtol=0, atol=1e-10)
+        sampled = kernels.overlap_kernel_matrix(
+            X, layer, shots=7, device=qml.device("default.qubit", wires=5, seed=0)
+        )
+        torch.testing.assert_close(sampled * 7, (sampled * 7).round(), rtol=0, atol=1e-9)
+
+    @pytest.mark.parametrize(
+        "shots",
+        [0, -1, True, False, 2.5, 100.0, np.int64(100), "100"],
+        ids=["zero", "negative", "True", "False", "float", "integral-float", "np.int64", "str"],
+    )
+    def test_anything_but_a_positive_int_is_refused_as_the_layers_refuse_it(
+        self, monkeypatch: pytest.MonkeyPatch, shots: Any
+    ) -> None:
+        # The layers' message (validate_shots), naming shots, where a bool,
+        # a float and a NumPy integer reached PennyLane before and got its
+        # TypeError or ValueError, which names no argument.
+        seen = _stop_at_execute(monkeypatch)
+        message = f"shots must be None or a positive int; got {shots!r}."
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            kernels.overlap_kernel_matrix(torch.zeros(3, 2), _overlap_layer(2), shots=shots)
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            QuantumEncodingLayer(2, 1, shots=shots, device_name="default.qubit")
+        assert seen == []
 
 
 class TestConstantKernelIsRefused:

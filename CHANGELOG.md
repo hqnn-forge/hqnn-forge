@@ -792,6 +792,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched to its live parameter count. A live count below the smallest control's (`n_in + 3`)
   gets width 1, larger than the model, as it already did for any model; the docs now say so
   and give the half-step bound only above `(n_in + 4)/2` (#922, #931)
+- `classical_baseline(model)` warns (`RuntimeWarning`) when its control is more than half a
+  width step larger than the model's live count, which happens exactly below a live count of
+  `(n_input_features + 4)/2`, and names both counts and the smallest control's. Models there got
+  that control silently before, such as the fully quantum model on one `hardware_efficient`
+  layer, or a serial hybrid without encoder on one such layer from 3 qubits. The records and CSV
+  of `run_benchmark` gain an `n_live_parameters` column after `n_parameters`, the count the
+  control was matched to, so the two rows of a dataset show the gap (#930, #939)
 
 ### Changed
 - **`n_layers=0` is no longer accepted** by `QuantumEncodingLayer`, `IQPEncodingLayer`,
@@ -1082,6 +1089,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged bit for bit. One epoch of the final fit of `A-hybrid` at `V/Ω = 1`, `γ/Ω = 0.1`
   in `examples/benchmark_rydberg_features.py` takes 0.59 s instead of 6.2 s on the positive
   control and 5.1 s instead of 66 s on Iranian Churn (one 16-thread laptop) (#925, #929)
+- `quantum_kernel_matrix` and `encoded_density_matrices` compute the density matrices of
+  `AnalogRydbergLayer` with `gamma > 0` for the whole input (or each `batch_size` slice) in
+  torch, at `noise_level = 0` and at `noise_position` `"end"` and `"all"`, instead of
+  replaying its `default.mixed` circuit one row at a time; `"cz"` still raises, and a QNode
+  swapped into the layer is still replayed row by row. States, kernels and their gradients
+  agree with the replay to rounding (`1e-12` per entry in the tests), so kernels can differ
+  in their last digits. The kernel of 562 rows on `A-hybrid`'s layer at `V/Ω = 1`,
+  `γ/Ω = 0.1` takes 0.09 s instead of 1.4 s without a channel and 2.1 s with one (one
+  16-thread laptop) (#928, #938)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
@@ -1597,6 +1613,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where NumPy's `OverflowError` named no argument and `lightning.qubit` could crash the
   process; a model without a quantum layer now gets `shot_sweep`'s `TypeError` for any
   non-empty sweep, where one of finite counts only got `apply_shots`'s (#919, #935)
+- `overlap_kernel_matrix` refuses a shot count above `(2^63 - 1) // (8 n)`, `n` the layer's
+  `n_qubits` on the default device or the wires of a given `device`, with the same
+  `ValueError` naming `shots` as the layers' own (#895), before any circuit runs, where
+  NumPy's `OverflowError` or `MemoryError` named no argument. A `bool`, a `float` or a NumPy
+  integer now gets the layers' `ValueError` naming `shots` too, where PennyLane's `TypeError`
+  or `ValueError` named no argument; the message for a count below 1 is now the layers' own
+  (#934, #940)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
