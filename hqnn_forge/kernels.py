@@ -139,6 +139,7 @@ from torch import nn
 
 from hqnn_forge._encoding_contract import EncodingLayer
 from hqnn_forge._resolve import require_prepare_inputs, resolve_encoding_layer
+from hqnn_forge.encoding._common import validate_shots
 from hqnn_forge.encoding.analog_rydberg import _DephasedTorchLayer
 from hqnn_forge.noise import Position, _noisy_qnode, validate_noise
 
@@ -761,7 +762,20 @@ def overlap_kernel_matrix(
         Samples per circuit.  ``None`` (default) gives the exact probability,
         which agrees with :func:`quantum_kernel_matrix` to rounding; with
         shots each entry is a binomial estimate with standard error
-        ``sqrt(k(1-k)/shots)``.
+        ``sqrt(k(1-k)/shots)``.  A positive ``int`` (not a ``bool``), at
+        most ``(2^63 − 1) // (8 n)``, the bound of the layers' own ``shots``
+        (see ``validate_shots`` in ``hqnn_forge.encoding._common``, #895): a
+        sampled run keeps ``(shots, n)`` 8-byte samples, and NumPy and
+        lightning's ``std::vector`` hold at most ``2^63 − 1`` bytes.  ``n``
+        counts the wires of the device the circuits run on.  On the default
+        device that is the layer's ``n_qubits``, the wires it is built on.
+        With ``device`` it is the device's wires, since some simulators sample
+        every wire of the device and not only the circuit's
+        (``lightning.kokkos``, ``lightning.gpu``, and ``lightning.qubit`` with
+        ``mcmc=True``; ``default.qubit`` and ``lightning.qubit`` otherwise
+        sample the circuit's).  A ``device`` built without wires simulates
+        the circuit's, so ``n`` is the layer's ``n_qubits`` then.
+        Above the bound the run failed naming no argument (#934).
     seed:
         Seed of the sampling on the default device; ignored with ``device``.
     device:
@@ -782,16 +796,21 @@ def overlap_kernel_matrix(
     ------
     TypeError, ValueError, RuntimeError
         As :func:`quantum_kernel_matrix`; also ``ValueError`` for
-        ``shots < 1``, ``project_psd`` with ``Y``, or
+        ``shots`` that is not ``None`` or a positive ``int`` or is above the
+        bound, ``project_psd`` with ``Y``, or
         :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0``,
         whose circuit has no unitary to invert.
     """
-    if shots is not None and shots < 1:
-        raise ValueError(f"shots must be a positive integer or None; got {shots}.")
+    # The circuits run without a gradient, so no diff_method rules shots out;
+    # parameter-shift is one that takes them.  The type is checked first, as
+    # before, and the bound once the wires are known.
+    validate_shots(shots, "parameter-shift")
     if project_psd and Y is not None:
         raise ValueError("project_psd applies to the square matrix only; pass Y=None.")
     encoder = _resolve_layer(layer, "overlap_kernel_matrix")
     qlayer, n_qubits = encoder.qlayer, encoder.n_qubits
+    wires = None if device is None else device.wires
+    validate_shots(shots, "parameter-shift", n_qubits=n_qubits if wires is None else len(wires))
     _refuse_mixed(qlayer, "overlap_kernel_matrix")
     prepared_x = _prepare(X, encoder, "X")
     prepared_y = None if Y is None else _prepare(Y, encoder, "Y")
