@@ -151,7 +151,8 @@ Beyond the protocol:
     (#895).
   - `validate_n_layers(n_layers)` refuses an `n_layers` that is not an integer, is a `bool`
     or is below 1, naming it; call it in the builder, before the QNode and the weights
-    (#920).
+    (#920). For another count of the circuit, such as the IQP layer's `n_repeats`,
+    `validate_positive_int(value, name)` makes the same check with the same message (#933).
 - **Name the angle tensor `weights`**, with dim 0 indexing layers. `gradient_variance` and the
   Fisher diagnostics find the rotation angles by that name (or as the only tensor), and the
   initialisers draw per layer along dim 0. Expose `n_layers` as an attribute. Set `n_outputs` to

@@ -54,6 +54,7 @@ from hqnn_forge.encoding._common import (
     validate_circuit_options,
     validate_device_shots,
     validate_n_layers,
+    validate_positive_int,
     validate_seed,
     validate_shots,
     variational_weight_shape,
@@ -174,13 +175,15 @@ def build_iqp_qnode(
     """
     Build and return a PennyLane QNode for the IQP feature map.
 
-    ``n_layers`` is an integer of at least 1, as for
+    ``n_layers`` and ``n_repeats`` are integers of at least 1, as for
     :class:`~hqnn_forge.encoding.IQPEncodingLayer`; anything else raises a
-    ``ValueError`` naming it, as ``n_qubits < 2`` does.
+    ``ValueError`` naming the argument, as ``n_qubits < 2`` does, before the
+    device or the circuit is made.
     """
     if n_qubits < 2:
         raise ValueError(f"n_qubits must be ≥ 2; got {n_qubits}.")
     validate_n_layers(n_layers)
+    validate_positive_int(n_repeats, "n_repeats")
 
     device_name, diff_method = resolve_backend(device_name, diff_method, n_qubits, shots=shots)
     validate_shots(shots, diff_method, n_qubits=n_qubits)
@@ -230,7 +233,11 @@ class IQPEncodingLayer(TrainingNoiseMixin, nn.Module):
     a ``bool`` or a value that is not an integer is refused, naming
     ``n_layers``.  At 0 (``n_repeats=1``) only ``D(x) H^{⊗n} |0…0⟩`` would
     be measured, with ``D(x)`` diagonal, so every ``⟨Z_i⟩`` would be 0
-    whatever the input.
+    whatever the input.  ``n_repeats``, the number of times the embedding is
+    applied, is an integer (NumPy integers too) of at least 1 as well; 0, a
+    ``bool`` or a value that is not an integer is refused, naming
+    ``n_repeats``.  At 0 no input would enter the circuit, so the layer could
+    not depend on it.
     """
 
     def __init__(
