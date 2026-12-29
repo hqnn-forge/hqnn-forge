@@ -32,6 +32,12 @@ from hqnn_forge.preprocessing import standardise_features
 
 N_SPLITS = 4
 
+#: The start of ``classical_baseline``'s warning for a control more than half a
+#: width step larger than the hybrid (#930).  An error in this module, so only the
+#: test that asks for it (pytest.warns) may build such a control.
+OVERSIZED = "classical_baseline built a control with"
+pytestmark = pytest.mark.filterwarnings(f"error:{OVERSIZED}:RuntimeWarning")
+
 
 def _hybrid(n_input_features: int) -> nn.Module:
     # 2 x 1 is too small for the restricted-variance init to restrict anything
@@ -133,6 +139,60 @@ class TestSameFoldsForBoth:
         # classical_baseline's bound: within half a width step of the hybrid.
         n_in = 4
         assert abs(hybrid["n_parameters"] - control["n_parameters"]) <= (n_in + 2) / 2
+
+    def test_records_the_live_counts(self) -> None:
+        """
+        #930: ``n_live_parameters`` is the count the control was matched to.
+        ``_hybrid(4)`` holds ``Linear(4 → 2)`` (10), one ring layer of ``Rot`` on 2
+        qubits (6) and ``Linear(2 → 1)`` (3): 19.  Before a ⟨Z_i⟩ readout the
+        CNOTs map Z strings to Z strings, so each last-layer ``ω`` (an RZ) is
+        inert: 17 live.  ``(n_in + 2) h + 1 = 6h + 1`` is closest to 17 at h = 3
+        (19, 2 above; h = 2 gives 13, 4 below).
+        """
+        hybrid, control = _run({"a": _data()}).records
+        assert (hybrid["n_parameters"], hybrid["n_live_parameters"]) == (19, 17)
+        assert (control["n_parameters"], control["n_live_parameters"]) == (19, 19)
+
+    def test_a_control_beyond_half_a_step_warns_and_shows_in_the_records(
+        self, tmp_path: Path
+    ) -> None:
+        """
+        #930: one ``hardware_efficient`` layer on the 4 features, no encoder,
+        ⟨Z_0⟩ = cos x_0 cos θ_0 (``tests/test_fully_quantum_classifier.py``):
+        4 RY angles and the ``Linear(1 → 1)`` head make 6, of which θ_0 and the
+        head's 2 are live.  3 is below (n_in + 4)/2 = 4, so the control is the
+        smallest, ``n_in + 3 = 7``, 4 more than the model and beyond half a step
+        (3).  The CSV carries both live counts.
+        """
+
+        def small(n_input_features: int) -> nn.Module:
+            return HybridBinaryClassifier(
+                n_input_features,
+                n_input_features,
+                1,
+                entangler="hardware_efficient",
+                use_classical_encoder=False,
+                readout="first",
+                device_name="default.qubit",
+                diff_method="backprop",
+                init_strategy="normal",
+            )
+
+        with pytest.warns(RuntimeWarning, match=OVERSIZED + " 7 parameters against .* 3 live"):
+            result = run_benchmark(
+                {"a": _data()}, small, n_splits=2, max_epochs=1, smote_kwargs={"k_neighbors": 3}
+            )
+        hybrid, control = result.records
+        assert (hybrid["n_parameters"], hybrid["n_live_parameters"]) == (6, 3)
+        assert (control["n_parameters"], control["n_live_parameters"]) == (7, 7)
+        path = tmp_path / "benchmark.csv"
+        write_csv(result.records, path)
+        with path.open(newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        assert [(r["n_parameters"], r["n_live_parameters"]) for r in rows] == [
+            ("6", "3"),
+            ("7", "7"),
+        ]
 
     def test_folds_partition_the_rows(self) -> None:
         X, y = _data()

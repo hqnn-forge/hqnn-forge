@@ -72,16 +72,35 @@ a mixed state ``ρ(x)`` even without ``noise_level``: its circuit is one
 sample at a time (#710).  There is no state vector, so
 :func:`quantum_kernel_matrix` gives the Hilbert–Schmidt kernel
 ``Tr[ρ(x) ρ(y)]`` of these states at every ``noise_level``, its diagonal the
-purity ``Tr[ρ(x)²]``, and :func:`encoded_density_matrices` returns them,
-replayed one sample at a time.  At ``gamma → 0`` ``ρ(x)`` tends to
-``|Φ(x)⟩⟨Φ(x)|`` and the kernel to the fidelity kernel of the unitary layer.
-With ``noise_level > 0`` the channels act as in the layer's own noise: at
-``"end"`` once on ``ρ(T)``, at ``"all"`` on every atom after every pulse
-segment, applied to ρ in torch between the segments (#717; see
-:mod:`hqnn_forge.noise`, *Circuits without gates between segments*), and
-``"cz"`` raises, as the circuit has no CZ.  :func:`encoded_states` and
+purity ``Tr[ρ(x)²]``, and :func:`encoded_density_matrices` returns them.
+At ``gamma → 0`` ``ρ(x)`` tends to ``|Φ(x)⟩⟨Φ(x)|`` and the kernel to the
+fidelity kernel of the unitary layer.  With ``noise_level > 0`` the
+channels act as in the layer's own noise: at ``"end"`` once on every atom
+of ``ρ(T)``, at ``"all"`` on every atom after every pulse segment, applied
+to ρ in torch between the segments (#717; see :mod:`hqnn_forge.noise`,
+*Circuits without gates between segments*), and ``"cz"`` raises, as the
+circuit has no CZ.  :func:`encoded_states` and
 :func:`overlap_kernel_matrix` need a pure state or a unitary to invert, and
 refuse the layer (#711).
+
+The circuit takes one sample at a time (``default.mixed`` does not
+broadcast its density-matrix preparation), but it adds nothing to the
+``ρ(T)`` it prepares, which is computed in torch for any batch.  So the
+kernels do not replay it: at ``noise_level = 0`` and at ``"end"`` and
+``"all"``, with ``differentiable=True`` or not, they compute ``ρ(x)`` for
+all of ``X`` and ``Y`` at once (or ``batch_size`` rows at a time) with the
+function the circuit calls, and at ``"end"`` apply the depolarising
+channel's Kraus map to every atom of the result (#928; derived term by term
+in ``_dephased_density_matrices``).  The result equals the replay of one
+circuit per row to rounding, ``1e-12`` in every entry of ρ and of the
+kernel in the tests, so a kernel computed before #928 can differ from one
+computed after it in its last digits.  The whole batch's ρ and propagators
+are held at once, ``batch · 4^N`` ``complex128`` entries per matrix, where
+the replay held one row's at a time without gradients; ``batch_size``
+bounds that.  A QNode swapped into the layer's ``qlayer`` (inside
+:func:`~hqnn_forge.noise.apply_depolarizing_noise` or
+:func:`~hqnn_forge.noise.apply_shots`) is still replayed, one row at a
+time, as is ``"cz"`` with ``noise_level > 0``, which raises there.
 
 Scaling: O(M²) against the VQC
 ------------------------------
@@ -141,7 +160,13 @@ from hqnn_forge._encoding_contract import EncodingLayer
 from hqnn_forge._resolve import require_prepare_inputs, resolve_encoding_layer
 from hqnn_forge.encoding._common import validate_shots
 from hqnn_forge.encoding.analog_rydberg import _DephasedTorchLayer
-from hqnn_forge.noise import Position, _noisy_qnode, validate_noise
+from hqnn_forge.noise import (
+    CHANNELS,
+    Position,
+    _kraus_map_on_every_wire,
+    _noisy_qnode,
+    validate_noise,
+)
 
 __all__ = [
     "encoded_density_matrices",
@@ -193,7 +218,8 @@ def _prepares_density_matrix(qlayer: qml.qnn.TorchLayer) -> bool:
     True for :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with
     ``gamma > 0``, whose circuit is one ``qml.QubitDensityMatrix`` on
     ``default.mixed`` and takes one sample at a time (its ``qlayer`` reads a
-    batch from ``ρ(T)`` in torch, but the replay runs the circuit).
+    batch from ``ρ(T)`` in torch, and so do the kernels while it holds its
+    own QNode: :func:`_density_in_torch`).
     """
     return isinstance(qlayer, _DephasedTorchLayer)
 
@@ -862,6 +888,87 @@ def nearest_psd(K: torch.Tensor) -> torch.Tensor:
 # ---------------------------------------------------------------------------
 
 
+def _density_in_torch(
+    qlayer: qml.qnn.TorchLayer, noise_level: float, noise_position: Position
+) -> bool:
+    """
+    Whether :func:`_simulate_density` computes ``ρ(x)`` in torch, for the whole batch at once.
+
+    True for :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with
+    ``gamma > 0`` while its ``qlayer`` holds the QNode it was built with, at
+    ``noise_level = 0`` and at ``"end"`` and ``"all"``
+    (:func:`_dephased_density_matrices`).  ``"cz"`` with ``noise_level > 0``
+    is replayed, and raises there, as the pulse has no CZ; so is a QNode
+    swapped in (inside :func:`~hqnn_forge.noise.apply_depolarizing_noise`
+    or :func:`~hqnn_forge.noise.apply_shots`), whose circuit is the one the
+    replay reads.
+    """
+    return (
+        isinstance(qlayer, _DephasedTorchLayer)
+        and qlayer.runs_own_qnode()
+        and (noise_level == 0.0 or noise_position in ("all", "end"))
+    )
+
+
+def _dephased_density_matrices(
+    prepared: torch.Tensor,
+    qlayer: _DephasedTorchLayer,
+    noise_level: float,
+    noise_position: Position,
+    differentiable: bool,
+) -> torch.Tensor:
+    """
+    ``ρ(x)`` of the dephased analog layer for every row of ``prepared`` at once, in torch.
+
+    The replay runs, for each row ``x``, the tape of the layer's circuit on
+    ``default.mixed`` with ``qml.density_matrix`` as its measurement.  That
+    circuit is one ``qml.QubitDensityMatrix(ρ(T))``, and ``ρ(T)`` is computed
+    in torch inside it by ``_final_density_matrix`` (*Dephasing during the
+    pulse* in :mod:`hqnn_forge.encoding.analog_rydberg`), which takes any
+    batch ``(*batch, N)``.  So, term by term:
+
+    * ``noise_level = 0``: the tape is the preparation alone and the
+      measurement returns the prepared matrix, ``ρ(x) = ρ(T)(x)``.
+    * ``"all"``: the noisy circuit is the layer's own, built by
+      ``_noisy_qnode`` through the circuit function's
+      ``_hqnn_channel_after_segments``; it calls ``_final_density_matrix``
+      with the depolarising channel's Kraus operators, applied to every atom
+      after every segment::
+
+          ρ_(k+1) = D^{⊗N}( evolve(H_k(x), τ, gamma=γ, n_steps=n, rho0=ρ_k) ),
+          ρ(x) = ρ_K
+
+      and the same call with the same operators is made here.
+    * ``"end"``: ``qml.noise.insert`` puts ``DepolarizingChannel(p)`` on
+      every wire after the preparation, so ``ρ(x) = D^{⊗N}(ρ(T)(x))`` with::
+
+          D(ρ) = Σ_j K_j ρ K_j†,
+          K_j ∈ {√(1 − p) I, √(p/3) X, √(p/3) Y, √(p/3) Z}
+
+      ``p`` dimensionless, ``|0⟩ = |g⟩`` first: the Kraus operators of
+      ``qml.DepolarizingChannel``, which ``CHANNELS["depolarizing"]`` holds
+      (*Kraus operators* in :mod:`hqnn_forge.noise`).  ``D`` acts on atom
+      ``i``'s tensor factor, atom ``i`` on wire ``i``, the most significant
+      bit of a basis index for atom 0 (``_kraus_map_on_every_wire``); the
+      maps on different atoms commute, so their order does not matter.
+
+    The weights are taken in ``float64`` and, unless ``differentiable``,
+    detached, as in the replay; ``prepared`` is detached already
+    (:func:`_prepare`).  The batch goes through ``evolve``'s linear algebra
+    as one tensor instead of row by row, so the result equals the replay's to
+    rounding, not bit for bit (``1e-12`` in every entry in the tests, and
+    ``rtol=1e-10`` for the gradients of a kernel).
+    """
+    raw = qlayer.qnode_weights["weights"]
+    weights = (raw if differentiable else raw.detach()).to(torch.float64)
+    if noise_level == 0.0:
+        return qlayer.final_density_matrix(prepared, weights)
+    operators = CHANNELS["depolarizing"].operators(noise_level)
+    if noise_position == "all":
+        return qlayer.final_density_matrix(prepared, weights, operators)
+    return _kraus_map_on_every_wire(qlayer.final_density_matrix(prepared, weights), operators)
+
+
 def _simulate_density(
     prepared: torch.Tensor,
     qlayer: qml.qnn.TorchLayer,
@@ -875,7 +982,10 @@ def _simulate_density(
     Density matrices of the layer's circuit with depolarising channels inserted.
 
     ``batch_size`` works as in :func:`_simulate`: batches are written into
-    one preallocated output rather than joined with ``torch.cat``.
+    one preallocated output rather than joined with ``torch.cat``.  The
+    dephased analog layer's are computed in torch for the whole batch where
+    :func:`_density_in_torch` says so, and its circuit is replayed one row
+    at a time otherwise.
     """
     n_rows = prepared.shape[0]
     dim = 2**n_qubits
@@ -887,6 +997,10 @@ def _simulate_density(
                 prepared[start:stop], qlayer, n_qubits, noise_level, noise_position, differentiable
             )
         return rho
+    if _density_in_torch(qlayer, noise_level, noise_position):
+        return _dephased_density_matrices(
+            prepared, qlayer, noise_level, noise_position, differentiable
+        )
     weights = {
         name: (p if differentiable else p.detach()).to(torch.float64)
         for name, p in qlayer.qnode_weights.items()
@@ -900,7 +1014,8 @@ def _simulate_density(
     else:
         qnode, level = qlayer.qnode, 0
     # A circuit that prepares one density matrix per sample (the dephased
-    # analog layer) cannot be broadcast: one tape per row, run together.
+    # analog layer with a QNode swapped in) cannot be broadcast: one tape per
+    # row, run together.
     rows = list(prepared) if _prepares_density_matrix(qlayer) else [prepared]
     measurement = qml.density_matrix(wires=range(n_qubits))
     tapes = [
@@ -933,8 +1048,9 @@ def encoded_density_matrices(
     with ``DepolarizingChannel(noise_level)`` inserted at ``noise_position``
     as :mod:`hqnn_forge.noise` does for the models; see "Under depolarising
     noise" in the module docstring.  For
-    :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0`` it
-    is replayed one sample at a time, and at ``noise_level = 0`` the result
+    :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0`` the
+    states are computed in torch for the whole batch instead (or
+    ``batch_size`` rows at a time), and at ``noise_level = 0`` the result
     is the layer's :meth:`~hqnn_forge.encoding.AnalogRydbergLayer.density_matrices`
     (see "The dephased analog layer" in the module docstring).
 
