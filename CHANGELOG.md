@@ -1607,6 +1607,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where NumPy's `OverflowError` named no argument and `lightning.qubit` could crash the
   process; a model without a quantum layer now gets `shot_sweep`'s `TypeError` for any
   non-empty sweep, where one of finite counts only got `apply_shots`'s (#919, #935)
+- `overlap_kernel_matrix` refuses a shot count above `(2^63 - 1) // (8 n)`, `n` the layer's
+  `n_qubits` on the default device or the wires of a given `device`, with the same
+  `ValueError` naming `shots` as the layers' own (#895), before any circuit runs, where
+  NumPy's `OverflowError` or `MemoryError` named no argument. A `bool`, a `float` or a NumPy
+  integer now gets the layers' `ValueError` naming `shots` too, where PennyLane's `TypeError`
+  or `ValueError` named no argument; the message for a count below 1 is now the layers' own
+  (#934, #940)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
