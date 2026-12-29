@@ -798,7 +798,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that control silently before, such as the fully quantum model on one `hardware_efficient`
   layer, or a serial hybrid without encoder on one such layer from 3 qubits. The records and CSV
   of `run_benchmark` gain an `n_live_parameters` column after `n_parameters`, the count the
-  control was matched to, so the two rows of a dataset show the gap (#930, #PR)
+  control was matched to, so the two rows of a dataset show the gap (#930, #939)
 
 ### Changed
 - **`n_layers=0` is no longer accepted** by `QuantumEncodingLayer`, `IQPEncodingLayer`,
