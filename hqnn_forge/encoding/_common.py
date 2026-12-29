@@ -594,6 +594,23 @@ def _stacklevel_outside_package() -> int:
 SHOT_FREE_METHODS = ("adjoint", "backprop", "finite-diff")
 
 
+def validate_positive_int(value: object, name: str) -> None:
+    """
+    Raise ``ValueError`` naming ``name`` unless ``value`` is an integer of at least 1.
+
+    The lower end of a count of a gate-model encoding layer: ``n_layers``
+    (:func:`validate_n_layers`) and the IQP layer's ``n_repeats`` (#933).  A
+    Python or NumPy integer (``numbers.Integral``) is a count; a ``bool`` is a
+    flag, not a count, and is refused, as for ``shots`` and
+    ``noise_trajectories``, whose message this one follows:
+    ``n_repeats must be a positive int; got 0.``  A value is shown by its
+    ``repr``, or by its number of digits where it is too long to write out
+    (:func:`~hqnn_forge.rydberg.register._shown`).
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
+        raise ValueError(f"{name} must be a positive int; got {_shown(value)}.")
+
+
 def validate_n_layers(n_layers: int) -> None:
     """
     Raise ``ValueError`` unless ``n_layers`` is an integer of at least 1.
@@ -614,10 +631,10 @@ def validate_n_layers(n_layers: int) -> None:
     Before this check torch refused a float, a ``bool`` or ``None`` in
     ``TorchLayer`` with a ``TypeError`` naming no argument, and a negative count
     with ``Trying to create tensor with negative dimension``.  The upper end is
-    :func:`variational_weight_shape`'s.
+    :func:`variational_weight_shape`'s.  The check is
+    :func:`validate_positive_int`'s.
     """
-    if isinstance(n_layers, bool) or not isinstance(n_layers, numbers.Integral) or n_layers < 1:
-        raise ValueError(f"n_layers must be a positive int; got {_shown(n_layers)}.")
+    validate_positive_int(n_layers, "n_layers")
 
 
 def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None = None) -> None:

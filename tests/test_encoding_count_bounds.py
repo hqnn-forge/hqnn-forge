@@ -26,6 +26,10 @@ refused with a ``ValueError`` naming it, in the form ``shots`` and
 ``noise_trajectories`` use, where torch failed in ``TorchLayer`` naming no
 argument.  Checked in ``validate_n_layers``, which every builder calls.
 
+#933 does the same for the IQP layer's ``n_repeats``, the number of
+embeddings, in ``build_iqp_qnode``: it reached ``range(n_repeats)``
+unchecked, and at 0 no input entered the circuit.
+
 Each class first checks the bound against torch, NumPy or lightning, then
 that the largest count accepted reaches them with exactly that size, then
 the full message for the smallest refused one and for every count that failed
@@ -342,6 +346,127 @@ class TestLayersBelowTheRangeOrNotAnInteger:
         layer.load_state_dict(reference.state_dict())
         x = torch.tensor([[0.4, -1.1, 0.7], [2.0, 0.3, -0.5]])[:, : reference.n_features]
         assert torch.equal(layer(x), reference(x))
+
+
+# ---------------------------------------------------------------------------
+# n_repeats of the IQP layer below its range or not an integer (#933)
+# ---------------------------------------------------------------------------
+
+
+def repeats_message(value: object) -> str:
+    """The message ``n_repeats`` gets, in the form of ``n_layers``'s and ``shots``'s."""
+    return f"n_repeats must be a positive int; got {value}."
+
+
+#: The two entry points: the layer, and the builder it calls first.
+IQP_REPEATS = [
+    pytest.param(
+        lambda n_repeats: IQPEncodingLayer(2, 1, n_repeats=n_repeats, **EXACT), id="layer"
+    ),
+    pytest.param(
+        lambda n_repeats: build_iqp_qnode(n_qubits=2, n_layers=1, n_repeats=n_repeats, **EXACT),
+        id="builder",
+    ),
+]
+
+
+class TestRepeatsBelowTheRangeOrNotAnInteger:
+    """
+    ``n_repeats``, the number of IQP embeddings, reached ``range(n_repeats)``
+    unchecked: a float raised ``TypeError: 'float' object cannot be
+    interpreted as an integer``, a ``bool`` was taken as 1 or 0, and at 0 or
+    below no input entered the circuit, noticed only at the first forward
+    (``RuntimeError: shape '[3, -1]' is invalid for input of size 1``).
+    """
+
+    @pytest.mark.parametrize("build", IQP_REPEATS)
+    @pytest.mark.parametrize("n_repeats", NOT_INTEGERS)
+    def test_a_count_that_is_not_an_integer_is_refused_naming_n_repeats(
+        self, build: Any, n_repeats: Any
+    ) -> None:
+        with pytest.raises(ValueError) as refused:
+            build(n_repeats)
+        assert str(refused.value) == repeats_message(repr(n_repeats))
+
+    @pytest.mark.parametrize("build", IQP_REPEATS)
+    @pytest.mark.parametrize("n_repeats", BELOW)
+    def test_a_count_below_1_is_refused_naming_n_repeats(self, build: Any, n_repeats: Any) -> None:
+        with pytest.raises(ValueError) as refused:
+            build(n_repeats)
+        assert str(refused.value) == repeats_message(repr(n_repeats))
+
+    @pytest.mark.parametrize(
+        ("n_repeats", "message"),
+        [
+            (1.5, "n_repeats must be a positive int; got 1.5."),
+            (True, "n_repeats must be a positive int; got True."),
+            (0, "n_repeats must be a positive int; got 0."),
+            (-1, "n_repeats must be a positive int; got -1."),
+            (np.int64(0), "n_repeats must be a positive int; got np.int64(0)."),
+        ],
+    )
+    def test_the_issues_cases_written_out(self, n_repeats: Any, message: str) -> None:
+        """The issue's cases, the messages written out rather than built from ``repr``."""
+        with pytest.raises(ValueError) as refused:
+            IQPEncodingLayer(2, 1, n_repeats=n_repeats, **EXACT)
+        assert str(refused.value) == message
+
+    def test_a_count_too_long_to_write_out_is_named_by_its_digits(self) -> None:
+        with pytest.raises(ValueError) as refused:
+            IQPEncodingLayer(2, 1, n_repeats=-(10**5000), **EXACT)
+        assert str(refused.value) == repeats_message("a negative int of 5001 digits")
+
+    @pytest.mark.parametrize("build", IQP_REPEATS)
+    def test_it_is_refused_before_the_circuit_is_made(
+        self, build: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def made(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("the circuit was made before n_repeats was checked")
+
+        monkeypatch.setattr("hqnn_forge.encoding.iqp_embedding._make_iqp_embedding_circuit", made)
+        monkeypatch.setattr("hqnn_forge.encoding.iqp_embedding.resolve_device", made)
+        with pytest.raises(ValueError) as refused:
+            build(0)
+        assert str(refused.value) == repeats_message("0")
+
+    @pytest.mark.parametrize("integer", [int, np.int64, np.uint8])
+    def test_python_and_numpy_integers_build_the_same_layer(self, integer: Any) -> None:
+        """
+        A NumPy integer is a count, as for ``n_layers``: the layer it builds
+        has the same parameters and outputs as with the ``int``, at the same
+        seed, and they are those of two embeddings, not one.
+        """
+        x = torch.tensor([[0.4, -1.1, 0.7], [2.0, 0.3, -0.5]])
+        torch.manual_seed(0)
+        reference = IQPEncodingLayer(3, 1, n_repeats=2, **EXACT)
+        torch.manual_seed(0)
+        layer = IQPEncodingLayer(3, 1, n_repeats=integer(2), **EXACT)
+        torch.manual_seed(0)
+        once = IQPEncodingLayer(3, 1, n_repeats=1, **EXACT)
+
+        shapes = {name: p.shape for name, p in layer.named_parameters()}
+        assert shapes == {name: p.shape for name, p in reference.named_parameters()}
+        assert shapes == {"qlayer.weights": torch.Size([1, 3, 3])}
+        assert torch.equal(layer.qlayer.weights, reference.qlayer.weights)
+        assert torch.equal(layer.qlayer.weights, once.qlayer.weights)
+        with torch.no_grad():
+            outputs, expected, single = layer(x), reference(x), once(x)
+        assert outputs.shape == (2, 3)
+        assert torch.equal(outputs, expected)
+        assert not torch.allclose(outputs, single, atol=1e-3)
+
+    @pytest.mark.parametrize("integer", [np.int64, np.uint8])
+    def test_the_builder_takes_a_numpy_integer_as_the_count(self, integer: Any) -> None:
+        x = torch.tensor([0.4, -1.1, 0.7], dtype=F64)
+        weights = torch.tensor([[[0.3, -0.8, 1.2], [0.5, 0.1, -0.4], [-1.0, 0.9, 0.2]]], dtype=F64)
+        build = partial(build_iqp_qnode, n_qubits=3, n_layers=1, **EXACT)
+        expected = torch.stack(list(build(n_repeats=2)(x, weights)))
+        outputs = torch.stack(list(build(n_repeats=integer(2))(x, weights)))
+        assert torch.equal(outputs, expected)
+        assert not torch.allclose(outputs, torch.stack(list(build(n_repeats=1)(x, weights))))
+
+    def test_one_embedding_is_the_least_accepted(self) -> None:
+        assert IQPEncodingLayer(2, 1, n_repeats=1, **EXACT).n_repeats == 1
 
 
 # ---------------------------------------------------------------------------
