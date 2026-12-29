@@ -1585,6 +1585,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument. `QuantumEncodingLayer`, `IQPEncodingLayer` and `AmplitudeEncodingLayer` refuse a
   negative `n_layers` the same way, where torch raised `RuntimeError: Trying to create tensor
   with negative dimension`. NumPy integers are still accepted (#920, #932)
+- `IQPEncodingLayer` and `build_iqp_qnode` refuse an `n_repeats` that is not an integer
+  (`1.5`, `None`), is a `bool` or is below 1 with `ValueError: n_repeats must be a positive
+  int; got 0.`, in the form `n_layers` uses, before the circuit is built. Before, a float
+  raised Python's `TypeError` from `range`, a `bool` was taken as 1 or 0, and 0 or a negative
+  count built a layer that no input entered, failing at the first forward with a
+  `RuntimeError` naming no argument. NumPy integers are accepted (#933, #941)
 - `apply_shots` and `shot_sweep` refuse a shot count above `(2^63 - 1) // (8 n)`, `n` the
   wires of the layer's device, with the same `ValueError` naming `shots` as the layers'
   own (#895), before the layer is changed or, in `shot_sweep`, before the first evaluation,
