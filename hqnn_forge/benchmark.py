@@ -42,8 +42,13 @@ across-seed standard deviation), ``n_parameters`` (the total trainable count,
 output) and MCC per 1,000 of them (:func:`parameter_efficiency` of the mean).
 The control is matched to the hybrid's live count, so the two rows'
 ``n_parameters`` differ by the hybrid's inert weights as well as by the width
-rounding: for the published SHNN, 122 (102 live) against 101 (#234).  Then the
-wall-clock
+rounding: for the published SHNN, 122 (102 live) against 101 (#234).
+``n_live_parameters`` is the count the match used: the hybrid's
+``count_parameters()`` minus ``circuit_summary(model).n_inert_params``, and the
+control's own count (an MLP has no circuit weights).  Its two rows differ by
+the width rounding alone, at most half a width step, except below a live count
+of ``(n_input_features + 4)/2``: there the control is the smallest of its shape,
+further above, and :func:`classical_baseline` warns (#930).  Then the wall-clock
 training time summed over folds (simulating the circuit is part of an honest
 efficiency comparison), and the paired Wilcoxon signed-rank test of hybrid
 against control over the per-fold MCCs, with its effect size.  The test
@@ -99,6 +104,7 @@ import numpy.typing as npt
 import torch
 import torch.nn as nn
 
+from hqnn_forge.diagnostics import circuit_summary
 from hqnn_forge.evaluation import (
     brier_score,
     expected_calibration_error,
@@ -149,6 +155,7 @@ COLUMNS: tuple[str, ...] = (
     "n_positives",
     "n_folds",
     "n_parameters",
+    "n_live_parameters",
     "mcc_mean",
     "mcc_std",
     "n_seeds",
@@ -1022,6 +1029,7 @@ def run_benchmark(
         eces: dict[str, list[float]] = {m: [] for m in MODELS}
         seconds: dict[str, float] = dict.fromkeys(MODELS, 0.0)
         n_parameters: dict[str, int] = {}
+        n_live: dict[str, int] = {}
         architecture: dict[str, str] = {}
 
         for k, ((train_part, test_idx), fold_root) in enumerate(zip(outer, fold_roots)):
@@ -1126,6 +1134,11 @@ def run_benchmark(
                                 noise_position,
                             )
                     n_parameters[model_name] = model.count_parameters()
+                    # The count classical_baseline matched (#930); circuit_summary
+                    # draws from its own seeded generator, not the global RNG.
+                    n_live[model_name] = n_parameters[model_name] - (
+                        circuit_summary(model).n_inert_params if model_name == "hybrid" else 0
+                    )
                     models.setdefault(name, {})[model_name] = {
                         "class": type(model).__name__,
                         "config": model.get_config(),
@@ -1193,6 +1206,7 @@ def run_benchmark(
                     "n_positives": int(y.sum()),
                     "n_folds": n_splits,
                     "n_parameters": n_parameters[model_name],
+                    "n_live_parameters": n_live[model_name],
                     "mcc_mean": mean,
                     "mcc_std": float(fold_scores.std(ddof=1)),
                     "n_seeds": n_seeds,

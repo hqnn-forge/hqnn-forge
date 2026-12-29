@@ -135,11 +135,27 @@ for ``T ≥ (n_in + 4)/2`` and beyond it below, for either shape
 (``n_in + 3 − (n_in + 2)/2 = n_in + 5 − (n_in + 6)/2 = (n_in + 4)/2``).  The
 fully quantum model lands here often: under ``entangler="hardware_efficient"``
 its whole count is ``n_layers · n_qubits``, and at 4 qubits and 1 layer one
-of those 4 angles is live, against a 7-parameter control.  A smaller control
-would need another shape, such as :class:`~hqnn_forge.models.LinearClassifier`
-(``n_in + 1`` parameters); the control keeps its shape instead, and
-``control.count_parameters()`` minus the live count says how many parameters
-it has beyond the model's.
+of those 4 angles is live, against a 7-parameter control.  So does a serial
+hybrid without its encoder: with ``use_classical_encoder=False``,
+``readout="first"`` and one ``hardware_efficient`` layer it has 3 live
+parameters (that angle and its ``Linear(1 → 1)`` head) on ``n_qubits`` inputs,
+below ``(n_qubits + 4)/2`` from 3 qubits on.  A parallel model never does: its
+classical branch and head alone hold at least ``(n_in + 1) + 2 + 3 = n_in + 6``
+parameters (``classical_hidden_dim = 1``, one readout), more than
+``count(1) = n_in + 5``.  A smaller control would need another shape, such as
+:class:`~hqnn_forge.models.LinearClassifier` (``n_in + 1`` parameters); the
+control keeps its shape instead, and ``control.count_parameters()`` minus the
+live count says how many parameters it has beyond the model's.
+
+:func:`classical_baseline` warns (``RuntimeWarning``) when that excess is more
+than half a width step, ``2 (count(h) − T) > count(h + 1) − count(h)`` in
+integers, naming both counts and ``count(1)`` (#930).  Only width 1 can meet
+it.  A wider control above ``T`` was kept because ``count(h) − T < (count(h) −
+count(h − 1))/2``, and the step never shrinks with the width (constant
+``n_in + 2`` for one hidden layer, ``2h + n_in + 4`` for the parallel shape); a
+control below ``T`` exceeds nothing.  At width 1 it holds exactly for
+``T < (n_in + 4)/2``, the threshold above.  ``run_benchmark`` records both
+counts per dataset (``n_live_parameters``), so its CSV shows the excess too.
 """
 
 from __future__ import annotations
@@ -181,6 +197,15 @@ def classical_baseline(model: nn.Module) -> ClassicalBaseline:
         control has width 1 (see "A target no width reaches" above).  It takes
         ``model``'s ``n_input_features``, ``dropout_p`` (0 for
         ``FullyQuantumClassifier``, which has no dropout) and ``init_seed``.
+
+    Warns
+    -----
+    RuntimeWarning
+        When the control is more than half a width step larger than the live
+        count, which happens exactly for a live count below
+        ``(n_input_features + 4)/2``: the comparison is then against a model
+        with that many more parameters, and the warning names both counts and
+        the smallest control's.
 
     Raises
     ------
@@ -237,13 +262,30 @@ def classical_baseline(model: nn.Module) -> ClassicalBaseline:
         width += 1
     if width > 1 and target - count(width - 1) <= count(width) - target:
         width -= 1
-    return ClassicalBaseline(
+    control = ClassicalBaseline(
         n_in,
         shape(width),
         activation=activation,
         dropout_p=dropout_p,
         init_seed=config["init_seed"],
     )
+    # More than half a step larger, in integers (#930).  Only width 1 can be
+    # ("A target no width reaches" above), and there exactly for T < (n_in + 4)/2.
+    excess = control.count_parameters() - target
+    step = count(width + 1) - count(width)
+    if 2 * excess > step:
+        name = "one-hidden-layer" if len(shape(1)) == 1 else "two-hidden-layer"
+        warnings.warn(
+            f"classical_baseline built a control with {control.count_parameters()} parameters "
+            f"against {type(model).__name__}'s {target} live ones, {excess} more, beyond half "
+            f"a width step ({step / 2:g}). The smallest {name} control has {count(1)} "
+            f"(width 1), and none comes within half a step of a live count below "
+            f"(n_input_features + 4)/2 = {(n_in + 4) / 2:g}; compare the two counts "
+            f"when reading the comparison.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    return control
 
 
 @contextmanager

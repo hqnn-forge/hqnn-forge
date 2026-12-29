@@ -48,13 +48,19 @@ classical model achieves alone.
   live count of `(n_in + 4)/2`. The fully quantum model often lands there: under
   `entangler="hardware_efficient"` at 4 qubits and 1 layer it has 4 parameters, 1 of them live,
   against a 7-parameter control. The control keeps its shape rather than switch to a smaller
-  family; compare its `count_parameters()` with the live count.
+  family; compare its `count_parameters()` with the live count. `classical_baseline` warns
+  (`RuntimeWarning`) whenever the control is more than half a width step larger, which happens
+  exactly below that live count, and names both counts and the smallest control's (#930). A
+  `ParallelHybridClassifier` never gets there: its classical branch and head alone hold at least
+  `n_in + 6` parameters.
 - **Which count.** Matching uses the structurally *live* count,
   `count_parameters() - circuit_summary(model).n_inert_params`: a circuit weight that can never
   reach the measurement adds no capacity. For the published SHNN that is 106 of 122 (16
   structurally inert; by gradient, 102 are live, #234), halfway between widths 10 and 11, so
   the tie rule gives a 101-parameter control; the exact live count 102 gives the same one.
-  Efficiency figures (MCC/kParam) and the benchmark's `n_parameters` keep the total.
+  Efficiency figures (MCC/kParam) and the benchmark's `n_parameters` keep the total; its
+  `n_live_parameters` column holds the matched count (the control's is its own total), so the
+  two rows of a dataset differ there by the width rounding alone.
 
 ## Data handling
 

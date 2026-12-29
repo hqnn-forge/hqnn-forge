@@ -3,12 +3,15 @@ tests/test_classical_baseline.py
 ================================
 ``ClassicalBaseline`` and ``classical_baseline(model)`` (#178): the classical
 control of an ablation study, matched in parameter count to the hybrid model,
-and to ``FullyQuantumClassifier`` (#922).
+and to ``FullyQuantumClassifier`` (#922), with a warning for a control more
+than half a width step larger than the model (#930).
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
+import warnings
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -31,6 +34,14 @@ from hqnn_forge.training import train_model
 from hqnn_forge.utils import classical_baseline, load_checkpoint, save_checkpoint
 
 CPU: dict[str, Any] = dict(device_name="default.qubit", diff_method="backprop")
+
+#: The start of the ``RuntimeWarning`` ``classical_baseline`` gives for a control
+#: more than half a width step larger than the model's live count (#930).
+OVERSIZED = "classical_baseline built a control with"
+
+# The warning is an error everywhere in this module, so a configuration that
+# raises it without a test asking for it (pytest.warns) fails.
+pytestmark = pytest.mark.filterwarnings(f"error:{OVERSIZED}:RuntimeWarning")
 
 
 def _hybrid(cls: type, **kwargs: Any) -> Any:
@@ -393,16 +404,175 @@ class TestFullyQuantum:
         Below ``count(1) = n_in + 3`` no width reaches the target: the rule's
         closest width is 1, the smallest control, larger than the model by
         ``n_in + 3 − live``.  That is within half a width step only for a live
-        count of at least ``(n_in + 4)/2``.
+        count of at least ``(n_in + 4)/2``, and beyond it the builder warns (#930).
         """
         model = FullyQuantumClassifier(**options, entangler="hardware_efficient", **CPU)
         assert model.count_parameters() == options["n_layers"] * options["n_qubits"]
         assert _live(model) == live
         n_in = options["n_input_features"]
         assert live < n_in + 3
-        control = classical_baseline(model)
+        beyond = 2 * live < n_in + 4
+        expect = (
+            pytest.warns(RuntimeWarning, match=OVERSIZED) if beyond else contextlib.nullcontext()
+        )
+        with expect:
+            control = classical_baseline(model)
         assert control.get_config()["hidden_dims"] == [1]
         assert control.count_parameters() == n_in + 3
         gap = control.count_parameters() - live
         assert gap == n_in + 3 - live
         assert (gap <= (n_in + 2) / 2) == (live >= (n_in + 4) / 2)
+
+
+def _numel(n_in: int, hidden_dims: list[int]) -> int:
+    """Parameters of a built ``ClassicalBaseline``, counted tensor by tensor."""
+    return sum(p.numel() for p in ClassicalBaseline(n_in, hidden_dims).parameters())
+
+
+def _oversized(model: Any) -> list[warnings.WarningMessage]:
+    """The #930 warnings ``classical_baseline(model)`` gives, however filters are set."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        classical_baseline(model)
+    return [
+        w
+        for w in caught
+        if issubclass(w.category, RuntimeWarning) and str(w.message).startswith(OVERSIZED)
+    ]
+
+
+def _with_live_count(model: Any, live: int, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``model`` with ``count_parameters()`` patched so its live count is ``live``."""
+    total = live + circuit_summary(model).n_inert_params
+    monkeypatch.setattr(model, "count_parameters", lambda trainable_only=True: total)
+    assert _live(model) == live
+    return model
+
+
+#: Small circuits: ``init_strategy="normal"``, since the restricted-variance
+#: default restricts nothing at 2 × 1 and says so.
+SMALL: dict[str, Any] = {**CPU, "init_strategy": "normal"}
+
+#: The two control shapes, by the model class that gets each, and a small model
+#: of that class on ``n_in`` inputs.
+SHAPES: dict[str, Any] = {
+    "one-hidden-layer": lambda n_in: HybridBinaryClassifier(n_in, 2, 1, **SMALL),
+    "two-hidden-layer": lambda n_in: ParallelHybridClassifier(n_in, 2, 1, **SMALL),
+}
+
+
+class TestOversizedControlWarning:
+    """
+    #930: below a live count of ``(n_in + 4)/2`` the width-1 control is more than
+    half a width step larger than the model, for either shape, and
+    ``classical_baseline`` says so with a ``RuntimeWarning``.
+    """
+
+    @pytest.mark.parametrize("n_in", [1, 2, 4, 7, 30])
+    def test_counts_step_and_threshold_against_built_modules(self, n_in: int) -> None:
+        """
+        ``count(1)`` and the step to width 2, by counting a built module's
+        tensors: one hidden layer ``n_in + 3`` and ``n_in + 2``, two
+        ``n_in + 5`` and ``n_in + 6``.  ``count(1) − step/2 = (n_in + 4)/2`` for
+        both, the live count below which width 1 is beyond half a step.
+        """
+        for dims, smallest, step in (([1], n_in + 3, n_in + 2), ([1, 1], n_in + 5, n_in + 6)):
+            assert _numel(n_in, dims) == smallest
+            assert _numel(n_in, [d + 1 for d in dims]) - _numel(n_in, dims) == step
+            assert Fraction(smallest) - Fraction(step, 2) == Fraction(n_in + 4, 2)
+
+    @pytest.mark.parametrize("shape", list(SHAPES))
+    @pytest.mark.parametrize("n_in", [1, 4, 7])
+    def test_fires_exactly_below_n_in_plus_4_over_2(
+        self, shape: str, n_in: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        Every live count from 0 to past the width-2 control: the warning fires
+        exactly when ``2 T < n_in + 4``.  At an even ``n_in`` that leaves the
+        integer ``T = (n_in + 4)/2`` itself silent, its gap exactly half a step.
+        """
+        model = SHAPES[shape](n_in)
+        two = [2] if shape == "one-hidden-layer" else [2, 2]
+        for live in range(_numel(n_in, two) + 2):
+            fired = _oversized(_with_live_count(model, live, monkeypatch))
+            assert len(fired) == (1 if 2 * live < n_in + 4 else 0), (shape, n_in, live)
+
+    def test_names_both_counts_and_the_smallest_control(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Parallel shape at ``n_in = 4``, live count 3: the control has
+        ``count(1) = 9``, 6 more, beyond half of the step ``n_in + 6 = 10``."""
+        model = _with_live_count(SHAPES["two-hidden-layer"](4), 3, monkeypatch)
+        (w,) = _oversized(model)
+        message = str(w.message)
+        assert message.startswith(
+            "classical_baseline built a control with 9 parameters against "
+            "ParallelHybridClassifier's 3 live ones, 6 more, beyond half a width step (5)."
+        )
+        assert "smallest two-hidden-layer control has 9 (width 1)" in message
+        assert "below (n_input_features + 4)/2 = 4;" in message
+        assert w.filename == __file__  # stacklevel: the caller's line
+
+    @pytest.mark.parametrize(
+        ("cls", "n_qubits", "live", "n_control"),
+        [
+            # n_in = 2: T = 3 is (n_in + 4)/2 itself.  count(1) = 5, 2 above, and half
+            # a step is (n_in + 2)/2 = 2: on the bound, no warning.
+            (HybridBinaryClassifier, 2, 3, 5),
+            # n_in = 3: T = 3 is below 3.5.  count(1) = 6, 3 above, half a step 2.5.
+            (HybridBinaryClassifier, 3, 3, 6),
+            # The #922 case: 1 live against count(1) = 7, 6 above, half a step 3.
+            (FullyQuantumClassifier, 4, 1, 7),
+        ],
+        ids=["serial-at-the-threshold", "serial-below-it", "fully-quantum"],
+    )
+    def test_models_at_and_below_the_threshold(
+        self, cls: type, n_qubits: int, live: int, n_control: int
+    ) -> None:
+        """
+        One ``hardware_efficient`` layer on ``RX(x_i)|0⟩`` with a ⟨Z_0⟩ readout:
+        ``⟨Z_0⟩ = cos x_0 cos θ_0`` (``tests/test_fully_quantum_classifier.py``),
+        so one angle is live whatever ``n_qubits``.  The serial hybrid without
+        encoder adds its ``Linear(1 → 1)`` head: 3 live.
+        """
+        options: dict[str, Any] = dict(
+            n_input_features=n_qubits, n_qubits=n_qubits, n_layers=1, **SMALL
+        )
+        options.update(entangler="hardware_efficient")
+        if cls is HybridBinaryClassifier:
+            options.update(use_classical_encoder=False, readout="first")
+        model = cls(**options)
+        assert _live(model) == live
+        fired = _oversized(model)
+        control = classical_baseline(model) if not fired else None
+        assert len(fired) == (1 if 2 * live < n_qubits + 4 else 0)
+        if control is not None:
+            assert control.count_parameters() == n_control
+            assert 2 * (n_control - live) == n_qubits + 2  # exactly half a step
+        else:
+            assert f"with {n_control} parameters against {cls.__name__}'s {live} live" in str(
+                fired[0].message
+            )
+
+    @pytest.mark.parametrize("n_in", [1, 2, 8])
+    def test_a_parallel_model_never_lands_there(self, n_in: int) -> None:
+        """
+        The parallel model's branch and head alone hold ``(n_in + 1) + 2 + 3 =
+        n_in + 6`` parameters at ``classical_hidden_dim = 1`` and one readout,
+        above ``count(1) = n_in + 5``: a width always reaches its live count.
+        """
+        model = ParallelHybridClassifier(
+            n_input_features=n_in,
+            n_qubits=2,
+            n_layers=1,
+            classical_hidden_dim=1,
+            entangler="hardware_efficient",
+            readout="first",
+            **SMALL,
+        )
+        classical = sum(p.numel() for p in model.classical_branch.parameters()) + sum(
+            p.numel() for p in model.head.parameters()
+        )
+        assert classical == n_in + 6
+        assert _live(model) >= classical > n_in + 5
+        assert _oversized(model) == []
