@@ -792,6 +792,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched to its live parameter count. A live count below the smallest control's (`n_in + 3`)
   gets width 1, larger than the model, as it already did for any model; the docs now say so
   and give the half-step bound only above `(n_in + 4)/2` (#922, #931)
+- `classical_baseline(model)` warns (`RuntimeWarning`) when its control is more than half a
+  width step larger than the model's live count, which happens exactly below a live count of
+  `(n_input_features + 4)/2`, and names both counts and the smallest control's. Models there got
+  that control silently before, such as the fully quantum model on one `hardware_efficient`
+  layer, or a serial hybrid without encoder on one such layer from 3 qubits. The records and CSV
+  of `run_benchmark` gain an `n_live_parameters` column after `n_parameters`, the count the
+  control was matched to, so the two rows of a dataset show the gap (#930, #939)
 
 ### Changed
 - **`n_layers=0` is no longer accepted** by `QuantumEncodingLayer`, `IQPEncodingLayer`,
