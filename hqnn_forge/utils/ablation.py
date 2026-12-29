@@ -139,13 +139,18 @@ of those 4 angles is live, against a 7-parameter control.  So does a serial
 hybrid without its encoder: with ``use_classical_encoder=False``,
 ``readout="first"`` and one ``hardware_efficient`` layer it has 3 live
 parameters (that angle and its ``Linear(1 → 1)`` head) on ``n_qubits`` inputs,
-below ``(n_qubits + 4)/2`` from 3 qubits on.  A parallel model never does: its
-classical branch and head alone hold at least ``(n_in + 1) + 2 + 3 = n_in + 6``
-parameters (``classical_hidden_dim = 1``, one readout), more than
-``count(1) = n_in + 5``.  A smaller control would need another shape, such as
-:class:`~hqnn_forge.models.LinearClassifier` (``n_in + 1`` parameters); the
-control keeps its shape instead, and ``control.count_parameters()`` minus the
-live count says how many parameters it has beyond the model's.
+below ``(n_qubits + 4)/2`` from 3 qubits on.  A parallel model with a
+classical branch never does: at ``classical_hidden_dim ≥ 1`` its branch and
+head alone hold at least ``(n_in + 1) + 2 + 3 = n_in + 6`` parameters
+(``classical_hidden_dim = 1``, one readout), more than
+``count(1) = n_in + 5``.  ``classical_hidden_dim=0``, which the model accepts,
+leaves no branch: without encoder, with ``readout="first"`` and one
+``hardware_efficient`` layer it then has the serial model's 3 live parameters,
+below ``(n_qubits + 4)/2`` from 3 qubits on as well.  A smaller control would
+need another shape, such as :class:`~hqnn_forge.models.LinearClassifier`
+(``n_in + 1`` parameters); the control keeps its shape instead, and
+``control.count_parameters()`` minus the live count says how many parameters
+it has beyond the model's.
 
 :func:`classical_baseline` warns (``RuntimeWarning``) when that excess is more
 than half a width step, ``2 (count(h) − T) > count(h + 1) − count(h)`` in

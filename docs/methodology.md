@@ -51,8 +51,9 @@ classical model achieves alone.
   family; compare its `count_parameters()` with the live count. `classical_baseline` warns
   (`RuntimeWarning`) whenever the control is more than half a width step larger, which happens
   exactly below that live count, and names both counts and the smallest control's (#930). A
-  `ParallelHybridClassifier` never gets there: its classical branch and head alone hold at least
-  `n_in + 6` parameters.
+  `ParallelHybridClassifier` with a classical branch never gets there: at
+  `classical_hidden_dim ≥ 1` its branch and head alone hold at least `n_in + 6` parameters.
+  `classical_hidden_dim=0` leaves no branch, and then it can.
 - **Which count.** Matching uses the structurally *live* count,
   `count_parameters() - circuit_summary(model).n_inert_params`: a circuit weight that can never
   reach the measurement adds no capacity. For the published SHNN that is 106 of 122 (16
