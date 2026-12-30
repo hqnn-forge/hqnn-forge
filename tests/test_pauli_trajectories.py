@@ -468,6 +468,30 @@ class TestClassifiers:
         with torch.no_grad():
             torch.testing.assert_close(loaded(x), model.eval()(x), rtol=0, atol=0)
 
+    @pytest.mark.parametrize("count", [np.int64(2), np.uint8(2)], ids=repr)
+    def test_a_numpy_count_is_recorded_as_the_int_and_round_trips(
+        self, cls: type, count: Any, tmp_path: object
+    ) -> None:
+        # #662: the config records the int the layer runs with, so the
+        # checkpoint loads (weights_only=True refuses a NumPy scalar, #943).
+        options: dict[str, Any] = dict(
+            n_input_features=4, n_qubits=N_QUBITS, n_layers=1, noise_level=P, **CPU
+        )
+        torch.manual_seed(0)
+        model = cls(**options, noise_method="trajectories", noise_trajectories=count)
+        assert type(model.get_config()["noise_trajectories"]) is int
+        torch.manual_seed(0)
+        plain = cls(**options, noise_method="trajectories", noise_trajectories=2)
+        assert model.get_config() == plain.get_config()
+        path = tmp_path / "m.pt"  # type: ignore[operator]
+        save_checkpoint(model, path)
+        loaded: Any = load_checkpoint(path)
+        assert loaded.get_config() == plain.get_config()
+        assert type(loaded.quantum_layer.noise_trajectories) is int
+        x = torch.randn(3, 4)
+        with torch.no_grad():
+            torch.testing.assert_close(loaded(x), model.eval()(x), rtol=0, atol=0)
+
     def test_a_training_step_reduces_the_loss_on_average(self, cls: type) -> None:
         torch.manual_seed(0)
         model = cls(

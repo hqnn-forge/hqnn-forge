@@ -180,6 +180,25 @@ class TestClassifiers:
         with torch.no_grad():
             torch.testing.assert_close(sampled(x), model.eval()(x), atol=0.15, rtol=0)
 
+    @pytest.mark.parametrize("shots", [np.int64(50), np.uint16(50)], ids=repr)
+    def test_a_numpy_shot_count_is_recorded_as_the_int_and_round_trips(
+        self, cls: type, extra: dict[str, Any], shots: Any, tmp_path: Path
+    ) -> None:
+        # #662: the config records the int the layer runs with, so the
+        # checkpoint loads (weights_only=True refuses a NumPy scalar, #943).
+        torch.manual_seed(0)
+        model = cls(n_input_features=4, n_qubits=3, n_layers=1, shots=shots, **SHIFT, **extra)
+        assert type(model.get_config()["shots"]) is int
+        torch.manual_seed(0)
+        plain = cls(n_input_features=4, n_qubits=3, n_layers=1, shots=50, **SHIFT, **extra)
+        assert model.get_config() == plain.get_config()
+        save_checkpoint(model, tmp_path / "m.pt")
+        loaded: Any = load_checkpoint(tmp_path / "m.pt")
+        assert loaded.get_config() == plain.get_config()
+        assert type(loaded.quantum_layer.shots) is int and loaded.quantum_layer.shots == 50
+        for key, value in model.state_dict().items():
+            torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
+
 
 class TestApplyShots:
     def _model(self) -> Any:
