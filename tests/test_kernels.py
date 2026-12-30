@@ -1340,6 +1340,79 @@ class TestNoisyKernel:
             kernels.kernel_from_density_matrices(torch.zeros(2, 4, 4), torch.zeros(2, 2, 2))
 
 
+#: Every layer of ``ALL_LAYERS``, one with CZ gates for ``"cz"`` to place a
+#: channel after, and the dephased analog layer, whose noisy circuit at
+#: ``"all"`` is its own (#717).
+BLOCK_LAYERS: dict[str, Callable[[], torch.nn.Module]] = {
+    **{str(param.id): param.values[0] for param in ALL_LAYERS},  # type: ignore[misc]
+    "rydberg-entangler": lambda: QuantumEncodingLayer(
+        n_qubits=N_QUBITS,
+        n_layers=1,
+        entangler="rydberg",
+        device_name="default.qubit",
+        diff_method="backprop",
+    ),
+    "analog-rydberg-dephased": lambda: AnalogRydbergLayer(
+        n_qubits=N_QUBITS, n_segments=2, gamma=1.0, n_steps=3
+    ),
+}
+
+#: ``(layer, position)`` of every cell in which an open block's QNode carries
+#: ``_insert_noise``: all but the dephased layer at ``"all"``, which
+#: ``test_a_qnode_swapped_in_is_still_replayed_per_row`` covers.
+REFUSED_IN_A_BLOCK = [
+    (name, position)
+    for name in BLOCK_LAYERS
+    for position in ("all", "end", "cz")
+    if (name, position) != ("analog-rydberg-dephased", "all")
+]
+
+
+class TestInsideANoiseBlock:
+    """
+    What the kernels do inside ``apply_depolarizing_noise(layer, p > 0)``, the
+    facts #937 is to be decided on.
+
+    The block swaps a noisy QNode into ``qlayer``.  Where that QNode carries
+    the ``_insert_noise`` transform, which the replay would drop, the kernels
+    refuse it before running any circuit, whatever the channel.  The one
+    QNode without a transform is the dephased analog layer's at ``"all"``,
+    its own circuit with the channel between the segments, and the kernels
+    replay it.
+    """
+
+    REFUSAL = (
+        re.escape(
+            "quantum_kernel_matrix computes the untransformed state-vector kernel, but the "
+            "layer's QNode carries "
+        )
+        + r"\[<_insert_noise\(.+\)>\]"
+        + re.escape(
+            ", which the replay would drop.  Inside apply_depolarizing_noise, call it outside "
+            "the block, and pass noise_level= for the kernel under the same depolarising noise."
+        )
+    )
+
+    @pytest.mark.parametrize("channel", ["depolarizing", "amplitude_damping"])
+    @pytest.mark.parametrize(
+        ("name", "position"), REFUSED_IN_A_BLOCK, ids=[f"{n}-{p}" for n, p in REFUSED_IN_A_BLOCK]
+    )
+    def test_a_transformed_qnode_is_refused_before_any_circuit_runs(
+        self, name: str, position: str, channel: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from hqnn_forge.noise import apply_depolarizing_noise
+
+        layer = BLOCK_LAYERS[name]()
+        X = _inputs_for(layer)[:3]
+        executions = _count_executions(monkeypatch)
+        with apply_depolarizing_noise(layer, 0.1, position=position, channel=channel):  # type: ignore[arg-type]
+            for function in (quantum_kernel_matrix, kernels.encoded_density_matrices):
+                with pytest.raises(RuntimeError) as raised:
+                    function(X, layer)
+                assert re.fullmatch(self.REFUSAL, str(raised.value)), str(raised.value)
+        assert executions == []
+
+
 class TestGlobalNumpyRng:
     """The analytic simulators leave NumPy's global RNG alone (#417)."""
 

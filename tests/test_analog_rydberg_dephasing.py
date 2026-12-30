@@ -1165,6 +1165,54 @@ class TestKernelsAndSummary:
             kernel.numpy(), np.einsum("aij,bji->ab", rho, rho).real, atol=4e-6
         )
 
+    @pytest.mark.parametrize("position", ["all", "end"])
+    def test_noise_level_gives_the_states_of_the_blocks_circuit(self, position: Position) -> None:
+        """
+        ``noise_level=p`` at ``position`` outside a block is the circuit that
+        ``apply_depolarizing_noise(layer, p, position=position)`` swaps in
+        (#937): its tape at the ``"user"`` level, inserted channels included,
+        run one row at a time on ``default.mixed`` with ``qml.density_matrix``
+        and not through the kernels.  Both equal ``ρ`` built by hand, the
+        channel's Kraus map on every atom after every segment of the
+        Liouvillian's exponential (``"all"``) or once on ``ρ(T)`` (``"end"``).
+        """
+        import pennylane as qml
+
+        from hqnn_forge.kernels import encoded_density_matrices
+
+        p = 0.1
+        layer = self._dephased()
+        x = self._inputs(2)
+        if position == "all":
+            rows = [
+                _reference_with_channel(layer, r.numpy(), self.GAMMA, "depolarizing", p) for r in x
+            ]
+        else:
+            rows = [
+                _channel_on_every_atom(
+                    _reference_density_matrix(layer, r.numpy(), self.GAMMA), "depolarizing", p
+                )
+                for r in x
+            ]
+        reference = np.stack(rows)
+        weights = layer.qlayer.weights.detach()
+        with apply_depolarizing_noise(layer, p, position=position):
+            tapes = [
+                qml.workflow.construct_tape(layer.qlayer.qnode, level="user")(
+                    row, weights=weights
+                ).copy(measurements=[qml.density_matrix(wires=range(2))])
+                for row in x
+            ]
+        device = qml.device("default.mixed", wires=2, seed=None)
+        block = torch.stack(
+            [torch.as_tensor(r).to(torch.complex128) for r in qml.execute(tapes, device)]
+        )
+        level = encoded_density_matrices(x, layer, noise_level=p, noise_position=position)
+        torch.testing.assert_close(level, block, rtol=0, atol=1e-12)
+        # n_steps = 2000: the splitting error of evolve is below 2e-6 here.
+        np.testing.assert_allclose(block.numpy(), reference, atol=2e-6)
+        assert (level - layer.density_matrices(x).detach()).abs().max() > 1e-2
+
     def test_pure_state_functions_refuse_the_layer(self) -> None:
         from hqnn_forge.kernels import encoded_states, overlap_kernel_matrix
 
