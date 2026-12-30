@@ -1165,6 +1165,54 @@ class TestKernelsAndSummary:
             kernel.numpy(), np.einsum("aij,bji->ab", rho, rho).real, atol=4e-6
         )
 
+    @pytest.mark.parametrize("position", ["all", "end"])
+    def test_noise_level_gives_the_states_of_the_blocks_circuit(self, position: Position) -> None:
+        """
+        ``noise_level=p`` at ``position`` outside a block is the circuit that
+        ``apply_depolarizing_noise(layer, p, position=position)`` swaps in
+        (#937): its tape at the ``"user"`` level, inserted channels included,
+        run one row at a time on ``default.mixed`` with ``qml.density_matrix``
+        and not through the kernels.  Both equal ``ρ`` built by hand, the
+        channel's Kraus map on every atom after every segment of the
+        Liouvillian's exponential (``"all"``) or once on ``ρ(T)`` (``"end"``).
+        """
+        import pennylane as qml
+
+        from hqnn_forge.kernels import encoded_density_matrices
+
+        p = 0.1
+        layer = self._dephased()
+        x = self._inputs(2)
+        if position == "all":
+            rows = [
+                _reference_with_channel(layer, r.numpy(), self.GAMMA, "depolarizing", p) for r in x
+            ]
+        else:
+            rows = [
+                _channel_on_every_atom(
+                    _reference_density_matrix(layer, r.numpy(), self.GAMMA), "depolarizing", p
+                )
+                for r in x
+            ]
+        reference = np.stack(rows)
+        weights = layer.qlayer.weights.detach()
+        with apply_depolarizing_noise(layer, p, position=position):
+            tapes = [
+                qml.workflow.construct_tape(layer.qlayer.qnode, level="user")(
+                    row, weights=weights
+                ).copy(measurements=[qml.density_matrix(wires=range(2))])
+                for row in x
+            ]
+        device = qml.device("default.mixed", wires=2, seed=None)
+        block = torch.stack(
+            [torch.as_tensor(r).to(torch.complex128) for r in qml.execute(tapes, device)]
+        )
+        level = encoded_density_matrices(x, layer, noise_level=p, noise_position=position)
+        torch.testing.assert_close(level, block, rtol=0, atol=1e-12)
+        # n_steps = 2000: the splitting error of evolve is below 2e-6 here.
+        np.testing.assert_allclose(block.numpy(), reference, atol=2e-6)
+        assert (level - layer.density_matrices(x).detach()).abs().max() > 1e-2
+
     def test_pure_state_functions_refuse_the_layer(self) -> None:
         from hqnn_forge.kernels import encoded_states, overlap_kernel_matrix
 
@@ -1362,26 +1410,57 @@ class TestBatchedKernels:
             atol=1e-12,
         )
 
-    def test_a_qnode_swapped_in_is_still_replayed_per_row(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("position", ["all", "end"])
+    def test_a_noise_block_is_refused_and_noise_level_gives_its_states(
+        self, position: Position, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """
-        Inside ``apply_depolarizing_noise(layer, p, position="all")`` the
-        layer holds the noisy QNode, which carries no transform; the kernels
-        replay it one row at a time, as before #928, so they return the
-        states of that circuit: those of ``noise_level=p`` at ``"all"``.
+        Inside ``apply_depolarizing_noise(layer, p)`` the layer holds the
+        block's noisy QNode: at ``"all"`` its own circuit with the channel
+        between the segments and no transform, at ``"end"`` the circuit with
+        ``_insert_noise``.  The kernels refuse both with the same message,
+        before computing any ``ρ(T)`` or running any circuit (#937; until
+        then ``"all"`` was replayed per row and ``"end"`` refused for its
+        transform).  Outside the block, ``noise_level=p`` at the same
+        position gives the states of the block's circuit, replayed per row.
         """
-        from hqnn_forge.kernels import encoded_density_matrices
+        import pennylane as qml
+
+        from hqnn_forge.kernels import encoded_density_matrices, quantum_kernel_matrix
 
         p = 0.1
         layer = _batched_layer(BATCHED_CASES[1])
         x = torch.randn(4, 3, dtype=F64, generator=torch.Generator().manual_seed(25))
-        expected = _replayed_per_row(layer, x, p, "all")
+        expected = _replayed_per_row(layer, x, p, position)
+        refusal = (
+            "{} cannot run inside apply_depolarizing_noise with p > 0: the kernels replay the "
+            "layer's own circuit and refuse the block's QNode on every layer and at every "
+            "position.  Call it outside the block, and pass noise_level=p with noise_position= "
+            "the block's position for the same depolarising noise (the kernels have no other "
+            "channel)."
+        )
         shapes = _record_evolutions(monkeypatch)
-        with apply_depolarizing_noise(layer, p, position="all"):
-            inside = encoded_density_matrices(x, layer)
-        assert shapes == [(3,)] * 4
-        torch.testing.assert_close(inside, expected, rtol=0, atol=1e-12)
+        real_execute = qml.execute
+
+        def no_circuit(*args: object, **kwargs: object) -> None:
+            raise AssertionError("the kernels ran a circuit")
+
+        monkeypatch.setattr(qml, "execute", no_circuit)
+        with apply_depolarizing_noise(layer, p, position=position):
+            for function in (quantum_kernel_matrix, encoded_density_matrices):
+                with pytest.raises(RuntimeError) as raised:
+                    function(x, layer)
+                assert str(raised.value) == refusal.format(function.__name__)
+        assert shapes == []
+        monkeypatch.setattr(qml, "execute", real_execute)
+        outside = encoded_density_matrices(x, layer, noise_level=p, noise_position=position)
+        torch.testing.assert_close(outside, expected, rtol=0, atol=1e-12)
+        torch.testing.assert_close(
+            quantum_kernel_matrix(x, layer, noise_level=p, noise_position=position),
+            _trace_products(expected, expected),
+            rtol=0,
+            atol=1e-12,
+        )
 
 
 # ---------------------------------------------------------------------------
