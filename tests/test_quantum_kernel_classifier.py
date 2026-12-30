@@ -366,6 +366,60 @@ def test_a_transform_on_layer_is_refused_under_the_methods_own_name(
     np.testing.assert_array_equal(est.decision_function(X[:3]), before)
 
 
+@pytest.mark.parametrize("noise_level", [0.0, 0.1])
+def test_apply_shots_on_layer_is_refused_under_the_methods_own_name(
+    noise_level: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Inside ``apply_shots(est.layer_, 50)`` each test-time method raises
+    before any circuit runs, naming itself, at either fitted ``noise_level``
+    (#956): the exact kernel has no shots to sample with.  Until #956 the
+    ``encoded_states`` of ``noise_level=0`` raised PennyLane's
+    ``DeviceError`` and the density matrices of ``noise_level > 0`` ignored
+    the shots.  ``apply_shots(est.layer_, None)`` gives the predictions from
+    outside the block, bit for bit.
+    """
+    import pennylane as qml
+
+    from hqnn_forge.noise import apply_shots
+
+    X, y = _data(n=12)
+    est = QuantumKernelClassifier(noise_level=noise_level, probability=True, random_state=0)
+    est.fit(X, y)
+    before = {name: getattr(est, name)(X[:3]) for name in ("decision_function", "predict_proba")}
+    calls: list[object] = []
+    real_call = qml.QNode.__call__
+    real_execute = qml.execute
+
+    def recording_call(qnode: qml.QNode, *args: object, **kwargs: object) -> object:
+        calls.append(qnode)
+        return real_call(qnode, *args, **kwargs)
+
+    def recording_execute(*args: object, **kwargs: object) -> object:
+        calls.append(args)
+        return real_execute(*args, **kwargs)
+
+    with apply_shots(est.layer_, 50):
+        monkeypatch.setattr(qml.QNode, "__call__", recording_call)
+        monkeypatch.setattr(qml, "execute", recording_execute)
+        for name in ("decision_function", "predict", "predict_proba"):
+            with pytest.raises(RuntimeError) as raised:
+                getattr(est, name)(X[:3])
+            caller = f"QuantumKernelClassifier.{name}"
+            assert str(raised.value) == (
+                f"{caller} cannot run inside apply_shots with 50 shots: it computes the kernel "
+                f"of the circuit between X and the training set exactly, at every noise_level, "
+                f"and does not sample.  Call it outside the block, or use "
+                f"overlap_kernel_matrix(..., shots=50) for a kernel estimated from shots."
+            )
+        monkeypatch.undo()
+    assert calls == []
+    with apply_shots(est.layer_, None):
+        for name, values in before.items():
+            np.testing.assert_array_equal(getattr(est, name)(X[:3]), values)
+    np.testing.assert_array_equal(est.decision_function(X[:3]), before["decision_function"])
+
+
 @pytest.mark.parametrize("params", [{}, {"encoding": "reuploading", "noise_level": 0.1}])
 def test_pickle_round_trip_predicts_the_same(params: dict[str, Any]) -> None:
     X, y = _data()

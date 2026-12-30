@@ -71,8 +71,27 @@ and pass ``noise_level=p`` with the block's position, which gives the
 states and kernel of the block's circuit for the depolarising channel
 (``1e-12`` in the tests).  The kernels have no other channel (#428), so
 for the block's other channels there is no equivalent call.  A block at
-``p = 0`` swaps nothing and changes nothing here, and
-:func:`~hqnn_forge.noise.apply_shots` is not refused (#956).
+``p = 0`` swaps nothing and changes nothing here.
+
+Inside a shot block
+-------------------
+Inside :func:`~hqnn_forge.noise.apply_shots` with a finite count the same
+functions, except :func:`overlap_kernel_matrix` and the two diagnostics,
+raise ``RuntimeError`` before any circuit runs, on every layer and at
+every ``noise_level`` (#956), naming the function or method called and
+the count.  They compute exact states and have no shots to sample with.
+The block swaps a sampled QNode into the layer, and its tape keeps the
+shots.  Until #956 the state-vector and density-matrix replays therefore
+failed with PennyLane's ``DeviceError``, naming no argument, while
+``noise_level > 0`` built a new QNode without the shots and returned the
+exact kernel.  :func:`overlap_kernel_matrix` builds its own circuits from
+the layer's operations and samples with its own ``shots=``, so it is not
+refused and the block changes nothing there: pass it ``shots=`` for a
+kernel estimated from shots.  The diagnostics draw their own weights for
+every state and are left as they were (#970).  ``apply_shots(layer, None)``
+swaps in an exact QNode and is not refused; the results inside it are
+those outside it, on the dephased analog layer to rounding (*The dephased
+analog layer*).
 
 Under depolarising noise
 ------------------------
@@ -127,12 +146,13 @@ kernel in the tests, so a kernel computed before #928 can differ from one
 computed after it in its last digits.  The whole batch's ρ and propagators
 are held at once, ``batch · 4^N`` ``complex128`` entries per matrix, where
 the replay held one row's at a time without gradients; ``batch_size``
-bounds that.  A QNode swapped into the layer's ``qlayer`` by
-:func:`~hqnn_forge.noise.apply_shots` is still replayed, one row at a
-time (#956), as is ``"cz"`` with ``noise_level > 0``, which raises
-there; inside :func:`~hqnn_forge.noise.apply_depolarizing_noise` with
-``p > 0`` the kernels raise before replaying anything (*Inside a noise
-block*).
+bounds that.  The exact QNode ``apply_shots(layer, None)`` swaps into the
+layer's ``qlayer`` is still replayed, one row at a time, as is ``"cz"``
+with ``noise_level > 0``, which raises there; inside
+:func:`~hqnn_forge.noise.apply_depolarizing_noise` with ``p > 0`` and
+inside :func:`~hqnn_forge.noise.apply_shots` with a finite count the
+kernels raise before replaying anything (*Inside a noise block*, *Inside
+a shot block*).
 
 Scaling: O(M²) against the VQC
 ------------------------------
@@ -197,6 +217,7 @@ from hqnn_forge.noise import (
     Position,
     _kraus_map_on_every_wire,
     _noisy_qnode,
+    qnode_shots,
     validate_noise,
 )
 
@@ -216,26 +237,34 @@ __all__ = [
 #: refusal inside a noise block or of a transformed QNode can point.
 _TAKES_NOISE_LEVEL = frozenset({"quantum_kernel_matrix", "encoded_density_matrices"})
 
-#: What each caller of :func:`_resolve_layer` computes from the untransformed
-#: circuit, for the refusal of a transformed QNode, which names the caller
-#: (#954).  Each entry continues ``f"{caller} "``.
+#: What each caller of :func:`_resolve_layer` computes, for its refusals, which
+#: name the caller (#954, #956).  Each entry continues ``f"{caller} "`` (or
+#: ``"it "``), with ``{circuit}`` filled in by the refusal: "the untransformed
+#: circuit" for a transformed QNode, "the circuit" inside ``apply_shots``.
 _COMPUTES = {
-    "quantum_kernel_matrix": "computes the kernel of the untransformed circuit",
-    "encoded_states": "computes the state vectors of the untransformed circuit",
-    "encoded_density_matrices": "computes the density matrices of the untransformed circuit",
+    "quantum_kernel_matrix": "computes the kernel of {circuit}",
+    "encoded_states": "computes the state vectors of {circuit}",
+    "encoded_density_matrices": "computes the density matrices of {circuit}",
     "overlap_kernel_matrix": (
-        "estimates the kernel from compute-uncompute circuits built from the untransformed circuit"
+        "estimates the kernel from compute-uncompute circuits built from {circuit}"
     ),
-    "train_kernel_alignment": "trains the layer on the kernel of the untransformed circuit",
-    "expressibility": "computes the expressibility of the untransformed circuit",
-    "entangling_capability": "computes the entangling capability of the untransformed circuit",
+    "train_kernel_alignment": "trains the layer on the kernel of {circuit}",
+    "expressibility": "computes the expressibility of {circuit}",
+    "entangling_capability": "computes the entangling capability of {circuit}",
     **{
         f"QuantumKernelClassifier.{method}": (
-            "computes the kernel of the untransformed circuit between X and the training set"
+            "computes the kernel of {circuit} between X and the training set"
         )
         for method in ("decision_function", "predict", "predict_proba")
     },
 }
+
+#: The callers of :func:`_resolve_layer` that ``apply_shots`` with a finite
+#: count does not refuse (#956).  ``overlap_kernel_matrix`` builds its own
+#: circuits from the layer's operations and samples with its own ``shots=``.
+#: The diagnostics draw their own weights for every state; what they do
+#: inside the block is #970.
+_OWN_SHOTS = frozenset({"overlap_kernel_matrix", "expressibility", "entangling_capability"})
 
 
 def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
@@ -252,15 +281,22 @@ def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
     layer's QNode at ``"all"`` carries no transform, so that check alone
     would let it through.
 
-    Both refusals name ``caller``, the function or method called.  That of
-    a transformed QNode says what ``caller`` computes (``_COMPUTES``) and
-    points to ``noise_level=`` only where ``caller`` takes it (#954).
+    Inside :func:`~hqnn_forge.noise.apply_shots` with a finite count it
+    raises for every caller but those in ``_OWN_SHOTS``, at every
+    ``noise_level`` (module docstring, *Inside a shot block*).  The sampled
+    QNode carries no transform but the ``broadcast_expand`` the transform
+    check allows, so that check alone would let it through.
+
+    All three refusals name ``caller``, the function or method called.  That
+    of a shot block and that of a transformed QNode say what ``caller``
+    computes (``_COMPUTES``); the latter points to ``noise_level=`` only
+    where ``caller`` takes it (#954).
     """
     found, qlayer, _ = resolve_encoding_layer(layer, caller, allow_model=False)
     encoder = require_prepare_inputs(found, caller)
     # A p > 0 block sets _hqnn_noise_original while its noisy QNode is in
     # place; p = 0 swaps nothing and leaves it None, and apply_shots sets
-    # _hqnn_shots_original instead, so neither is refused here.
+    # _hqnn_shots_original instead (refused below), so neither is refused here.
     if getattr(qlayer, "_hqnn_noise_original", None) is not None:
         if caller in _TAKES_NOISE_LEVEL:
             advice = (
@@ -279,6 +315,27 @@ def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
             f"{caller} cannot run inside apply_depolarizing_noise with p > 0: the kernels "
             f"replay the layer's own circuit and refuse the block's QNode on every layer and "
             f"at every position.  Call it outside the block{advice}"
+        )
+    # apply_shots swaps in a sampled QNode whose shots the level-0 tape keeps:
+    # the state and density-matrix replays then failed with PennyLane's
+    # DeviceError, and noise_level > 0 built a QNode without them and gave the
+    # exact kernel (#956).  shots=None swaps in an exact QNode and is let through.
+    shots = qnode_shots(qlayer.qnode)
+    if (
+        getattr(qlayer, "_hqnn_shots_original", None) is not None
+        and shots is not None
+        and caller not in _OWN_SHOTS
+    ):
+        noise = (
+            ", at every noise_level,"
+            if caller in _TAKES_NOISE_LEVEL or caller.startswith("QuantumKernelClassifier.")
+            else ""
+        )
+        computes = _COMPUTES[caller].format(circuit="the circuit")
+        raise RuntimeError(
+            f"{caller} cannot run inside apply_shots with {shots} shots: it {computes} "
+            f"exactly{noise} and does not sample.  Call it outside the block, or use "
+            f"overlap_kernel_matrix(..., shots={shots}) for a kernel estimated from shots."
         )
     # The level=0 tape drops every transform on the QNode and the replay runs
     # on its own device, so a transformed circuit (qml.add_noise, a compile
@@ -299,7 +356,8 @@ def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
             else ""
         )
         raise RuntimeError(
-            f"{caller} {_COMPUTES[caller]}, but the layer's QNode carries {unknown}, which "
+            f"{caller} {_COMPUTES[caller].format(circuit='the untransformed circuit')}, but the "
+            f"layer's QNode carries {unknown}, which "
             f"the replay would drop.{advice}"
         )
     return encoder
@@ -453,10 +511,13 @@ def encoded_states(
     RuntimeError
         Inside :func:`hqnn_forge.noise.apply_depolarizing_noise` with
         ``p > 0``, on every layer and at every position, before any circuit
-        runs (module docstring, *Inside a noise block*); or if the layer's
-        QNode carries a transform other than ``broadcast_expand``: the
-        replay would drop it, so it refuses rather than return the
-        untransformed states.  Either message names the function called.
+        runs (module docstring, *Inside a noise block*); inside
+        :func:`hqnn_forge.noise.apply_shots` with a finite count, on every
+        layer and at every ``noise_level``, before any circuit runs (*Inside
+        a shot block*); or if the layer's QNode carries a transform other
+        than ``broadcast_expand``: the replay would drop it, so it refuses
+        rather than return the untransformed states.  Each message names
+        the function called.
     """
     batch_size = _check_batch_size(batch_size)
     encoder = _resolve_layer(layer, "encoded_states")
@@ -801,8 +862,9 @@ def train_kernel_alignment(
     params = [p for p in layer.parameters() if p.requires_grad]
     if not params:
         raise ValueError("layer has no trainable parameters.")
-    # Resolved here too, so that inside a p > 0 noise block the refusal names
-    # this function, not the quantum_kernel_matrix each step calls (#937).
+    # Resolved here too, so that inside a p > 0 noise block or a shot block
+    # the refusal names this function, not the quantum_kernel_matrix each step
+    # calls (#937, #956).
     _resolve_layer(layer, "train_kernel_alignment")
     optimiser = torch.optim.Adam(params, lr=lr)
     positives = torch.nonzero(labels == labels.max()).reshape(-1)
@@ -904,7 +966,9 @@ def overlap_kernel_matrix(
         ``mcmc=True``; ``default.qubit`` and ``lightning.qubit`` otherwise
         sample the circuit's).  A ``device`` built without wires simulates
         the circuit's, so ``n`` is the layer's ``n_qubits`` then.
-        Above the bound the run failed naming no argument (#934).
+        Above the bound the run failed naming no argument (#934).  The count
+        of an enclosing :func:`~hqnn_forge.noise.apply_shots` block is not
+        used; only this one is (module docstring, *Inside a shot block*).
     seed:
         Seed of the sampling on the default device; ignored with ``device``.
     device:
@@ -924,7 +988,9 @@ def overlap_kernel_matrix(
     Raises
     ------
     TypeError, ValueError, RuntimeError
-        As :func:`quantum_kernel_matrix`; also ``ValueError`` for
+        As :func:`quantum_kernel_matrix`, except that
+        :func:`~hqnn_forge.noise.apply_shots` is not refused; also
+        ``ValueError`` for
         ``shots`` that is not ``None`` or a positive integer (a Python or
         NumPy one, #662) or is above the
         bound, ``project_psd`` with ``Y``, or
@@ -1002,11 +1068,12 @@ def _density_in_torch(
     ``gamma > 0`` while its ``qlayer`` holds the QNode it was built with, at
     ``noise_level = 0`` and at ``"end"`` and ``"all"``
     (:func:`_dephased_density_matrices`).  ``"cz"`` with ``noise_level > 0``
-    is replayed, and raises there, as the pulse has no CZ; so is a QNode
-    swapped in by :func:`~hqnn_forge.noise.apply_shots`, whose circuit is
-    the one the replay reads.  One swapped in by
-    :func:`~hqnn_forge.noise.apply_depolarizing_noise` at ``p > 0`` never
-    gets here: :func:`_resolve_layer` refuses it (#937).
+    is replayed, and raises there, as the pulse has no CZ; so is the exact
+    QNode swapped in by ``apply_shots(layer, None)``, whose circuit is the
+    one the replay reads.  One swapped in by
+    :func:`~hqnn_forge.noise.apply_depolarizing_noise` at ``p > 0`` or by
+    :func:`~hqnn_forge.noise.apply_shots` with a finite count never gets
+    here: :func:`_resolve_layer` refuses it (#937, #956).
     """
     return (
         isinstance(qlayer, _DephasedTorchLayer)

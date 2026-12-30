@@ -920,8 +920,9 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
     def _test_kernel(self, X: npt.ArrayLike, method: str) -> np.ndarray:
         check_is_fitted(self, "svc_")
         X_arr = validate_data(self, X, dtype=np.float64, reset=False)
-        # Inside a p > 0 apply_depolarizing_noise block on layer_, the refusal
-        # names the method called, not the kernels function it uses (#937).
+        # Inside a p > 0 apply_depolarizing_noise block or a finite-count
+        # apply_shots block on layer_, the refusal names the method called, not
+        # the kernels function it uses (#937, #956).
         kernels._resolve_layer(self.layer_, f"QuantumKernelClassifier.{method}")
         encoded = self._encode(torch.tensor(X_arr), self.layer_, self._fit_config)
         return self._kernel(self._fit_config, encoded, self._train_encoded)

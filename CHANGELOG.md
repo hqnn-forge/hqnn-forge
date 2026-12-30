@@ -1682,6 +1682,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `quantum_kernel_matrix`, which spoke of a state-vector kernel and pointed to a `noise_level=`
   most of them do not take; it now points to `noise_level=` only in `quantum_kernel_matrix` and
   `encoded_density_matrices` (#954, #969)
+- Inside `apply_shots` with a finite count, the kernels (`quantum_kernel_matrix`,
+  `encoded_density_matrices`, `encoded_states`, `train_kernel_alignment` and
+  `QuantumKernelClassifier`'s `decision_function`, `predict` and `predict_proba` on its
+  `layer_`) raise the same `RuntimeError` at every `noise_level`, on every layer, before any
+  circuit runs, naming the function and the count and pointing to `overlap_kernel_matrix(...,
+  shots=)` for a kernel estimated from shots. Before, `noise_level=0` failed with PennyLane's
+  `DeviceError: Measurement state(...) not accepted with finite shots`, naming no argument,
+  and `noise_level > 0` returned the exact kernel, the shots silently ignored.
+  `apply_shots(layer, None)`, `overlap_kernel_matrix` (which samples with its own `shots=`)
+  and the diagnostics are unchanged (#956, #972)
 - `ParallelHybridClassifier` refuses a `classical_hidden_dim` that is not an integer (`1.5`,
   `None`), is a `bool` or is negative with the same `ValueError` naming it, in the form
   `n_layers` uses, before any layer is built, where torch raised `TypeError: empty(): argument
