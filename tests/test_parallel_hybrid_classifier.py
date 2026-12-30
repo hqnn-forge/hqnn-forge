@@ -10,11 +10,14 @@ tests/test_binary_classifiers.py.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
 from hqnn_forge.models import ParallelHybridClassifier
+from hqnn_forge.utils import load_checkpoint, save_checkpoint
 
 BATCH = 8
 N_QUBITS = 4
@@ -217,3 +220,136 @@ class TestInitStrategies:
         restricted = _build_for_init("restricted").quantum_layer.qlayer.weights.data
         block_local = _build_for_init("block_local").quantum_layer.qlayer.weights.data
         assert not torch.allclose(restricted, block_local)
+
+
+# ---------------------------------------------------------------------------
+# classical_hidden_dim: an integer of at least 1 (#942)
+# ---------------------------------------------------------------------------
+#: A small model on the exact simulator: 3 inputs, 2 qubits, 1 ring layer.
+WIDTH_CHECK: dict = dict(
+    n_input_features=3,
+    n_qubits=2,
+    n_layers=1,
+    device_name="default.qubit",
+    diff_method="backprop",
+    init_strategy="normal",
+)
+
+
+def _width_message(shown: str) -> str:
+    return f"classical_hidden_dim must be a positive int; got {shown}."
+
+
+class TestClassicalHiddenDim:
+    """
+    The branch is ``Linear(n_in → h) → ReLU → Linear(h → h) → ReLU``.  At
+    ``h = 0`` it outputs ``(batch, 0)`` and the model computes exactly
+    ``HybridBinaryClassifier``; below 0, or for a non-integer, torch failed
+    naming no argument.  Every such ``h`` is refused by name, in the form of
+    ``n_layers`` (#932), before anything is built.
+    """
+
+    @pytest.mark.parametrize(
+        ("width", "shown"),
+        [
+            (0, "0"),
+            (-1, "-1"),
+            (1.5, "1.5"),
+            (2.0, "2.0"),
+            (True, "True"),
+            (False, "False"),
+            (None, "None"),
+            ("16", "'16'"),
+            (np.int64(0), "np.int64(0)"),
+        ],
+    )
+    def test_is_refused_naming_it(self, width: object, shown: str) -> None:
+        with pytest.raises(ValueError) as refused:
+            ParallelHybridClassifier(classical_hidden_dim=width, **WIDTH_CHECK)  # type: ignore[arg-type]
+        assert str(refused.value) == _width_message(shown)
+
+    @pytest.mark.parametrize("init_seed", [None, 7])
+    def test_is_refused_before_any_layer_is_built(
+        self, init_seed: int | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        No ``nn.Linear`` and no quantum branch are built, and the global RNG
+        is where it was: unseeded, building any ``nn.Linear`` would draw from it.
+        """
+
+        def built(*args: object, **kwargs: object) -> None:
+            raise AssertionError("a layer was built before classical_hidden_dim was checked")
+
+        monkeypatch.setattr(torch.nn, "Linear", built)
+        monkeypatch.setattr(ParallelHybridClassifier, "_build_trunk", built)
+        torch.manual_seed(123)
+        before = torch.random.get_rng_state()
+        with pytest.raises(ValueError) as refused:
+            ParallelHybridClassifier(classical_hidden_dim=0, init_seed=init_seed, **WIDTH_CHECK)
+        assert str(refused.value) == _width_message("0")
+        assert torch.equal(torch.random.get_rng_state(), before)
+
+    @pytest.mark.parametrize("integer", [np.int64, np.int32, np.uint8])
+    def test_a_numpy_integer_builds_the_same_model(self, integer: type) -> None:
+        """
+        ``integer(1)`` builds the model ``1`` builds: the same parameters,
+        bit for bit, at the same seed, and the same logits.  Its count is the
+        one width 1 gives by hand: branch ``(3·1 + 1) + (1·1 + 1) = 6``,
+        encoder ``3·2 + 2 = 8``, circuit ``1·2·3 = 6``, head ``(1 + 2) + 1 = 4``.
+        """
+        x = torch.tensor([[0.4, -1.1, 0.7], [2.0, 0.3, -0.5]])
+        reference = ParallelHybridClassifier(classical_hidden_dim=1, init_seed=3, **WIDTH_CHECK)
+        model = ParallelHybridClassifier(
+            classical_hidden_dim=integer(1),  # type: ignore[arg-type]
+            init_seed=3,
+            **WIDTH_CHECK,
+        )
+
+        assert reference.count_parameters() == 6 + 8 + 6 + 4
+        expected = reference.state_dict()
+        state = model.state_dict()
+        assert list(state) == list(expected)
+        for name, tensor in state.items():
+            assert torch.equal(tensor, expected[name]), name
+        with torch.no_grad():
+            assert torch.equal(model(x), reference(x))
+
+    def test_a_numpy_width_is_used_and_stored_as_the_int(self, tmp_path: Path) -> None:
+        """
+        ``np.uint8(255)`` builds and saves the model ``255`` builds.  The
+        width is used as the int it equals: kept as given, the head's input
+        width ``np.uint8(255) + 2`` (two readouts) wrapped to 1 in uint8, and
+        ``get_config`` recorded a ``numpy.uint8``, which ``load_checkpoint``
+        (``weights_only=True``) refuses.
+        """
+        x = torch.tensor([[0.4, -1.1, 0.7], [2.0, 0.3, -0.5]])
+        reference = ParallelHybridClassifier(
+            classical_hidden_dim=255, init_seed=3, **WIDTH_CHECK
+        ).eval()
+        model = ParallelHybridClassifier(
+            classical_hidden_dim=np.uint8(255),  # type: ignore[arg-type]
+            init_seed=3,
+            **WIDTH_CHECK,
+        ).eval()
+
+        assert reference.head.in_features == 255 + 2
+        assert model.head.in_features == 255 + 2
+        assert type(model.classical_hidden_dim) is int
+        config = model.get_config()
+        assert type(config["classical_hidden_dim"]) is int
+        assert config == reference.get_config()
+        expected = reference.state_dict()
+        state = model.state_dict()
+        assert list(state) == list(expected)
+        for name, tensor in state.items():
+            assert torch.equal(tensor, expected[name]), name
+        with torch.no_grad():
+            assert torch.equal(model(x), reference(x))
+
+        save_checkpoint(model, tmp_path / "model.pt")
+        loaded = load_checkpoint(tmp_path / "model.pt").eval()
+        assert loaded.get_config() == reference.get_config()
+        for name, tensor in loaded.state_dict().items():
+            assert torch.equal(tensor, expected[name]), name
+        with torch.no_grad():
+            assert torch.equal(loaded(x), reference(x))
