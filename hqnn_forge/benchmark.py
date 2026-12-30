@@ -630,9 +630,10 @@ class Tuning:
         a float such as ``7.5`` or ``10.0``, a ``bool``, a value below 1, or
         ``None`` other than for ``patience``) raises its ``ValueError``, and
         an ``lr`` that is not a finite real number ``> 0`` (NaN, ``0``,
-        ``inf``, a ``bool``) raises the ``ValueError`` :func:`run_benchmark`
-        raises for it, each message prefixed with the model (``hybrid:
-        ...``).  NumPy numbers are accepted and kept as given.
+        ``inf``, a ``bool``, a tensor) raises the ``ValueError``
+        :func:`run_benchmark` raises for it, each message prefixed with the
+        model (``hybrid: ...``).  NumPy numbers are accepted and kept as
+        given.
     inner_folds:
         Stratified folds of the outer training part a configuration is scored
         on.  Default 3.
@@ -960,9 +961,9 @@ def run_benchmark(
         refuses (NaN, a float such as ``7.5`` or ``10.0``, a ``bool``, a value
         below 1, or ``None`` other than for ``patience``) raises its
         ``ValueError``, and an ``lr`` that is not a finite real number ``> 0``
-        (NaN, ``0``, ``inf``, a ``bool``) raises ``ValueError: lr must be a
-        finite number > 0; got inf.``  NumPy numbers are accepted and used as
-        given.
+        (NaN, ``0``, ``inf``, a ``bool``, a tensor) raises ``ValueError: lr
+        must be a finite number > 0; got inf.``  NumPy numbers are accepted
+        and used as given.
     random_state:
         Root seed.  Every fold split, SMOTE draw, initialisation and batch
         order derives from it, so a run is repeatable; the seeds used are in
