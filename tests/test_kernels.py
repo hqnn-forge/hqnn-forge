@@ -37,6 +37,7 @@ from hqnn_forge.encoding import (
     AnalogRydbergLayer,
     DataReuploadingLayer,
     QuantumEncodingLayer,
+    analog_rydberg,
 )
 from hqnn_forge.encoding.iqp_embedding import IQPEncodingLayer
 from hqnn_forge.kernels import (
@@ -47,6 +48,7 @@ from hqnn_forge.kernels import (
     quantum_kernel_matrix,
     train_kernel_alignment,
 )
+from hqnn_forge.noise import CHANNELS, Position
 
 N_QUBITS = 3
 M = 7  # samples
@@ -1383,6 +1385,190 @@ class TestNoisyKernel:
     def test_density_kernel_shape_checks(self) -> None:
         with pytest.raises(ValueError, match="stacks of equal square matrices"):
             kernels.kernel_from_density_matrices(torch.zeros(2, 4, 4), torch.zeros(2, 2, 2))
+
+
+#: Every layer of ``ALL_LAYERS``, one with CZ gates for ``"cz"`` to place a
+#: channel after, and the dephased analog layer, whose noisy circuit at
+#: ``"all"`` is its own (#717).
+BLOCK_LAYERS: dict[str, Callable[[], torch.nn.Module]] = {
+    **{str(param.id): param.values[0] for param in ALL_LAYERS},  # type: ignore[misc]
+    "rydberg-entangler": lambda: QuantumEncodingLayer(
+        n_qubits=N_QUBITS,
+        n_layers=1,
+        entangler="rydberg",
+        device_name="default.qubit",
+        diff_method="backprop",
+    ),
+    "analog-rydberg-dephased": lambda: AnalogRydbergLayer(
+        n_qubits=N_QUBITS, n_segments=2, gamma=1.0, n_steps=3
+    ),
+}
+
+#: Every ``(layer, position)`` cell of ``BLOCK_LAYERS``.  In all but the
+#: dephased layer at ``"all"`` the block's QNode carries ``_insert_noise``; in
+#: that one it is the layer's own circuit without a transform (#717), and was
+#: replayed until #937.
+BLOCK_CELLS = [(name, position) for name in BLOCK_LAYERS for position in ("all", "end", "cz")]
+
+
+def _block_refusal(caller: str) -> str:
+    """The message of ``_resolve_layer`` inside a ``p > 0`` block, typed in here."""
+    advice = (
+        ", and pass noise_level=p with noise_position= the block's position for the same "
+        "depolarising noise (the kernels have no other channel)."
+        if caller in ("quantum_kernel_matrix", "encoded_density_matrices")
+        else f"; {caller} takes no noise argument."
+    )
+    return (
+        f"{caller} cannot run inside apply_depolarizing_noise with p > 0: the kernels replay "
+        f"the layer's own circuit and refuse the block's QNode on every layer and at every "
+        f"position.  Call it outside the block{advice}"
+    )
+
+
+class TestInsideANoiseBlock:
+    """
+    The kernels inside ``apply_depolarizing_noise(layer, p > 0)`` (#937).
+
+    The block swaps a noisy QNode into ``qlayer``.  Whatever that QNode is
+    (``_insert_noise`` on the circuit, or the dephased analog layer's own
+    circuit with the channel between the segments at ``"all"``), every
+    function that resolves a layer through ``_resolve_layer`` refuses it,
+    before running any circuit, with one message per caller.  Outside the
+    block, ``noise_level`` gives the block's states for the depolarising
+    channel.
+    """
+
+    @pytest.mark.parametrize("channel", list(CHANNELS))
+    @pytest.mark.parametrize(
+        ("name", "position"), BLOCK_CELLS, ids=[f"{n}-{p}" for n, p in BLOCK_CELLS]
+    )
+    def test_every_cell_is_refused_before_any_circuit_runs(
+        self, name: str, position: str, channel: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from hqnn_forge.diagnostics import entangling_capability, expressibility
+        from hqnn_forge.noise import apply_depolarizing_noise
+
+        layer = BLOCK_LAYERS[name]()
+        X = _inputs_for(layer)[:3]
+        executions = _count_executions(monkeypatch)
+        # The replay runs tapes through qml.execute; a call of the QNode (the
+        # layer's forward) does not, so it is recorded separately.
+        qnode_calls: list[qml.QNode] = []
+        real_call = qml.QNode.__call__
+
+        def recording_call(qnode: qml.QNode, *args: object, **kwargs: object) -> object:
+            qnode_calls.append(qnode)
+            return real_call(qnode, *args, **kwargs)
+
+        monkeypatch.setattr(qml.QNode, "__call__", recording_call)
+        # The dephased analog layer computes ρ(T) in torch, through no QNode.
+        evolutions: list[object] = []
+        real_final = analog_rydberg._final_density_matrix
+
+        def recording_final(*args: Any) -> torch.Tensor:
+            evolutions.append(args)
+            return real_final(*args)
+
+        monkeypatch.setattr(analog_rydberg, "_final_density_matrix", recording_final)
+        weights = [p.detach().clone() for p in layer.parameters()]
+        calls: list[tuple[str, Callable[[], object]]] = [
+            ("quantum_kernel_matrix", lambda: quantum_kernel_matrix(X, layer)),
+            ("encoded_density_matrices", lambda: kernels.encoded_density_matrices(X, layer)),
+            ("encoded_states", lambda: kernels.encoded_states(X, layer)),
+            ("overlap_kernel_matrix", lambda: kernels.overlap_kernel_matrix(X, layer)),
+            ("expressibility", lambda: expressibility(layer, n_pairs=2)),
+            ("entangling_capability", lambda: entangling_capability(layer, n_samples=2)),
+            (
+                "train_kernel_alignment",
+                lambda: train_kernel_alignment(layer, X, torch.tensor([0, 1, 0]), steps=1),
+            ),
+        ]
+        with apply_depolarizing_noise(layer, 0.1, position=position, channel=channel):  # type: ignore[arg-type]
+            for caller, call in calls:
+                with pytest.raises(RuntimeError) as raised:
+                    call()
+                assert str(raised.value) == _block_refusal(caller)
+            # noise_level= inside the block is refused too: it would replace the
+            # block's p at "all" on the dephased layer, and stack on it elsewhere.
+            with pytest.raises(
+                RuntimeError, match=re.escape(_block_refusal(caller="quantum_kernel_matrix"))
+            ):
+                quantum_kernel_matrix(X, layer, noise_level=0.2, noise_position="end")
+        assert executions == []
+        assert qnode_calls == []
+        assert evolutions == []
+        assert all(torch.equal(w, p) for w, p in zip(weights, layer.parameters(), strict=True))
+
+    @pytest.mark.parametrize("build", ALL_LAYERS)
+    def test_outside_the_block_and_at_p_zero_nothing_changes(self, build) -> None:
+        """
+        A ``p = 0`` block swaps no QNode, so the kernels inside it are those
+        outside it, bit for bit, and so are they after a ``p > 0`` block has
+        closed.
+        """
+        from hqnn_forge.noise import apply_depolarizing_noise
+
+        layer = build()
+        X = _inputs_for(layer)[:3]
+        outside = quantum_kernel_matrix(X, layer)
+        with apply_depolarizing_noise(layer, 0.0):
+            inside = quantum_kernel_matrix(X, layer)
+            noisy_inside = quantum_kernel_matrix(X, layer, noise_level=0.1)
+        with apply_depolarizing_noise(layer, 0.1, position="end"):
+            pass
+        assert torch.equal(inside, outside)
+        assert torch.equal(noisy_inside, quantum_kernel_matrix(X, layer, noise_level=0.1))
+        assert torch.equal(quantum_kernel_matrix(X, layer), outside)
+
+    @pytest.mark.parametrize(
+        ("name", "position"),
+        [(n, p) for n in BLOCK_LAYERS for p in ("all", "end")] + [("rydberg-entangler", "cz")],
+        ids=lambda v: str(v),
+    )
+    def test_noise_level_gives_the_states_of_the_blocks_circuit(
+        self, name: str, position: Position
+    ) -> None:
+        """
+        What the refusal points to: ``noise_level=p`` at the block's
+        position outside the block equals the density matrices of the
+        circuit the block swaps in, its tape at the ``"user"`` level (the
+        inserted channels included) run per row on ``default.mixed`` with
+        ``qml.density_matrix``, and so does the kernel ``Tr[ρ(x) ρ(y)]``.
+        """
+        from hqnn_forge.noise import apply_depolarizing_noise
+
+        p = 0.1
+        layer: Any = BLOCK_LAYERS[name]()
+        X = _inputs_for(layer)[:3]
+        prepared = layer.prepare_inputs(X.to(torch.float64))
+        qlayer = layer.qlayer
+        weights = {k: v.detach().to(torch.float64) for k, v in qlayer.qnode_weights.items()}
+        n = layer.n_qubits
+        with apply_depolarizing_noise(layer, p, position=position):
+            tapes = [
+                qml.workflow.construct_tape(qlayer.qnode, level="user")(row, **weights).copy(
+                    measurements=[qml.density_matrix(wires=range(n))]
+                )
+                for row in prepared
+            ]
+        device = qml.device("default.mixed", wires=n, seed=None)
+        block = torch.stack(
+            [
+                torch.as_tensor(r).to(torch.complex128).reshape(2**n, 2**n)
+                for r in qml.execute(tapes, device)
+            ]
+        )
+        level = kernels.encoded_density_matrices(X, layer, noise_level=p, noise_position=position)
+        torch.testing.assert_close(level, block, rtol=0, atol=1e-12)
+        torch.testing.assert_close(
+            quantum_kernel_matrix(X, layer, noise_level=p, noise_position=position),
+            torch.einsum("aij,bji->ab", block, block).real,
+            rtol=0,
+            atol=1e-12,
+        )
+        # The channel acted: the states are not those without it.
+        assert (level - kernels.encoded_density_matrices(X, layer)).abs().max() > 1e-3
 
 
 class TestGlobalNumpyRng:
