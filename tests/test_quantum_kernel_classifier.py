@@ -265,6 +265,55 @@ def test_unfitted_raises_not_fitted() -> None:
             method(X)
 
 
+@pytest.mark.parametrize("noise_level", [0.0, 0.1])
+def test_a_noise_block_on_layer_is_refused_under_the_methods_own_name(
+    noise_level: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Inside ``apply_depolarizing_noise(est.layer_, p > 0)`` each test-time
+    method raises before any circuit runs, naming itself rather than the
+    ``encoded_states`` or ``encoded_density_matrices`` it uses (#937), and
+    says it takes no noise argument: the noise is the one fitted with.
+    Afterwards the predictions are those from before the block.
+    """
+    import pennylane as qml
+
+    from hqnn_forge.noise import apply_depolarizing_noise
+
+    X, y = _data(n=12)
+    est = QuantumKernelClassifier(noise_level=noise_level, probability=True, random_state=0)
+    est.fit(X, y)
+    before = est.decision_function(X[:3])
+    calls: list[object] = []
+    real_call = qml.QNode.__call__
+    real_execute = qml.execute
+
+    def recording_call(qnode: qml.QNode, *args: object, **kwargs: object) -> object:
+        calls.append(qnode)
+        return real_call(qnode, *args, **kwargs)
+
+    def recording_execute(*args: object, **kwargs: object) -> object:
+        calls.append(args)
+        return real_execute(*args, **kwargs)
+
+    monkeypatch.setattr(qml.QNode, "__call__", recording_call)
+    monkeypatch.setattr(qml, "execute", recording_execute)
+    with apply_depolarizing_noise(est.layer_, 0.1):
+        for name in ("decision_function", "predict", "predict_proba"):
+            with pytest.raises(RuntimeError) as raised:
+                getattr(est, name)(X[:3])
+            caller = f"QuantumKernelClassifier.{name}"
+            assert str(raised.value) == (
+                f"{caller} cannot run inside apply_depolarizing_noise with p > 0: the kernels "
+                f"replay the layer's own circuit and refuse the block's QNode on every layer "
+                f"and at every position.  Call it outside the block; {caller} takes no noise "
+                f"argument."
+            )
+    assert calls == []
+    monkeypatch.undo()
+    np.testing.assert_array_equal(est.decision_function(X[:3]), before)
+
+
 @pytest.mark.parametrize("params", [{}, {"encoding": "reuploading", "noise_level": 0.1}])
 def test_pickle_round_trip_predicts_the_same(params: dict[str, Any]) -> None:
     X, y = _data()

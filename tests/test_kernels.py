@@ -37,6 +37,7 @@ from hqnn_forge.encoding import (
     AnalogRydbergLayer,
     DataReuploadingLayer,
     QuantumEncodingLayer,
+    analog_rydberg,
 )
 from hqnn_forge.encoding.iqp_embedding import IQPEncodingLayer
 from hqnn_forge.kernels import (
@@ -1416,6 +1417,16 @@ class TestInsideANoiseBlock:
             return real_call(qnode, *args, **kwargs)
 
         monkeypatch.setattr(qml.QNode, "__call__", recording_call)
+        # The dephased analog layer computes ρ(T) in torch, through no QNode.
+        evolutions: list[object] = []
+        real_final = analog_rydberg._final_density_matrix
+
+        def recording_final(*args: Any) -> torch.Tensor:
+            evolutions.append(args)
+            return real_final(*args)
+
+        monkeypatch.setattr(analog_rydberg, "_final_density_matrix", recording_final)
+        weights = [p.detach().clone() for p in layer.parameters()]
         calls: list[tuple[str, Callable[[], object]]] = [
             ("quantum_kernel_matrix", lambda: quantum_kernel_matrix(X, layer)),
             ("encoded_density_matrices", lambda: kernels.encoded_density_matrices(X, layer)),
@@ -1423,6 +1434,10 @@ class TestInsideANoiseBlock:
             ("overlap_kernel_matrix", lambda: kernels.overlap_kernel_matrix(X, layer)),
             ("expressibility", lambda: expressibility(layer, n_pairs=2)),
             ("entangling_capability", lambda: entangling_capability(layer, n_samples=2)),
+            (
+                "train_kernel_alignment",
+                lambda: train_kernel_alignment(layer, X, torch.tensor([0, 1, 0]), steps=1),
+            ),
         ]
         with apply_depolarizing_noise(layer, 0.1, position=position, channel=channel):  # type: ignore[arg-type]
             for caller, call in calls:
@@ -1437,6 +1452,8 @@ class TestInsideANoiseBlock:
                 quantum_kernel_matrix(X, layer, noise_level=0.2, noise_position="end")
         assert executions == []
         assert qnode_calls == []
+        assert evolutions == []
+        assert all(torch.equal(w, p) for w, p in zip(weights, layer.parameters(), strict=True))
 
     @pytest.mark.parametrize("build", ALL_LAYERS)
     def test_outside_the_block_and_at_p_zero_nothing_changes(self, build) -> None:

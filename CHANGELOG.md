@@ -1621,8 +1621,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `ValueError` named no argument; the message for a count below 1 is now the layers' own
   (#934, #940)
 - The kernels (`quantum_kernel_matrix`, `encoded_density_matrices`, `encoded_states`,
-  `overlap_kernel_matrix`, and the diagnostics `expressibility` and `entangling_capability`)
-  raise the same `RuntimeError` inside `apply_depolarizing_noise` with `p > 0` on every
+  `overlap_kernel_matrix`, `train_kernel_alignment`, the diagnostics `expressibility` and
+  `entangling_capability`, and `QuantumKernelClassifier`'s `decision_function`, `predict` and
+  `predict_proba` on its `layer_`) raise the same `RuntimeError` inside `apply_depolarizing_noise` with `p > 0` on every
   layer and at every position, whatever the channel, before any circuit runs, naming the
   function and pointing to `noise_level=` where it takes one. Before, `AnalogRydbergLayer`
   with `gamma > 0` at `position="all"` was the exception: its noisy QNode carries no

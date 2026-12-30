@@ -48,10 +48,12 @@ Inside a noise block
 --------------------
 Inside :func:`~hqnn_forge.noise.apply_depolarizing_noise` with ``p > 0``
 every function here that takes a layer (and
-:func:`~hqnn_forge.diagnostics.expressibility` and
-:func:`~hqnn_forge.diagnostics.entangling_capability`, which resolve it the
-same way) raises ``RuntimeError`` before any circuit runs, on every layer
-and at every position, whatever the channel (#937).  The block swaps a
+:func:`~hqnn_forge.diagnostics.expressibility`,
+:func:`~hqnn_forge.diagnostics.entangling_capability` and the test-time
+methods of :class:`~hqnn_forge.sklearn.QuantumKernelClassifier` on its
+``layer_``, which resolve it the same way) raises ``RuntimeError`` before
+any circuit runs, on every layer and at every position, whatever the
+channel (#937), naming the function or method called.  The block swaps a
 noisy QNode into the layer.  On most layers and positions that QNode
 carries the ``qml.noise.insert`` transform, which the replay would drop.
 On :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0`` at
@@ -754,6 +756,9 @@ def train_kernel_alignment(
     params = [p for p in layer.parameters() if p.requires_grad]
     if not params:
         raise ValueError("layer has no trainable parameters.")
+    # Resolved here too, so that inside a p > 0 noise block the refusal names
+    # this function, not the quantum_kernel_matrix each step calls (#937).
+    _resolve_layer(layer, "train_kernel_alignment")
     optimiser = torch.optim.Adam(params, lr=lr)
     positives = torch.nonzero(labels == labels.max()).reshape(-1)
     negatives = torch.nonzero(labels != labels.max()).reshape(-1)
