@@ -178,7 +178,8 @@ def _held_count(
     """
     ``count``, or a ``ValueError`` naming it if torch cannot hold that many rows.
 
-    ``count`` is ``value`` as :func:`_positive_integer` returned it, the first
+    ``count`` is ``value`` as :func:`_positive_integer` (or ``check_int``,
+    for ``shots``) returned it, the first
     dimension of a tensor whose other dimensions hold ``row_bytes`` bytes:
     torch holds at most ``(2^63 − 1) // row_bytes`` such rows
     (:data:`_MOST_BYTES`).  Above it torch fails with an error that names no
