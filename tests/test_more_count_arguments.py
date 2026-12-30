@@ -606,3 +606,57 @@ class TestPCAComponents:
         for name in ("components_", "mean_", "std_", "explained_variance_"):
             np.testing.assert_array_equal(getattr(given, name), getattr(plain, name), name)
         torch.testing.assert_close(given.transform(X), plain.transform(X), rtol=0, atol=0)
+
+
+# ---------------------------------------------------------------------------
+# The minimum of each site is unchanged.  The sites whose own test files do
+# not already pin the message one below it: the count just below the minimum
+# is refused with the shared message, and the minimum itself is accepted.
+# ---------------------------------------------------------------------------
+
+BELOW_MINIMUM = [
+    pytest.param(lambda: friedman_from_ranks(RANKS, 1), "n_datasets", 1, 2, id="friedman"),
+    pytest.param(lambda: nemenyi_critical_difference(1, 10), "n_models", 1, 2, id="nemenyi-k"),
+    pytest.param(lambda: nemenyi_critical_difference(3, 0), "n_datasets", 0, 1, id="nemenyi-N"),
+    pytest.param(
+        lambda: restricted_normal_init_(torch.empty(1, 1, 3), 0, 1), "n_qubits", 0, 1, id="rv-q"
+    ),
+    pytest.param(
+        lambda: restricted_normal_init_(torch.empty(1, 1, 3), 1, 0), "n_layers", 0, 1, id="rv-l"
+    ),
+    pytest.param(lambda: block_local_init_(torch.empty(1, 1, 3), 0), "n_qubits", 0, 1, id="bl"),
+    pytest.param(lambda: haar_fidelity_bin_probabilities(0, 4), "n_qubits", 0, 1, id="haar-q"),
+    pytest.param(lambda: haar_fidelity_bin_probabilities(2, 0), "n_bins", 0, 1, id="haar-b"),
+    pytest.param(
+        lambda: effective_dimension_from_spectra(SPECTRA, 1), "n_data", 1, 2, id="spectra"
+    ),
+]
+
+
+class TestMinimaUnchanged:
+    @pytest.mark.parametrize(("call", "name", "value", "minimum"), BELOW_MINIMUM)
+    def test_one_below_the_minimum_is_refused(
+        self, call: Any, name: str, value: int, minimum: int
+    ) -> None:
+        with pytest.raises(ValueError) as refused:
+            call()
+        assert str(refused.value) == refusal(name, value, minimum)
+
+    def test_the_minimum_is_accepted(self) -> None:
+        assert friedman_from_ranks([1.5, 1.5], 2).n_datasets == 2
+        assert nemenyi_critical_difference(2, 1) > 0.0
+        torch.manual_seed(0)
+        unit = torch.empty(1, 1, 3).normal_()
+        # σ = π / sqrt(1 * 1) = π, which the initialisers warn restricts nothing.
+        torch.manual_seed(0)
+        with pytest.warns(UserWarning, match="restricts nothing"):
+            drawn = restricted_normal_init_(torch.empty(1, 1, 3), 1, 1)
+        torch.testing.assert_close(drawn, unit * math.pi)
+        torch.manual_seed(0)
+        with pytest.warns(UserWarning, match="restricts nothing"):
+            drawn = block_local_init_(torch.empty(1, 1, 3), 1)
+        torch.testing.assert_close(drawn, unit * math.pi)
+        # One qubit, one bin: the whole Haar mass in the single bin.
+        torch.testing.assert_close(
+            haar_fidelity_bin_probabilities(1, 1), torch.ones(1, dtype=torch.float64)
+        )
