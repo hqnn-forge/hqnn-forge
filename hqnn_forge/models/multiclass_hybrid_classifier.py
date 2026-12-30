@@ -120,8 +120,8 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
     Parameters
     ----------
     n_input_features:
-        Number of raw (or PCA-reduced) input features.  Default: 8.  A positive
-        int; a NumPy integer is taken as the ``int`` it equals, also in
+        Number of raw (or PCA-reduced) input features.  Default: 8.  An int; a
+        NumPy integer is taken as the ``int`` it equals, also in
         ``get_config``.
     n_qubits:
         Number of qubits in the quantum encoding layer.  Default: 8.  An int >= 2

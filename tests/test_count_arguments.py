@@ -891,17 +891,37 @@ class TestClassifierCheckpoints:
     @pytest.mark.parametrize("model", ["hybrid", "parallel", "multiclass", "fully", "baseline"])
     @pytest.mark.parametrize(
         "n_input_features",
-        [*NOT_INTEGERS, 0, -1, pytest.param(np.int64(0), id="np.int64(0)")],
+        [*NOT_INTEGERS, -1, pytest.param(np.int64(-1), id="np.int64(-1)")],
     )
     def test_n_input_features_is_refused_by_name(self, model: str, n_input_features: Any) -> None:
-        # Before, a bool was taken as 1 feature, 0 built an encoder from no
-        # features (a model constant in its input), and a float or negative
-        # width failed in nn.Linear naming no argument; without an encoder the
-        # mismatch with n_qubits was named instead.  LinearClassifier's rule.
+        # Before, a bool was taken as 1 feature, and a float or negative width
+        # failed in nn.Linear naming no argument; without an encoder the
+        # mismatch with n_qubits was named instead.
         cls, options = CHECKPOINTED[model]
         with pytest.raises(ValueError) as refused:
             cls(**{**options, "n_input_features": n_input_features})
-        assert str(refused.value) == positive("n_input_features", n_input_features)
+        assert str(refused.value) == (
+            f"n_input_features must be an int >= 0; got {n_input_features!r}."
+        )
+
+    @pytest.mark.filterwarnings("ignore:Initializing zero-element tensors:UserWarning")
+    @pytest.mark.parametrize("model", ["hybrid", "parallel", "multiclass", "baseline"])
+    def test_n_input_features_0_still_builds_and_loads(self, model: str, tmp_path: Path) -> None:
+        # #943 asks for the int in the config, not for a new minimum: 0 built an
+        # encoder (or MLP) from no features before and still does, and a NumPy
+        # 0 is recorded as the int 0, so its checkpoint loads.
+        cls, options = CHECKPOINTED[model]
+        given = cls(**{**options, "n_input_features": np.int64(0)})
+        assert type(given.get_config()["n_input_features"]) is int
+        save_checkpoint(given, tmp_path / "given.pt")
+        loaded = load_checkpoint(tmp_path / "given.pt")
+        assert _tagged(loaded.get_config()) == _tagged(given.get_config())
+        assert loaded.get_config()["n_input_features"] == 0
+
+    def test_n_input_features_0_without_an_encoder_is_the_mismatch_as_before(self) -> None:
+        cls, options = CHECKPOINTED["fully"]
+        with pytest.raises(ValueError, match=r"n_input_features \(0\) must equal"):
+            cls(**{**options, "n_input_features": 0})
 
     @pytest.mark.parametrize(
         "n_classes", [*NOT_INTEGERS, 1, 0, pytest.param(np.int64(1), id="np.int64(1)")]

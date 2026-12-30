@@ -1130,13 +1130,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ValueError: classical_hidden_dim must be a positive int; got 0.` before any layer is built.
   Use `HybridBinaryClassifier` (or `model="serial"`) for the model without a classical branch;
   with `model="serial"` the argument is unused and stays unchecked (#942, #944)
-- **`n_input_features=0` is no longer accepted** by `HybridBinaryClassifier`,
-  `ParallelHybridClassifier`, `MulticlassHybridClassifier` and `ClassicalBaseline`, nor by
-  `load_checkpoint` for a model saved with it. Before, 0 built a classical encoder (or MLP)
-  from no features, with `UserWarning: Initializing zero-element tensors is a no-op`, and the
-  model returned the same logits for every sample. It now raises `ValueError: n_input_features
-  must be a positive int; got 0.`, `LinearClassifier`'s rule; `FullyQuantumClassifier` and
-  `use_classical_encoder=False` already refused it, now with that message (#943, #960)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
@@ -1163,9 +1156,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take each as the `int` it equals and record that `int` in `get_config`, as they do for
   `n_qubits` and `n_layers`. Before, `save_checkpoint` wrote the NumPy scalar without error,
   and `load_checkpoint`, which reads with `weights_only=True`, failed with "could not be read
-  as a torch archive". A `bool` or float `n_input_features` (`True` was taken as one feature)
-  and a float `n_classes` (which failed in `nn.Linear`) are refused by name with the shared
-  message, and `n_classes=1` now reads `n_classes must be an int >= 2; got 1.` (#943, #960)
+  as a torch archive". A `bool`, float or negative `n_input_features` (`True` was taken as one
+  feature, the others failed in `nn.Linear` or as a mismatch with `n_qubits`) and a float
+  `n_classes` (which failed in `nn.Linear`) are refused by name with the shared message, and
+  `n_classes=1` now reads `n_classes must be an int >= 2; got 1.` (#943, #960)
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
   `ValueError` as layer construction on a sampling-only device, before any QNode is swapped
   or any prediction runs, instead of PennyLane's `DeviceError` at the first forward pass (#684)

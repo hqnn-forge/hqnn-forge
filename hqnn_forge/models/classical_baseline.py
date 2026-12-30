@@ -49,8 +49,8 @@ class ClassicalBaseline(BinaryClassifierBase):
     Parameters
     ----------
     n_input_features:
-        Input width, a positive int; a NumPy integer is taken as the ``int`` it
-        equals, also in ``get_config``.
+        Input width, an int; a NumPy integer is taken as the ``int`` it equals,
+        also in ``get_config``.
     hidden_dims:
         Width of each hidden layer, at least one.
     activation:
@@ -101,10 +101,10 @@ class ClassicalBaseline(BinaryClassifierBase):
                 dropout_p=dropout_p,
                 init_seed=init_seed,
             )
-            # LinearClassifier's rule, and its int in the config, which
-            # load_checkpoint reads with weights_only=True and so refuses a
-            # NumPy scalar in (#943).
-            n_input_features = check_int(n_input_features, "n_input_features", minimum=1)
+            # The int in the config, which load_checkpoint reads with
+            # weights_only=True and so refuses a NumPy scalar in (#943); the
+            # trunk's rule, with 0 still accepted as before.
+            n_input_features = check_int(n_input_features, "n_input_features", minimum=0)
             self._config["n_input_features"] = n_input_features
             if not hidden or min(hidden) < 1:
                 raise ValueError(f"hidden_dims must hold at least one width >= 1; got {hidden}.")

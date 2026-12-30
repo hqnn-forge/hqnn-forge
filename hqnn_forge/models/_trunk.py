@@ -411,11 +411,12 @@ class QuantumTrunk(nn.Module):
         # n_layers reached restricted_normal_init_, whose n_qubits * n_layers
         # wrapped in the NumPy type, 2 * np.uint8(129) = 2 (#953).
         n_layers = check_int(n_layers, "n_layers", minimum=1)
-        # And for the input width, with LinearClassifier's rule: a bool was
-        # taken as one feature, 0 built an encoder from no features (a model
-        # constant in its input), and the config kept a NumPy width, which
-        # load_checkpoint (weights_only=True) refuses (#943).
-        n_input_features = check_int(n_input_features, "n_input_features", minimum=1)
+        # And for the input width: the config kept a NumPy width, which
+        # load_checkpoint (weights_only=True) refuses (#943).  A bool, which
+        # was taken as one feature, and a float or negative width, which
+        # failed in nn.Linear naming no argument, are refused by name.  The
+        # minimum is 0, as before: 0 still builds an encoder from no features.
+        n_input_features = check_int(n_input_features, "n_input_features", minimum=0)
         register: AtomRegister | None = None
         if encoding_type == "analog":
             # The analog layer has no gates: no entangler to choose, and its
