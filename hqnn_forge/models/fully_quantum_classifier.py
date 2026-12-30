@@ -173,7 +173,9 @@ class FullyQuantumClassifier(QuantumTrunk, BinaryClassifierBase):
         Input width: equal to ``n_qubits``, or 1 to ``2**n_qubits`` with
         ``encoding_type="amplitude"`` (zero-padded).  Default: 8.
     n_qubits:
-        Number of qubits.  Default: 8.
+        Number of qubits.  Default: 8.  An int >= 2 (>= 1 with
+        ``encoding_type="analog"``); a NumPy integer is taken as the ``int`` it
+        equals, also in ``get_config``.
     n_layers:
         Variational layers (pulse segments with ``"analog"``).  Default: 2.  At
         1, with angle encoding, ⟨Z_0⟩ misses the first encoded angle under the

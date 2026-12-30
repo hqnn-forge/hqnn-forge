@@ -92,6 +92,7 @@ from pennylane.operation import Operator
 from pennylane.ops.functions import bind_new_parameters
 from torch import nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.kernels import _prepare, _resolve_layer
 
 __all__ = [
@@ -462,14 +463,16 @@ def entangling_capability(
 ) -> EntanglingCapabilityResult:
     """
     Entangling capability of ``layer``: mean Meyer–Wallach ``Q`` over sampled
-    states (see the module docstring).  Arguments as for :func:`expressibility`.
+    states (see the module docstring).  Arguments as for :func:`expressibility`;
+    ``n_samples``, the number of states, is a Python or NumPy integer of at
+    least 2 (for a standard error; not a ``bool``), recorded as an ``int``.
 
     Returns
     -------
     EntanglingCapabilityResult
     """
-    if n_samples < 2:
-        raise ValueError(f"n_samples must be ≥ 2 for a standard error; got {n_samples}.")
+    # Two states at least, for a standard error.
+    n_samples = check_int(n_samples, "n_samples", minimum=2)
     states, n_qubits = _sample_states(
         layer, n_samples, inputs, _generator(generator), "entangling_capability"
     )

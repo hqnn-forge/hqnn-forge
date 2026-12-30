@@ -93,6 +93,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.diagnostics.gradients import (
     InitFn,
     InitName,
@@ -524,7 +525,8 @@ def effective_dimension(
     gamma:
         ``γ ∈ (0, 1]``.  Default: 1.
     n_theta_samples:
-        Parameter draws.  Default: 20.
+        Parameter draws, a Python or NumPy integer ``>= 1`` (not a
+        ``bool``), recorded as an ``int``.  Default: 20.
     init:
         ``"uniform"`` over [0, 2π) (default, as in the paper),
         ``"restricted"``, ``"block_local"``, or a callable that fills the
@@ -539,8 +541,7 @@ def effective_dimension(
     -------
     EffectiveDimensionResult
     """
-    if n_theta_samples < 1:
-        raise ValueError(f"n_theta_samples must be >= 1; got {n_theta_samples}.")
+    n_theta_samples = check_int(n_theta_samples, "n_theta_samples", minimum=1)
     X = _check_data(data_sample)
     n = X.shape[0] if n_data is None else n_data
     kappa = _check_kappa(n, gamma)

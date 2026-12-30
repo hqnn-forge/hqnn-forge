@@ -102,6 +102,7 @@ import pennylane as qml
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import (
     AtomRegisterLike,
     DeviceName,
@@ -261,7 +262,8 @@ def build_amplitude_qnode(
     Parameters
     ----------
     n_qubits:
-        Number of qubits.  The state has ``2**n_qubits`` amplitudes.
+        Number of qubits, an integer (NumPy integers too) of at least 2.  The
+        state has ``2**n_qubits`` amplitudes.
     n_layers:
         Number of entangling + rotation layers in the VQC ansatz, an integer
         of at least 1.
@@ -274,14 +276,14 @@ def build_amplitude_qnode(
     Raises
     ------
     ValueError
-        If ``n_qubits < 2``, or ``n_layers`` is not an integer ``≥ 1`` (or is
-        a ``bool``), or ``entangler`` or ``readout`` is unknown, or
-        for an ``atom_register``, ``blockade_radius`` or ``ccz`` that does
-        not fit (see
+        If ``n_qubits`` is not an integer ``≥ 2`` or ``n_layers`` not one
+        ``≥ 1`` (a ``bool`` is neither), or ``entangler`` or ``readout`` is
+        unknown, or for an ``atom_register``, ``blockade_radius`` or ``ccz``
+        that does not fit (see
         :func:`~hqnn_forge.encoding.angle_embedding.validate_circuit_options`).
     """
-    if n_qubits < 2:
-        raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
+    # Two qubits at least, for the CNOT entangling ring.
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
     validate_n_layers(n_layers)
     validate_circuit_options(
         n_qubits,
@@ -386,7 +388,9 @@ class AmplitudeEncodingLayer(TrainingNoiseMixin, nn.Module):
     Parameters
     ----------
     n_qubits:
-        Number of qubits.  Default: 8 (256 amplitudes).
+        Number of qubits.  Default: 8 (256 amplitudes).  An integer (NumPy
+        integers too, stored as ``int``) of at least 2; 1, a ``bool`` or a
+        value that is not an integer is refused, naming ``n_qubits``.
     n_layers:
         Entangling + rotation blocks in the VQC ansatz.  Default: 2.  An
         integer (NumPy integers too) of at least 1; 0, a ``bool`` or a value
@@ -497,9 +501,9 @@ class AmplitudeEncodingLayer(TrainingNoiseMixin, nn.Module):
     ) -> None:
         super().__init__()
 
-        # Validated here, before 2**n_qubits is used to check n_features.
-        if n_qubits < 2:
-            raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
+        # Validated here, before 2**n_qubits is used to check n_features, and
+        # stored as the int.
+        n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
         n_amplitudes = 2**n_qubits
         if n_features is None:
             n_features = n_amplitudes

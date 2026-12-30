@@ -54,6 +54,7 @@ import pennylane as qml
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import (
     DEVICE_FAILURES,
     FALLBACK_CHAIN,
@@ -361,7 +362,8 @@ def build_encoding_qnode(
     ----------
     n_qubits:
         Number of qubits.  Must equal the dimensionality of the input feature
-        vector after PCA reduction.  Default: 8.
+        vector after PCA reduction.  Default: 8.  An integer (NumPy integers
+        too) of at least 2.
     n_layers:
         Number of entangling + rotation layers in the VQC ansatz.
         More layers increase expressibility but deepen the circuit.  Default: 2.
@@ -412,11 +414,11 @@ def build_encoding_qnode(
     Raises
     ------
     ValueError
-        If ``n_qubits < 2`` (minimum for a meaningful entangling ring), or
-        ``n_layers`` is not an integer ``≥ 1`` (or is a ``bool``), or if
-        ``rotation``, ``entangler`` or ``readout`` is not one of the values
-        above, or if ``rotation="Z"``, or for an ``atom_register``,
-        ``blockade_radius`` or ``ccz`` that does not fit (see
+        If ``n_qubits`` is not an integer ``≥ 2`` (minimum for a meaningful
+        entangling ring) or ``n_layers`` not one ``≥ 1`` (a ``bool`` is
+        neither), or if ``rotation``, ``entangler`` or ``readout`` is not
+        one of the values above, or if ``rotation="Z"``, or for an
+        ``atom_register``, ``blockade_radius`` or ``ccz`` that does not fit (see
         :func:`validate_circuit_options`) -- all checked here, before the
         circuit first runs.
 
@@ -427,8 +429,8 @@ def build_encoding_qnode(
     >>> w = torch.zeros(2, 8, 3)
     >>> result = qnode(x, w)  # list of 8 expectation values
     """
-    if n_qubits < 2:
-        raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
+    # Two qubits at least, for the CNOT entangling ring.
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
     validate_n_layers(n_layers)
     if rotation == "Z":
         # The inputs are embedded once, on |0…0⟩, where RZ(x) only multiplies
@@ -516,7 +518,10 @@ class QuantumEncodingLayer(TrainingNoiseMixin, nn.Module):
     Parameters
     ----------
     n_qubits:
-        Number of qubits / input feature dimensions.  Default: 8.
+        Number of qubits / input feature dimensions.  Default: 8.  An
+        integer (NumPy integers too, stored as ``int``) of at least 2; 1, a
+        ``bool`` or a value that is not an integer is refused, naming
+        ``n_qubits``.
     n_layers:
         Number of entangling + rotation blocks in the VQC ansatz.  Default: 2.
         At 1, ⟨Z_0⟩ does not see feature 0 under the default ring and RX,
@@ -710,6 +715,8 @@ class QuantumEncodingLayer(TrainingNoiseMixin, nn.Module):
     ) -> None:
         super().__init__()
 
+        # Checked here, before readout_wires and the register use it; stored as the int.
+        n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
         self.n_qubits = n_qubits
         self.n_features = n_qubits
         self.n_layers = n_layers

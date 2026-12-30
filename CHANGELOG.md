@@ -1106,6 +1106,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   equal. The messages for the rydberg counts (`n_atoms`, `n_steps`, `n_features`, `levels`,
   `chunk_size`, …), `max_rows`, `batch_size`, `n_input_features` and `train_model`'s
   `max_epochs`, `batch_size` and `patience` are reworded to match (#662, #945)
+- The same rule for the integer arguments that only checked a lower bound: `shot_sweep`'s
+  `n_repeats`, `train_kernel_alignment`'s `steps`, `run_benchmark`'s `n_splits`,
+  `validation_folds` and `n_seeds`, `Tuning`'s `n_trials` and `inner_folds`,
+  `effective_dimension`'s `n_theta_samples`, the `n_samples` of `gradient_variance` and
+  `entangling_capability`, and `n_qubits` of the four gate-model encoding layers and their
+  builders. A `bool` (`n_repeats=True` ran once) or a float (`n_repeats=2.5` failed later with
+  an error naming no argument) is refused up front, each minimum is the one it was, and the
+  messages below it are reworded to match. A NumPy integer is used and recorded as the `int`
+  it equals, so an `np.int32` or `np.uint8` `n_qubits`, which failed with an `OverflowError`,
+  now builds the layer. The classifiers take their `n_qubits` through the same check before
+  computing anything from it and record the `int` in `get_config`, so such a model is the one
+  the `int` builds and its checkpoint loads: `2**np.uint8(8)` no longer wraps the amplitude
+  width to 0, and `n_qubits * n_layers` no longer wraps in the restricted and block-local
+  initialisers. A float or `bool` `n_qubits` gets the shared message there too, not a
+  `TypeError` from `nn.Linear` or a mismatch with `n_input_features` (#693, #952, #950)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool

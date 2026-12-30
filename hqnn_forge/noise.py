@@ -2102,8 +2102,9 @@ def shot_sweep(
     Raises
     ------
     ValueError
-        If ``n_repeats < 1``, only one of ``y`` and ``score_fn`` is given, a
-        shot count is invalid or above the most :func:`apply_shots` takes, or
+        If ``n_repeats`` is not an integer ``>= 1`` (or is a ``bool``), only
+        one of ``y`` and ``score_fn`` is given, a shot count is invalid or
+        above the most :func:`apply_shots` takes, or
         ``shots`` contains ``None`` and the device cannot execute without
         shots -- every count checked before the first evaluation.
     TypeError
@@ -2113,8 +2114,7 @@ def shot_sweep(
 
     if (y is None) != (score_fn is None):
         raise ValueError("pass both y and score_fn, or neither.")
-    if n_repeats < 1:
-        raise ValueError(f"n_repeats must be ≥ 1; got {n_repeats}.")
+    n_repeats = check_int(n_repeats, "n_repeats", minimum=1)
     predict = getattr(model, "predict_proba", None)
     if not callable(predict):
         raise TypeError(
