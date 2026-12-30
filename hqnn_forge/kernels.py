@@ -854,6 +854,12 @@ def train_kernel_alignment(
         If ``steps`` is not such an integer, ``subset_size`` is outside
         ``[2, len(y)]``, or ``layer`` has no trainable parameters -- all
         checked before the first step.
+    RuntimeError
+        Before the first step, naming this function: inside
+        :func:`hqnn_forge.noise.apply_depolarizing_noise` with ``p > 0`` or
+        :func:`hqnn_forge.noise.apply_shots` with a finite count, or if the
+        layer's QNode carries a transform other than ``broadcast_expand``
+        (module docstring, *Inside a noise block*, *Inside a shot block*).
     """
     steps = check_int(steps, "steps", minimum=1)
     labels = torch.as_tensor(y).reshape(-1)
