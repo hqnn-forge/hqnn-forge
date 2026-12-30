@@ -86,6 +86,7 @@ from typing import Literal
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import AtomRegisterLike
 from hqnn_forge.encoding.analog_rydberg import _DEFAULT_OMEGA_MAX
 from hqnn_forge.encoding.angle_embedding import (
@@ -119,7 +120,9 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
     Parameters
     ----------
     n_input_features:
-        Number of raw (or PCA-reduced) input features.  Default: 8.
+        Number of raw (or PCA-reduced) input features.  Default: 8.  An int; a
+        NumPy integer is taken as the ``int`` it equals, also in
+        ``get_config``.
     n_qubits:
         Number of qubits in the quantum encoding layer.  Default: 8.  An int >= 2
         (>= 1 with ``encoding_type="analog"``); a NumPy integer is taken as
@@ -128,7 +131,8 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
         VQC ansatz layers.  Default: 2.  A positive int; a NumPy integer is
         taken as the ``int`` it equals, also in ``get_config``.
     n_classes:
-        Number of classes.  Default: 3.  Must be ``≥ 2``.
+        Number of classes.  Default: 3.  An int >= 2; a NumPy integer is taken
+        as the ``int`` it equals, also in ``get_config``.
     strategy:
         ``"softmax"`` (default) or ``"one_vs_rest"``.
     use_classical_encoder, dropout_p, device_name, diff_method,
@@ -264,8 +268,10 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
                 **pulse,
             )
 
-            if n_classes < 2:
-                raise ValueError(f"n_classes must be ≥ 2; got {n_classes}.")
+            # The int is what the head is built with and the config records:
+            # load_checkpoint (weights_only=True) refuses a NumPy scalar (#943).
+            n_classes = check_int(n_classes, "n_classes", minimum=2)
+            self._config["n_classes"] = n_classes
             if strategy not in ("softmax", "one_vs_rest"):
                 raise ValueError(f"strategy must be 'softmax' or 'one_vs_rest'; got {strategy!r}.")
             self.n_classes = n_classes

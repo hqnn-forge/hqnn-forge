@@ -22,6 +22,7 @@ benchmark record) it is kept as an ``int``.
 
 from __future__ import annotations
 
+import inspect
 import math
 from functools import partial
 from pathlib import Path
@@ -47,8 +48,11 @@ from hqnn_forge.encoding.iqp_embedding import build_iqp_qnode
 from hqnn_forge.experiment import load_record, rerun_benchmark
 from hqnn_forge.kernels import train_kernel_alignment
 from hqnn_forge.models import (
+    ClassicalBaseline,
+    ClassifierBase,
     FullyQuantumClassifier,
     HybridBinaryClassifier,
+    LinearClassifier,
     MulticlassHybridClassifier,
     ParallelHybridClassifier,
 )
@@ -743,3 +747,188 @@ class TestClassifierLayers:
         with pytest.raises(ValueError) as refused:
             _layered(model, encoding, n_layers)
         assert str(refused.value) == positive("n_layers", n_layers)
+
+
+# ---------------------------------------------------------------------------
+# The classifiers' checkpoints: every integer in get_config (#943)
+# ---------------------------------------------------------------------------
+
+#: Each classifier ``save_checkpoint`` writes, with small options that build
+#: it: 2 qubits and 2 layers, the smallest ``n_qubits * n_layers`` the
+#: restricted init restricts (above 3).  ``FullyQuantumClassifier`` has no
+#: encoder, so its features are its qubits.
+CHECKPOINTED: dict[str, tuple[type[ClassifierBase], dict[str, Any]]] = {
+    "hybrid": (HybridBinaryClassifier, dict(n_input_features=3, n_qubits=2, n_layers=2, **EXACT)),
+    "parallel": (
+        ParallelHybridClassifier,
+        dict(n_input_features=3, n_qubits=2, n_layers=2, classical_hidden_dim=2, **EXACT),
+    ),
+    "multiclass": (
+        MulticlassHybridClassifier,
+        dict(n_input_features=3, n_qubits=2, n_layers=2, n_classes=3, **EXACT),
+    ),
+    "fully": (FullyQuantumClassifier, dict(n_input_features=2, n_qubits=2, n_layers=2, **EXACT)),
+    "baseline": (ClassicalBaseline, dict(n_input_features=3, hidden_dims=[2])),
+    "linear": (LinearClassifier, dict(n_input_features=3)),
+}
+
+#: The options an integer argument needs to be in use, beyond the model's own.
+#: ``shots`` and ``seed`` sample the circuit, ``noise_trajectories`` averages
+#: Pauli trajectories in train mode, ``n_steps`` splits the analog pulse when
+#: it dephases.  The other counts are in every model's options already.
+COUNT_OPTIONS: dict[str, dict[str, Any]] = {
+    "shots": dict(shots=50, seed=7, diff_method="parameter-shift"),
+    "seed": dict(shots=50, seed=7, diff_method="parameter-shift"),
+    "noise_trajectories": dict(noise_level=0.1, noise_method="trajectories", noise_trajectories=2),
+    "n_steps": dict(encoding_type="analog", gamma=0.1, n_steps=2),
+    "init_seed": dict(init_seed=3),
+}
+
+
+def _integer_arguments(cls: type[ClassifierBase]) -> list[str]:
+    """The constructor arguments of ``cls`` annotated as an integer, or a sequence of them."""
+    return [
+        name
+        for name, parameter in inspect.signature(cls).parameters.items()
+        if parameter.annotation in ("int", "int | None", "Sequence[int]")
+    ]
+
+
+#: ``(model, argument)`` for every integer argument of every checkpointed
+#: classifier, read from the constructors' signatures, so a count added later
+#: is tested without being listed here.
+CHECKPOINT_COUNTS = [
+    pytest.param(model, name, id=f"{model}-{name}")
+    for model, (cls, _) in CHECKPOINTED.items()
+    for name in _integer_arguments(cls)
+]
+
+
+def _tagged(value: Any) -> Any:
+    """``value`` with each leaf paired with its exact type, so ``3`` and ``np.int64(3)`` differ."""
+    if isinstance(value, dict):
+        return {key: _tagged(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_tagged(item) for item in value)
+    return (type(value), value)
+
+
+def _counted(model: str, name: str, convert: Any) -> ClassifierBase:
+    """``model`` with the integer ``name`` in use, passed through ``convert``."""
+    cls, options = CHECKPOINTED[model]
+    options = {**options, "init_seed": 3, **COUNT_OPTIONS.get(name, {})}
+    value = options[name]
+    options[name] = [convert(v) for v in value] if isinstance(value, list) else convert(value)
+    return cls(**options).eval()
+
+
+class TestClassifierCheckpoints:
+    def test_every_integer_argument_is_in_the_round_trip(self) -> None:
+        # The parametrisation below is read from the signatures; this pins what
+        # it reads, so an annotation it misses (``np.integer``, ``Integral``)
+        # cannot drop a count from the test without failing here.
+        assert {model: _integer_arguments(cls) for model, (cls, _) in CHECKPOINTED.items()} == {
+            "hybrid": [
+                *("n_input_features", "n_qubits", "n_layers", "init_seed"),
+                *("noise_trajectories", "shots", "seed", "n_steps"),
+            ],
+            "parallel": [
+                *("n_input_features", "n_qubits", "n_layers", "classical_hidden_dim"),
+                *("init_seed", "noise_trajectories", "shots", "seed", "n_steps"),
+            ],
+            "multiclass": [
+                *("n_input_features", "n_qubits", "n_layers", "n_classes"),
+                *("noise_trajectories", "init_seed", "shots", "seed", "n_steps"),
+            ],
+            "fully": [
+                *("n_input_features", "n_qubits", "n_layers", "init_seed"),
+                *("noise_trajectories", "shots", "seed", "n_steps"),
+            ],
+            "baseline": ["n_input_features", "hidden_dims", "init_seed"],
+            "linear": ["n_input_features", "init_seed"],
+        }
+
+    @pytest.mark.parametrize(("model", "name"), CHECKPOINT_COUNTS)
+    def test_a_numpy_integer_saves_a_checkpoint_that_loads(
+        self, model: str, name: str, tmp_path: Path
+    ) -> None:
+        # The reference is the model built with the Python int: the same
+        # weights under the same init_seed, the same outputs, and a config of
+        # plain ints.  load_checkpoint reads the config with weights_only=True,
+        # which refuses a NumPy scalar, so a count kept as given saved without
+        # error and then failed to load as "not a torch archive".
+        plain = _counted(model, name, int)
+        given = _counted(model, name, np.int64)
+        config = given.get_config()
+        stored = config[name]
+        assert (
+            all(type(v) is int for v in stored)
+            if isinstance(stored, list)
+            else type(stored) is int
+        )
+        assert _tagged(config) == _tagged(plain.get_config())
+        width = plain.get_config()["n_input_features"]
+        x = torch.rand(4, width, generator=torch.Generator().manual_seed(1)) * 0.5
+        # Every model runs once on x: with shots, a second forward draws new samples.
+        with torch.no_grad():
+            expected = plain(x)
+            outputs = given(x)
+        torch.testing.assert_close(outputs, expected, rtol=0, atol=0)
+        assert list(given.state_dict()) == list(plain.state_dict())
+        for key, tensor in plain.state_dict().items():
+            assert torch.equal(given.state_dict()[key], tensor), key
+
+        save_checkpoint(given, tmp_path / "given.pt")
+        loaded = load_checkpoint(tmp_path / "given.pt")
+        assert type(loaded) is type(plain)
+        assert _tagged(loaded.get_config()) == _tagged(plain.get_config())
+        assert list(loaded.state_dict()) == list(plain.state_dict())
+        for key, tensor in plain.state_dict().items():
+            assert torch.equal(loaded.state_dict()[key], tensor), key
+        with torch.no_grad():
+            torch.testing.assert_close(loaded(x), expected, rtol=0, atol=0)
+
+    @pytest.mark.parametrize("model", ["hybrid", "parallel", "multiclass", "fully", "baseline"])
+    @pytest.mark.parametrize(
+        "n_input_features",
+        [*NOT_INTEGERS, -1, pytest.param(np.int64(-1), id="np.int64(-1)")],
+    )
+    def test_n_input_features_is_refused_by_name(self, model: str, n_input_features: Any) -> None:
+        # Before, a bool was taken as 1 feature, and a float or negative width
+        # failed in nn.Linear naming no argument; without an encoder the
+        # mismatch with n_qubits was named instead.
+        cls, options = CHECKPOINTED[model]
+        with pytest.raises(ValueError) as refused:
+            cls(**{**options, "n_input_features": n_input_features})
+        assert str(refused.value) == (
+            f"n_input_features must be an int >= 0; got {n_input_features!r}."
+        )
+
+    @pytest.mark.filterwarnings("ignore:Initializing zero-element tensors:UserWarning")
+    @pytest.mark.parametrize("model", ["hybrid", "parallel", "multiclass", "baseline"])
+    def test_n_input_features_0_still_builds_and_loads(self, model: str, tmp_path: Path) -> None:
+        # #943 asks for the int in the config, not for a new minimum: 0 built an
+        # encoder (or MLP) from no features before and still does, and a NumPy
+        # 0 is recorded as the int 0, so its checkpoint loads.
+        cls, options = CHECKPOINTED[model]
+        given = cls(**{**options, "n_input_features": np.int64(0)})
+        assert type(given.get_config()["n_input_features"]) is int
+        save_checkpoint(given, tmp_path / "given.pt")
+        loaded = load_checkpoint(tmp_path / "given.pt")
+        assert _tagged(loaded.get_config()) == _tagged(given.get_config())
+        assert loaded.get_config()["n_input_features"] == 0
+
+    def test_n_input_features_0_without_an_encoder_is_the_mismatch_as_before(self) -> None:
+        cls, options = CHECKPOINTED["fully"]
+        with pytest.raises(ValueError, match=r"n_input_features \(0\) must equal"):
+            cls(**{**options, "n_input_features": 0})
+
+    @pytest.mark.parametrize(
+        "n_classes", [*NOT_INTEGERS, 1, 0, pytest.param(np.int64(1), id="np.int64(1)")]
+    )
+    def test_n_classes_is_refused_by_name(self, n_classes: Any) -> None:
+        # The minimum stays 2; a float above it used to fail in nn.Linear.
+        cls, options = CHECKPOINTED["multiclass"]
+        with pytest.raises(ValueError) as refused:
+            cls(**{**options, "n_classes": n_classes})
+        assert str(refused.value) == at_least_2("n_classes", n_classes)

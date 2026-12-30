@@ -1151,6 +1151,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `expected a nonnegative input`. The checkpoint of a model built with any NumPy `n_layers`
   did not load. With `encoding_type="analog"`, an `n_layers` that is not a positive int is
   now refused as `n_layers`, not as the layer's `n_segments` (#953, #958)
+- The checkpoint of a classifier built with a NumPy integer `n_input_features`, `n_classes`
+  (`MulticlassHybridClassifier`) or `n_steps` (`encoding_type="analog"`) loads: the models
+  take each as the `int` it equals and record that `int` in `get_config`, as they do for
+  `n_qubits` and `n_layers`. Before, `save_checkpoint` wrote the NumPy scalar without error,
+  and `load_checkpoint`, which reads with `weights_only=True`, failed with "could not be read
+  as a torch archive". A `bool`, float or negative `n_input_features` (`True` was taken as one
+  feature, the others failed in `nn.Linear` or as a mismatch with `n_qubits`) and a float
+  `n_classes` (which failed in `nn.Linear`) are refused by name with the shared message, and
+  `n_classes=1` now reads `n_classes must be an int >= 2; got 1.` (#943, #960)
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
   `ValueError` as layer construction on a sampling-only device, before any QNode is swapped
   or any prediction runs, instead of PennyLane's `DeviceError` at the first forward pass (#684)
