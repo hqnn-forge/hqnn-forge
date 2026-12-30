@@ -138,7 +138,9 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
     Parameters
     ----------
     n_input_features:
-        Number of raw (or PCA-reduced) input features.  Default: 8.
+        Number of raw (or PCA-reduced) input features.  Default: 8.  A positive
+        int; a NumPy integer is taken as the ``int`` it equals, also in
+        ``get_config``.
     n_qubits:
         Number of qubits in the quantum branch.  Default: 8.  An int >= 2
         (>= 1 with ``encoding_type="analog"``); a NumPy integer is taken as
@@ -349,7 +351,8 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
         :class:`~hqnn_forge.encoding.AnalogRydbergLayer`.  Default ``0.0``.
     n_steps:
         With ``encoding_type="analog"`` only: the splitting steps per pulse
-        segment, an integer ``>= 1``, required when ``gamma > 0`` and
+        segment, an integer ``>= 1`` (a NumPy integer is taken as the ``int`` it
+        equals, also in ``get_config``), required when ``gamma > 0`` and
         without a default (see :func:`hqnn_forge.rydberg.evolve`);
         ``quantum_layer.step_count(classical_encoder(X) * π, tol=...)``
         gives one for a tolerance at the model's weights, on the layer's
@@ -491,6 +494,10 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
             # arithmetic on a NumPy width stays in its type, so the head's
             # np.uint8(255) + 2 readouts wrapped to 1, and load_checkpoint
             # (weights_only=True) refuses a NumPy scalar in the config (#942).
+            # The input width too, which the classical branch reads before the
+            # trunk checks it with the same rule (#943).
+            n_input_features = check_int(n_input_features, "n_input_features", minimum=1)
+            self._config["n_input_features"] = n_input_features
             classical_hidden_dim = check_int(
                 classical_hidden_dim, "classical_hidden_dim", minimum=1
             )

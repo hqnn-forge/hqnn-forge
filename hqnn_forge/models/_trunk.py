@@ -411,6 +411,11 @@ class QuantumTrunk(nn.Module):
         # n_layers reached restricted_normal_init_, whose n_qubits * n_layers
         # wrapped in the NumPy type, 2 * np.uint8(129) = 2 (#953).
         n_layers = check_int(n_layers, "n_layers", minimum=1)
+        # And for the input width, with LinearClassifier's rule: a bool was
+        # taken as one feature, 0 built an encoder from no features (a model
+        # constant in its input), and the config kept a NumPy width, which
+        # load_checkpoint (weights_only=True) refuses (#943).
+        n_input_features = check_int(n_input_features, "n_input_features", minimum=1)
         register: AtomRegister | None = None
         if encoding_type == "analog":
             # The analog layer has no gates: no entangler to choose, and its
@@ -624,16 +629,20 @@ class QuantumTrunk(nn.Module):
         self._custom_encoder_ids = frozenset(
             map(id, classical_encoder.modules()) if classical_encoder is not None else ()
         )
-        # The layer checked shots and noise_trajectories (check_int, #662) and
-        # runs with the int a NumPy integer equals, as the trunk does with
-        # n_qubits and n_layers; the config records those ints, since
-        # load_checkpoint reads it with weights_only=True, which refuses a
-        # NumPy scalar (#943).
+        # The layer checked shots and noise_trajectories (check_int, #662), and
+        # the analog layer n_steps, and runs with the int a NumPy integer
+        # equals, as the trunk does with n_input_features, n_qubits and
+        # n_layers; the config records those ints, since load_checkpoint reads
+        # it with weights_only=True, which refuses a NumPy scalar (#943).  The
+        # other encodings refuse an n_steps other than None above.
         if self._config is not None:
+            self._config["n_input_features"] = n_input_features
             self._config["n_qubits"] = n_qubits
             self._config["n_layers"] = n_layers
             self._config["shots"] = self.quantum_layer.shots
             self._config["noise_trajectories"] = self.quantum_layer.noise_trajectories
+            if isinstance(self.quantum_layer, AnalogRydbergLayer):
+                self._config["n_steps"] = self.quantum_layer.n_steps
         return self.quantum_layer.n_outputs
 
     # ------------------------------------------------------------------

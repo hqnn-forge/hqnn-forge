@@ -28,6 +28,7 @@ from collections.abc import Sequence
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.models._trunk import validate_dropout_p
 from hqnn_forge.models.base import BinaryClassifierBase
 from hqnn_forge.utils.rng import as_seed, seeded_rng
@@ -48,7 +49,8 @@ class ClassicalBaseline(BinaryClassifierBase):
     Parameters
     ----------
     n_input_features:
-        Input width.
+        Input width, a positive int; a NumPy integer is taken as the ``int`` it
+        equals, also in ``get_config``.
     hidden_dims:
         Width of each hidden layer, at least one.
     activation:
@@ -99,6 +101,11 @@ class ClassicalBaseline(BinaryClassifierBase):
                 dropout_p=dropout_p,
                 init_seed=init_seed,
             )
+            # LinearClassifier's rule, and its int in the config, which
+            # load_checkpoint reads with weights_only=True and so refuses a
+            # NumPy scalar in (#943).
+            n_input_features = check_int(n_input_features, "n_input_features", minimum=1)
+            self._config["n_input_features"] = n_input_features
             if not hidden or min(hidden) < 1:
                 raise ValueError(f"hidden_dims must hold at least one width >= 1; got {hidden}.")
             if activation not in _ACTIVATIONS:

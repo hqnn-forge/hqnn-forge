@@ -171,7 +171,9 @@ class FullyQuantumClassifier(QuantumTrunk, BinaryClassifierBase):
     ----------
     n_input_features:
         Input width: equal to ``n_qubits``, or 1 to ``2**n_qubits`` with
-        ``encoding_type="amplitude"`` (zero-padded).  Default: 8.
+        ``encoding_type="amplitude"`` (zero-padded).  Default: 8.  A positive
+        int; a NumPy integer is taken as the ``int`` it equals, also in
+        ``get_config``.
     n_qubits:
         Number of qubits.  Default: 8.  An int >= 2 (>= 1 with
         ``encoding_type="analog"``); a NumPy integer is taken as the ``int`` it
