@@ -399,7 +399,9 @@ class AmplitudeEncodingLayer(TrainingNoiseMixin, nn.Module):
         the most layers whose ``float64`` weights torch holds.
     n_features:
         Width of the input vectors, ``1 ≤ n_features ≤ 2**n_qubits``.
-        Default: ``2**n_qubits`` (no padding).
+        Default: ``2**n_qubits`` (no padding).  An integer (NumPy integers
+        too, stored as ``int``); a ``bool`` or a value that is not an
+        integer is refused, naming ``n_features``.
     device_name:
         PennyLane device name.  Default ``"auto"``: ``default.qubit`` up to
         12 qubits, ``lightning.qubit`` above (see
@@ -505,9 +507,11 @@ class AmplitudeEncodingLayer(TrainingNoiseMixin, nn.Module):
         # stored as the int.
         n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
         n_amplitudes = 2**n_qubits
+        # The lower bound with the type, the upper one on the int.
+        n_features = check_int(n_features, "n_features", minimum=1, allow_none=True)
         if n_features is None:
             n_features = n_amplitudes
-        if not 1 <= n_features <= n_amplitudes:
+        if n_features > n_amplitudes:
             raise ValueError(
                 f"n_features must lie in [1, 2**n_qubits] = [1, {n_amplitudes}]; got {n_features}."
             )

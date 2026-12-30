@@ -551,7 +551,8 @@ class TestSettings:
     @pytest.mark.parametrize(
         "kwargs, match",
         [
-            ({"n_pairs": 0}, "n_pairs and n_bins must be ≥ 1"),
+            ({"n_pairs": 0}, r"n_pairs must be a positive int; got 0\."),
+            ({"n_bins": 0}, r"n_bins must be a positive int; got 0\."),
             ({"inputs": "zeros"}, "inputs must be 'random' or a tensor"),
             ({"inputs": torch.zeros(2, 3)}, "one vector of 3 features"),
         ],

@@ -619,7 +619,9 @@ class TestInputValidation:
             _layer(n_features=N_AMPLITUDES + 1)
 
     def test_zero_features_raises(self) -> None:
-        with pytest.raises(ValueError, match=r"\[1, 8\]"):
+        with pytest.raises(
+            ValueError, match=r"n_features must be None or a positive int; got 0\."
+        ):
             _layer(n_features=0)
 
     def test_all_zero_sample_raises(self) -> None:

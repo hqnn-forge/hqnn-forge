@@ -961,7 +961,7 @@ class TestSampleConfigs:
     @pytest.mark.parametrize(
         ("space", "n_trials", "match"),
         [
-            ({"lr": [1]}, 0, r"n_trials must be >= 1; got 0\."),
+            ({"lr": [1]}, 0, r"n_trials must be a positive int; got 0\."),
             ({"lr": [1], "batch_size": []}, 2, r"no values to draw from for \['batch_size'\]\."),
         ],
     )

@@ -260,7 +260,7 @@ class TestInterface:
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"n_resamples": 1}, "n_resamples must be >= 2"),
+            ({"n_resamples": 1}, r"n_resamples must be an int >= 2; got 1\."),
             ({"confidence": 1.0}, r"confidence must lie in \(0, 1\)"),
             ({"method": "basic"}, "method must be 'bca' or 'percentile'"),
             ({"metric": "auc"}, "unknown metric 'auc'"),

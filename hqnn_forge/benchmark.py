@@ -717,7 +717,8 @@ def sample_configs(
     space:
         Setting name → the values to draw from, each sequence non-empty.
     n_trials:
-        Configurations to draw, at least 1.
+        Configurations to draw, a Python or NumPy integer of at least 1 (not
+        a ``bool``).
     seed:
         Seed of the draw.
 
@@ -730,10 +731,9 @@ def sample_configs(
     Raises
     ------
     ValueError
-        If ``n_trials < 1`` or a setting has no values.
+        If ``n_trials`` is not such an integer or a setting has no values.
     """
-    if n_trials < 1:
-        raise ValueError(f"n_trials must be >= 1; got {n_trials}.")
+    n_trials = check_int(n_trials, "n_trials", minimum=1)
     empty = sorted(name for name, values in space.items() if len(values) == 0)
     if empty:
         raise ValueError(f"no values to draw from for {empty}.")

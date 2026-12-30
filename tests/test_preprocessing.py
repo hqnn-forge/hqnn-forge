@@ -7,6 +7,7 @@ Unit tests for hqnn_forge.preprocessing.PCANormalizer.
 from __future__ import annotations
 
 import math
+import re
 import warnings
 
 import numpy as np
@@ -458,7 +459,7 @@ class TestErrors:
         X = np.random.default_rng(0).standard_normal((n_rows, N_FEATURES))
         with pytest.raises(
             ValueError,
-            match=rf"n_components={n_components} < 1\..*positive",
+            match=re.escape(f"n_components must be a positive int; got {n_components}."),
         ):
             pca.fit(X)
 
@@ -471,7 +472,7 @@ class TestErrors:
         X = np.random.default_rng(0).standard_normal((N_SAMPLES, N_FEATURES))
         with pytest.raises(
             ValueError,
-            match=rf"n_components={n_components!r} is not an integer\..*rejected rather than coerced",
+            match=re.escape(f"n_components must be a positive int; got {n_components!r}."),
         ):
             pca.fit(X)
         assert pca.is_fitted_ is False
@@ -481,7 +482,7 @@ class TestErrors:
         # bool subclasses int, so True would otherwise fit silently with one component
         pca = PCANormalizer(n_components=True)
         X = np.random.default_rng(0).standard_normal((N_SAMPLES, N_FEATURES))
-        with pytest.raises(ValueError, match=r"n_components=True is a bool, not an integer"):
+        with pytest.raises(ValueError, match=r"n_components must be a positive int; got True\."):
             pca.fit(X)
         assert pca.is_fitted_ is False
 

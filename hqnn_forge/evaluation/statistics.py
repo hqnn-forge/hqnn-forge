@@ -45,6 +45,8 @@ from typing import Literal, NamedTuple
 import numpy as np
 import numpy.typing as npt
 
+from hqnn_forge._validation import check_int
+
 Alternative = Literal["two-sided", "greater", "less"]
 
 #: Largest number of non-zero differences for which the exact distribution is
@@ -386,9 +388,10 @@ def average_ranks(
 
 
 def _check_ranks(ranks: npt.ArrayLike, n_datasets: int) -> npt.NDArray[np.float64]:
+    """The ranks as float64, for an ``n_datasets`` already checked as an int ``>= 2``."""
     r = np.asarray(ranks, dtype=np.float64).reshape(-1)
     k = r.size
-    if k < 2 or n_datasets < 2:
+    if k < 2:
         raise ValueError(f"need at least 2 datasets and 2 models; got {n_datasets} and {k}.")
     # Published ranks are rounded; half a unit in the second decimal per rank
     # accepts two-decimal tables and still catches a mistyped rank.
@@ -411,8 +414,10 @@ def friedman_from_ranks(average_ranks: npt.ArrayLike, n_datasets: int) -> Friedm
         Mean rank of each of the ``k`` models; they must sum to ``k(k+1)/2``,
         up to rounding to two decimals (``0.005 k``).
     n_datasets:
-        Number of datasets ``N`` the ranks were averaged over.
+        Number of datasets ``N`` the ranks were averaged over, a Python or
+        NumPy integer of at least 2 (not a ``bool``), recorded as an ``int``.
     """
+    n_datasets = check_int(n_datasets, "n_datasets", minimum=2)
     r = _check_ranks(average_ranks, n_datasets)
     k, n = r.size, n_datasets
     chi2 = 12.0 * n / (k * (k + 1)) * (float(np.sum(r**2)) - k * (k + 1) ** 2 / 4.0)
@@ -470,9 +475,13 @@ def nemenyi_critical_difference(n_models: int, n_datasets: int, alpha: float = 0
     ``q_α`` is the upper-``α`` point of the studentised range of ``k``
     normals at infinite degrees of freedom, divided by √2, computed here by
     numerical integration (Demšar 2006, Table 5a, tabulates it for k ≤ 10).
+
+    ``n_models`` (``k``, at least 2) and ``n_datasets`` (``N``, at least 1)
+    are Python or NumPy integers, not ``bool``; the formula uses the ``int``
+    each equals, so ``k(k+1)`` cannot wrap in a fixed-width type.
     """
-    if n_models < 2 or n_datasets < 1:
-        raise ValueError(f"need n_models >= 2 and n_datasets >= 1; got {n_models}, {n_datasets}.")
+    n_models = check_int(n_models, "n_models", minimum=2)
+    n_datasets = check_int(n_datasets, "n_datasets", minimum=1)
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must lie in (0, 1); got {alpha}.")
     q = _studentized_range_isf(alpha, n_models) / math.sqrt(2.0)

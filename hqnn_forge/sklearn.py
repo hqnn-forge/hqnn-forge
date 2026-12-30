@@ -60,6 +60,7 @@ except ImportError as exc:  # pragma: no cover - exercised only without scikit-l
 import math
 
 from hqnn_forge import kernels
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding import AmplitudeEncodingLayer, DataReuploadingLayer, QuantumEncodingLayer
 from hqnn_forge.encoding.iqp_embedding import IQPEncodingLayer
 from hqnn_forge.evaluation.calibration import PlattScaler, TemperatureScaler
@@ -668,6 +669,9 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
         Only for ``"reuploading"`` (the single-upload ansatz cancels in the
         kernel, so there is nothing to train), two classes and
         ``noise_level=0`` (alignment trains the noiseless kernel).  Default: 0.
+        ``align_steps`` is a Python or NumPy integer of at least 0; ``fit``
+        refuses a ``bool`` (``False`` too) or a float, naming
+        ``align_steps``.
     noise_level, noise_position:
         Estimate the kernel under depolarising noise from density matrices;
         ``0`` (default) is the exact state-vector kernel.
@@ -838,9 +842,11 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
                 "probability=True calibrates on cross-validated predictions and needs "
                 "at least two samples of every class."
             )
-        if self.align_steps < 0:
-            raise ValueError(f"align_steps must be >= 0; got {self.align_steps}.")
-        if self.align_steps:
+        # Checked here, under its own name: train_kernel_alignment would refuse
+        # a bool or a float only as steps.  The parameter keeps the value given,
+        # as scikit-learn's get_params and clone need; the fit uses the int.
+        align_steps = check_int(self.align_steps, "align_steps", minimum=0)
+        if align_steps:
             if classes.size != 2:
                 raise ValueError(
                     f"kernel-target alignment is defined for two classes; got {classes.size}."
@@ -874,14 +880,14 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
             layer = self._build_layer(config, X_arr.shape[1])
         X_t = torch.tensor(X_arr)
         history: list[float] = []
-        if self.align_steps:
+        if align_steps:
             labels = torch.from_numpy(np.searchsorted(classes, y_arr))
             generator = torch.Generator().manual_seed(seed) if seed is not None else None
             history = kernels.train_kernel_alignment(
                 layer,
                 X_t,
                 labels,
-                steps=self.align_steps,
+                steps=align_steps,
                 lr=self.align_lr,
                 subset_size=self.align_subset_size,
                 generator=generator,

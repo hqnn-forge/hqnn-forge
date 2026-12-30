@@ -51,6 +51,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.evaluation.thresholds import _COUNT_METRICS
 
 Method = Literal["bca", "percentile"]
@@ -292,9 +293,9 @@ def _interval(
     return float(lo), float(hi)
 
 
-def _validate(n_resamples: int, confidence: float, method: str, metric: MetricArg) -> None:
-    if n_resamples < 2:
-        raise ValueError(f"n_resamples must be >= 2; got {n_resamples}.")
+def _validate(n_resamples: int, confidence: float, method: str, metric: MetricArg) -> int:
+    """Check the options of an interval and return ``n_resamples`` as an ``int``."""
+    n_resamples = check_int(n_resamples, "n_resamples", minimum=2)
     if not 0.0 < confidence < 1.0:
         raise ValueError(f"confidence must lie in (0, 1); got {confidence}.")
     if method not in ("bca", "percentile"):
@@ -303,6 +304,7 @@ def _validate(n_resamples: int, confidence: float, method: str, metric: MetricAr
         raise ValueError(
             f"unknown metric {metric!r}; choose from {sorted(_COUNT_METRICS)} or pass a callable."
         )
+    return n_resamples
 
 
 def bootstrap_ci(
@@ -329,7 +331,8 @@ def bootstrap_ci(
         ``"mcc"`` (default), ``"f1"``, ``"balanced_accuracy"``, or a callable
         ``metric(y_true, y_score) -> float``.
     n_resamples:
-        Bootstrap resamples.  Default 2000.
+        Bootstrap resamples, a Python or NumPy integer of at least 2 (not a
+        ``bool``).  Default 2000.
     confidence:
         Nominal coverage.  Default 0.95.
     method:
@@ -342,7 +345,7 @@ def bootstrap_ci(
     -------
     BootstrapResult
     """
-    _validate(n_resamples, confidence, method, metric)
+    n_resamples = _validate(n_resamples, confidence, method, metric)
     y, (score,) = _check_inputs(y_true, y_score)
     gen = np.random.default_rng(rng)
     everything = np.arange(y.size)[None, :]
@@ -380,7 +383,7 @@ def paired_bootstrap_ci(
     models are alike; an interval of the difference that excludes 0 does show
     that they differ.  Parameters as for :func:`bootstrap_ci`.
     """
-    _validate(n_resamples, confidence, method, metric)
+    n_resamples = _validate(n_resamples, confidence, method, metric)
     y, (a, b) = _check_inputs(y_true, score_a, score_b)
     gen = np.random.default_rng(rng)
 

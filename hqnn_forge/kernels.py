@@ -745,6 +745,8 @@ def train_kernel_alignment(
         learning rate.
     subset_size:
         Samples per step, drawn per class in proportion; ``None`` uses all.
+        Otherwise a Python or NumPy integer (not a ``bool``) in
+        ``[2, len(y)]``.
     generator:
         Source of the subsets.
 
@@ -756,13 +758,15 @@ def train_kernel_alignment(
     Raises
     ------
     ValueError
-        If ``steps`` is not such an integer, ``subset_size`` is outside
-        ``[2, len(y)]``, or ``layer`` has no trainable parameters -- all
-        checked before the first step.
+        If ``steps`` is not such an integer, ``subset_size`` is not ``None``
+        or such an integer in ``[2, len(y)]``, or ``layer`` has no trainable
+        parameters -- all checked before the first step.
     """
     steps = check_int(steps, "steps", minimum=1)
     labels = torch.as_tensor(y).reshape(-1)
-    if subset_size is not None and not 2 <= subset_size <= labels.numel():
+    # The lower bound with the type, the upper one on the int.
+    subset_size = check_int(subset_size, "subset_size", minimum=2, allow_none=True)
+    if subset_size is not None and subset_size > labels.numel():
         raise ValueError(f"subset_size must lie in [2, {labels.numel()}]; got {subset_size}.")
     params = [p for p in layer.parameters() if p.requires_grad]
     if not params:

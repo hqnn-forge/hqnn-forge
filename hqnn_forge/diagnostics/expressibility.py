@@ -170,6 +170,12 @@ def haar_fidelity_bin_probabilities(n_qubits: int, n_bins: int) -> torch.Tensor:
 
     From about 8 qubits the high-fidelity bins are below the smallest float64
     and come out as 0; the KL divergence uses their logarithms instead.
+
+    Raises
+    ------
+    ValueError
+        If ``n_qubits`` or ``n_bins`` is not a Python or NumPy integer of at
+        least 1 (a ``bool`` is not).
     """
     return _haar_log_bin_probabilities(n_qubits, n_bins).exp()
 
@@ -180,8 +186,8 @@ def _haar_log_bin_probabilities(n_qubits: int, n_bins: int) -> torch.Tensor:
     at any width: ``q_i = S(a) − S(b)`` with ``S(F) = (1 − F)^(N−1)``, so
     ``ln q_i = ln S(a) + ln(1 − S(b)/S(a))``.
     """
-    if n_qubits < 1 or n_bins < 1:
-        raise ValueError(f"n_qubits and n_bins must be ≥ 1; got {n_qubits}, {n_bins}.")
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=1)
+    n_bins = check_int(n_bins, "n_bins", minimum=1)
     edges = torch.linspace(0.0, 1.0, n_bins + 1, dtype=torch.float64)
     log_survival = (2**n_qubits - 1) * torch.log1p(-edges)  # ln P(F ≥ edge); -inf at 1
     return log_survival[:-1] + torch.log1p(-torch.exp(log_survival[1:] - log_survival[:-1]))
@@ -197,9 +203,13 @@ def expressibility_from_fidelities(
     Raises
     ------
     ValueError
-        If ``fidelities`` is empty or has values outside ``[0, 1]`` beyond
-        round-off.
+        If ``n_qubits`` or ``n_bins`` is not a Python or NumPy integer of at
+        least 1 (a ``bool`` is not), or ``fidelities`` is empty or has values
+        outside ``[0, 1]`` beyond round-off.
     """
+    # Before the histogram, which bins by n_bins.
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=1)
+    n_bins = check_int(n_bins, "n_bins", minimum=1)
     f = torch.as_tensor(fidelities, dtype=torch.float64).flatten()
     if f.numel() == 0:
         raise ValueError("fidelities is empty.")
@@ -425,7 +435,9 @@ def expressibility(
     n_pairs:
         Pairs of independently drawn states.  Default: 5000 (Sim et al.).
     n_bins:
-        Histogram bins on ``[0, 1]``.  Default: 75 (Sim et al.).
+        Histogram bins on ``[0, 1]``.  Default: 75 (Sim et al.).  Both are
+        Python or NumPy integers of at least 1 (not a ``bool``), recorded as
+        ``int``.
     inputs:
         ``"random"`` (default): each state gets its own input from
         ``(−π, π)``.  A 1-D tensor: that input for every state.
@@ -437,8 +449,8 @@ def expressibility(
     -------
     ExpressibilityResult
     """
-    if n_pairs < 1 or n_bins < 1:
-        raise ValueError(f"n_pairs and n_bins must be ≥ 1; got {n_pairs}, {n_bins}.")
+    n_pairs = check_int(n_pairs, "n_pairs", minimum=1)
+    n_bins = check_int(n_bins, "n_bins", minimum=1)
     gen = _generator(generator)
     states, n_qubits = _sample_states(layer, 2 * n_pairs, inputs, gen, "expressibility")
     first, second = states[:n_pairs], states[n_pairs:]
