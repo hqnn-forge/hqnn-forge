@@ -359,18 +359,22 @@ class TestValidation:
         "kwargs, match",
         [
             (dict(monitor="auc"), "unknown monitor"),
-            (dict(max_epochs=0), r"max_epochs must be >= 1.*0"),
-            (dict(batch_size=0), r"batch_size must be >= 1.*0"),
-            (dict(patience=0), r"patience must be >= 1.*0"),
-            (dict(max_epochs=float("nan")), r"max_epochs must be.*nan"),
-            (dict(max_epochs=10.0), r"max_epochs must be.*10\.0"),
-            (dict(max_epochs=True), r"max_epochs must be.*True"),
-            (dict(batch_size=float("nan")), r"batch_size must be.*nan"),
-            (dict(batch_size=8.0), r"batch_size must be.*8\.0"),
-            (dict(batch_size=True), r"batch_size must be.*True"),
-            (dict(patience=float("nan")), r"patience must be.*nan"),
-            (dict(patience=2.5), r"patience must be.*2\.5"),
-            (dict(patience=True), r"patience must be.*True"),
+            # The shared message of check_int (#662), written out in full.
+            (dict(max_epochs=0), r"^max_epochs must be a positive int; got 0\.$"),
+            (dict(batch_size=0), r"^batch_size must be a positive int; got 0\.$"),
+            (dict(patience=0), r"^patience must be None or a positive int; got 0\.$"),
+            (dict(max_epochs=float("nan")), r"^max_epochs must be a positive int; got nan\.$"),
+            (dict(max_epochs=10.0), r"^max_epochs must be a positive int; got 10\.0\.$"),
+            (dict(max_epochs=True), r"^max_epochs must be a positive int; got True\.$"),
+            (dict(batch_size=float("nan")), r"^batch_size must be a positive int; got nan\.$"),
+            (dict(batch_size=8.0), r"^batch_size must be a positive int; got 8\.0\.$"),
+            (dict(batch_size=True), r"^batch_size must be a positive int; got True\.$"),
+            (
+                dict(patience=float("nan")),
+                r"^patience must be None or a positive int; got nan\.$",
+            ),
+            (dict(patience=2.5), r"^patience must be None or a positive int; got 2\.5\.$"),
+            (dict(patience=True), r"^patience must be None or a positive int; got True\.$"),
         ],
     )
     def test_bad_arguments(self, kwargs: dict, match: str, data: tuple[torch.Tensor, ...]) -> None:
@@ -405,6 +409,24 @@ class TestValidation:
         )
 
         assert history.stopped_early is True
+        # The same run as with the plain ints (#662: check_int returns int(value)).
+        plain = _logreg()
+        plain_history = train_model(
+            plain,
+            nn.BCEWithLogitsLoss(),
+            torch.optim.SGD(plain.parameters(), lr=0.1),
+            X,
+            y,
+            Xv,
+            yv,
+            max_epochs=50,
+            batch_size=4,
+            patience=1,
+        )
+        assert history.n_epochs == plain_history.n_epochs
+        assert history.best_epoch == plain_history.best_epoch
+        assert [r.val_score for r in history.epochs] == [r.val_score for r in plain_history.epochs]
+        torch.testing.assert_close(model.weight, plain.weight, rtol=0, atol=0)
 
     @pytest.mark.parametrize("name", ["max_epochs", "batch_size", "patience"])
     def test_tensor_count_arguments_are_rejected(

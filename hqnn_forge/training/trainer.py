@@ -35,7 +35,6 @@ import copy
 import functools
 import itertools
 import math
-import numbers
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, cast, overload
@@ -43,6 +42,7 @@ from typing import Literal, cast, overload
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.evaluation import (
     METRICS,
     MULTICLASS_METRICS,
@@ -177,30 +177,15 @@ def _check_count(name: str, value: object, *, none_ok: Literal[True]) -> int | N
 
 
 def _check_count(name: str, value: object, *, none_ok: bool = False) -> int | None:
-    """Validate a positive integer, optionally allowing None.
-
-    NumPy integers are accepted.  Booleans, floats (including integer-valued
-    floats), tensors, and other non-integer values raise ValueError.
     """
-    if value is None and none_ok:
-        return None
+    ``value`` as a positive ``int``, or ``None`` if ``none_ok``.
 
-    suffix = " or None" if none_ok else ""
-
-    if isinstance(value, bool):
-        raise ValueError(  # noqa: TRY004
-            f"{name} must be an int >= 1{suffix}, not a bool; got {value!r}."
-        )
-
-    if not isinstance(value, numbers.Integral):
-        raise ValueError(  # noqa: TRY004
-            f"{name} must be an int >= 1{suffix}; got {value!r}."
-        )
-
-    if value < 1:
-        raise ValueError(f"{name} must be >= 1{suffix}; got {value!r}.")
-
-    return int(value)
+    The rule and the message are :func:`~hqnn_forge._validation.check_int`'s
+    (#662): NumPy integers are accepted; booleans, floats (including
+    integer-valued floats), tensors and other non-integer values raise
+    ValueError.
+    """
+    return check_int(value, name, minimum=1, allow_none=none_ok)
 
 
 def train_model(

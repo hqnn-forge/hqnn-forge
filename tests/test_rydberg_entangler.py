@@ -178,7 +178,7 @@ class TestRegister:
 
     @pytest.mark.parametrize("n", [0, -1, 2.0, True])
     def test_rejects_a_bad_size(self, n: object) -> None:
-        with pytest.raises(ValueError, match=r"n_atoms must be an integer >= 1"):
+        with pytest.raises(ValueError, match=r"n_atoms must be a positive int"):
             rydberg_chain(n)  # type: ignore[arg-type]
 
 

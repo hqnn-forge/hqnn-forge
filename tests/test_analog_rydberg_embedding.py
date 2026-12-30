@@ -429,7 +429,7 @@ class TestSettings:
         "kwargs, match",
         [
             ({"register": AtomRegister.chain(2, 6.0)}, r"register has 2 atoms.*n_qubits=3"),
-            ({"n_segments": 0}, "n_segments must be an integer >= 1"),
+            ({"n_segments": 0}, "n_segments must be a positive int"),
             ({"omega_max": -1.0}, "omega_max must be a finite number > 0"),
             ({"segment_duration": 0.0}, "segment_duration must be a finite number > 0"),
             ({"shots": 100}, "AnalogRydbergLayer computes exact expectation values"),

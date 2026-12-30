@@ -885,6 +885,24 @@ class TestValidation:
         with pytest.raises(ValueError, match=match):
             device_encoding(**settings)
 
+    @pytest.mark.parametrize(
+        ("levels", "shown"),
+        [(1, "1"), (0, "0"), (True, "True"), (2.0, "2.0"), (np.True_, "np.True_"), ("3", "'3'")],
+    )
+    def test_levels_is_refused_with_the_shared_message(self, levels: object, shown: str) -> None:
+        """#662: ``check_int``'s message for a minimum of 2 with ``None`` allowed."""
+        with pytest.raises(ValueError) as excinfo:
+            device_encoding(levels=levels)
+        assert str(excinfo.value) == f"levels must be None or an int >= 2; got {shown}."
+
+    @pytest.mark.parametrize("levels", [np.int64(4), np.uint8(4)], ids=repr)
+    def test_numpy_levels_are_the_int(self, levels: object) -> None:
+        given, plain = device_encoding(levels=levels), device_encoding(levels=4)
+        assert given.levels == 4
+        assert type(given.levels) is int
+        x = torch.linspace(-3.0, 3.0, 13, dtype=F64).unsqueeze(1)
+        assert torch.equal(given.detunings(x), plain.detunings(x))
+
     def test_levels_and_t_ramp_have_no_default(self) -> None:
         with pytest.raises(TypeError, match="levels"):
             GlobalDrivePulseEncoding(1, omega=OMEGA, t_ramp=0.0)  # type: ignore[call-arg]

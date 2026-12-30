@@ -2474,7 +2474,9 @@ class TestFeatureMapStepCount:
         feature_map, x = self.build(self.CASES[0])
         with pytest.raises(ValueError, match=r"X must have shape \(n_samples, 2\)"):
             feature_map.step_count(self.X, tol=1e-6)
-        with pytest.raises(ValueError, match="chunk_size must be an integer >= 1"):
+        with pytest.raises(
+            ValueError, match=r"^chunk_size must be None or a positive int; got 0\.$"
+        ):
             feature_map.step_count(x, tol=1e-6, chunk_size=0)
 
     def test_rejects_an_empty_batch(self) -> None:
@@ -5576,7 +5578,7 @@ class TestValidation:
     def test_rejects_a_bad_step_count_with_and_without_dephasing(
         self, gamma: float, n_steps: object
     ) -> None:
-        with pytest.raises(ValueError, match="n_steps must be an integer >= 1"):
+        with pytest.raises(ValueError, match="n_steps must be a positive int"):
             evolve(self.H, 1.0, gamma=gamma, n_steps=n_steps)  # type: ignore[arg-type]
 
     def test_gamma_and_n_steps_are_keyword_only(self) -> None:

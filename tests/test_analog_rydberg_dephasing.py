@@ -602,9 +602,9 @@ class TestOptions:
             ({"gamma": -0.1, "n_steps": 3}, "gamma must be a finite number >= 0"),
             ({"gamma": math.nan, "n_steps": 3}, "gamma must be a finite number >= 0"),
             ({"gamma": True, "n_steps": 3}, "gamma must be a finite number >= 0"),
-            ({"gamma": 1.0, "n_steps": 0}, "n_steps must be an integer >= 1"),
-            ({"gamma": 1.0, "n_steps": 2.0}, "n_steps must be an integer >= 1"),
-            ({"gamma": 0.0, "n_steps": -1}, "n_steps must be an integer >= 1"),
+            ({"gamma": 1.0, "n_steps": 0}, "n_steps must be a positive int"),
+            ({"gamma": 1.0, "n_steps": 2.0}, "n_steps must be a positive int"),
+            ({"gamma": 0.0, "n_steps": -1}, "n_steps must be a positive int"),
         ],
     )
     def test_refuses_bad_options(self, kwargs: dict[str, object], match: str) -> None:

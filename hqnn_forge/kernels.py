@@ -147,7 +147,6 @@ References
 
 from __future__ import annotations
 
-import numbers
 from typing import Any
 
 import numpy as np
@@ -158,6 +157,7 @@ from torch import nn
 
 from hqnn_forge._encoding_contract import EncodingLayer
 from hqnn_forge._resolve import require_prepare_inputs, resolve_encoding_layer
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import validate_shots
 from hqnn_forge.encoding.analog_rydberg import _DephasedTorchLayer
 from hqnn_forge.noise import (
@@ -248,13 +248,9 @@ def _prepare(X: torch.Tensor, encoder: EncodingLayer, name: str) -> torch.Tensor
     return encoder.prepare_inputs(X.detach().to(torch.float64))
 
 
-def _check_batch_size(batch_size: int | None) -> None:
-    if batch_size is not None and (
-        isinstance(batch_size, bool)
-        or not isinstance(batch_size, numbers.Integral)
-        or batch_size < 1
-    ):
-        raise ValueError(f"batch_size must be a positive integer or None; got {batch_size!r}.")
+def _check_batch_size(batch_size: int | None) -> int | None:
+    """``batch_size`` as an ``int >= 1`` or ``None``: :func:`~hqnn_forge._validation.check_int`."""
+    return check_int(batch_size, "batch_size", minimum=1, allow_none=True)
 
 
 def _simulate(
@@ -355,7 +351,8 @@ def encoded_states(
     ValueError
         If ``X`` is not a non-empty 2-D tensor, contains NaN or ±inf, or
         ``prepare_inputs`` rejects it (wrong number of features, an all-zero
-        amplitude vector), or if ``batch_size`` is not a positive integer.
+        amplitude vector), or if ``batch_size`` is not ``None`` or a positive
+        ``int``.
         Also for :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with
         ``gamma > 0``, which prepares mixed states (module docstring, "The
         dephased analog layer").
@@ -365,7 +362,7 @@ def encoded_states(
         :func:`hqnn_forge.noise.apply_depolarizing_noise`: the replay would
         drop it, so it refuses rather than return the untransformed states.
     """
-    _check_batch_size(batch_size)
+    batch_size = _check_batch_size(batch_size)
     encoder = _resolve_layer(layer, "encoded_states")
     qlayer, n_qubits = encoder.qlayer, encoder.n_qubits
     _refuse_mixed(qlayer, "encoded_states")
@@ -544,7 +541,7 @@ def quantum_kernel_matrix(
     positive semi-definite itself; small negative eigenvalues of order 1e-15
     are rounding.
     """
-    _check_batch_size(batch_size)
+    batch_size = _check_batch_size(batch_size)
     validate_noise(
         noise_level, noise_position, p_name="noise_level", position_name="noise_position"
     )
@@ -822,7 +819,8 @@ def overlap_kernel_matrix(
     ------
     TypeError, ValueError, RuntimeError
         As :func:`quantum_kernel_matrix`; also ``ValueError`` for
-        ``shots`` that is not ``None`` or a positive ``int`` or is above the
+        ``shots`` that is not ``None`` or a positive integer (a Python or
+        NumPy one, #662) or is above the
         bound, ``project_psd`` with ``Y``, or
         :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0``,
         whose circuit has no unitary to invert.
@@ -830,7 +828,7 @@ def overlap_kernel_matrix(
     # The circuits run without a gradient, so no diff_method rules shots out;
     # parameter-shift is one that takes them.  The type is checked first, as
     # before, and the bound once the wires are known.
-    validate_shots(shots, "parameter-shift")
+    shots = validate_shots(shots, "parameter-shift")
     if project_psd and Y is not None:
         raise ValueError("project_psd applies to the square matrix only; pass Y=None.")
     encoder = _resolve_layer(layer, "overlap_kernel_matrix")
@@ -1083,7 +1081,7 @@ def encoded_density_matrices(
     validate_noise(
         noise_level, noise_position, p_name="noise_level", position_name="noise_position"
     )
-    _check_batch_size(batch_size)
+    batch_size = _check_batch_size(batch_size)
     encoder = _resolve_layer(layer, "encoded_density_matrices")
     qlayer, n_qubits = encoder.qlayer, encoder.n_qubits
     return _simulate_density(

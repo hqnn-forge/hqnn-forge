@@ -186,7 +186,7 @@ def build_iqp_qnode(
     validate_positive_int(n_repeats, "n_repeats")
 
     device_name, diff_method = resolve_backend(device_name, diff_method, n_qubits, shots=shots)
-    validate_shots(shots, diff_method, n_qubits=n_qubits)
+    shots = validate_shots(shots, diff_method, n_qubits=n_qubits)
     device = resolve_device(device_name, n_qubits, seed=seed)
     validate_device_shots(device, shots)
     circuit_fn = _make_iqp_embedding_circuit(
