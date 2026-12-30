@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import csv
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from hqnn_forge.evaluation import (
 )
 from hqnn_forge.models import HybridBinaryClassifier, LinearClassifier
 from hqnn_forge.preprocessing import standardise_features
+from hqnn_forge.training import train_model
 
 N_SPLITS = 4
 
@@ -1090,6 +1091,168 @@ class TestFitAndPredict:
     def test_rejected(self, kwargs: dict[str, Any], match: str) -> None:
         with pytest.raises(ValueError, match=match):
             benchmark.Tuning(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Training settings refused up front, by train_model's rule (#636)
+# ---------------------------------------------------------------------------
+
+#: The counts ``train_model`` checks (#632), and whether ``None`` is one of their values.
+COUNTS: dict[str, bool] = {"max_epochs": False, "batch_size": False, "patience": True}
+#: Values ``train_model`` refuses for every count: NaN, a float, a whole-valued float and a
+#: bool.
+BAD_COUNTS: list[Any] = [math.nan, 7.5, 10.0, True]
+#: Each refused ``lr`` with its message: NaN, at most 0, an infinity (Adam takes it and
+#: the weights become infinite or NaN after the first step), a bool and a tensor (Adam
+#: takes one, but an experiment record cannot hold it: ``plain_data`` raises TypeError).
+BAD_LRS: list[tuple[Any, str]] = [
+    (math.nan, "lr must be a finite number > 0; got nan."),
+    (0.0, "lr must be a finite number > 0; got 0.0."),
+    (-0.01, "lr must be a finite number > 0; got -0.01."),
+    (math.inf, "lr must be a finite number > 0; got inf."),
+    (True, "lr must be a finite number > 0; got True."),
+    (
+        torch.tensor(0.01),
+        (
+            "lr must be a finite number > 0, not a tensor; got tensor(0.0100). Pass "
+            "lr.item() to use its value: no derivative with respect to lr is taken."
+        ),
+    ),
+]
+#: A valid value of each tunable setting, drawn beside a refused one.
+VALID: dict[str, Any] = {"lr": 0.01, "max_epochs": 2, "batch_size": 16, "patience": 5}
+
+REFUSED_COUNTS = [
+    pytest.param(name, value, id=f"{name}={value!r}") for name in COUNTS for value in BAD_COUNTS
+] + [
+    pytest.param(name, None, id=f"{name}=None") for name, none_ok in COUNTS.items() if not none_ok
+]
+REFUSED_LRS = [pytest.param(value, message, id=f"lr={value!r}") for value, message in BAD_LRS]
+
+
+def _train_model_message(name: str, value: Any) -> str:
+    """The ``ValueError`` message of ``train_model(..., name=value)``, before any training."""
+    model = nn.Linear(1, 1)
+    with pytest.raises(ValueError) as caught:
+        train_model(
+            model,
+            nn.BCEWithLogitsLoss(),
+            torch.optim.Adam(model.parameters()),
+            torch.zeros(2, 1),
+            torch.tensor([0.0, 1.0]),
+            **{name: value},
+        )
+    return str(caught.value)
+
+
+class _UnreadDatasets(Mapping[str, tuple[np.ndarray, np.ndarray]]):
+    """One dataset that fails the test when read: its size is all a check may ask."""
+
+    def __len__(self) -> int:
+        return 1
+
+    def __iter__(self) -> Iterator[str]:
+        raise AssertionError("the datasets were read before the training settings were checked")
+
+    def __getitem__(self, name: str) -> tuple[np.ndarray, np.ndarray]:
+        raise AssertionError("the datasets were read before the training settings were checked")
+
+
+def _unbuilt(n_input_features: int) -> nn.Module:
+    raise AssertionError("a model was built before the training settings were checked")
+
+
+class TestTrainingSettingsAreCheckedUpFront:
+    """``run_benchmark`` refuses a setting ``train_model`` or Adam would, before any data."""
+
+    def test_a_valid_call_reads_the_datasets(self) -> None:
+        # The control of the tests below: without a refused setting the run goes on to
+        # the datasets, so a check made there or later would not be up front.
+        with pytest.raises(AssertionError, match="the datasets were read"):
+            run_benchmark(_UnreadDatasets(), _unbuilt, **VALID)
+
+    @pytest.mark.parametrize(("name", "value"), REFUSED_COUNTS)
+    def test_a_count_gets_train_models_message(self, name: str, value: Any) -> None:
+        message = _train_model_message(name, value)
+        assert message.startswith(f"{name} must be ") and message.endswith(f"got {value!r}.")
+        with pytest.raises(ValueError) as caught:
+            run_benchmark(_UnreadDatasets(), _unbuilt, **{**VALID, name: value})
+        assert str(caught.value) == message
+
+    @pytest.mark.parametrize(("value", "message"), REFUSED_LRS)
+    def test_lr(self, value: Any, message: str) -> None:
+        with pytest.raises(ValueError) as caught:
+            run_benchmark(_UnreadDatasets(), _unbuilt, **{**VALID, "lr": value})
+        assert str(caught.value) == message
+
+    def test_patience_none_and_numpy_values_are_accepted(self) -> None:
+        with pytest.raises(AssertionError, match="the datasets were read"):
+            run_benchmark(
+                _UnreadDatasets(),
+                _unbuilt,
+                lr=np.float32(0.25),  # type: ignore[arg-type]
+                max_epochs=np.int64(2),  # type: ignore[arg-type]
+                batch_size=np.int32(16),  # type: ignore[arg-type]
+                patience=None,
+            )
+
+
+class TestSearchSpaceValuesAreCheckedAtConstruction:
+    """``Tuning`` refuses every value ``train_model`` or Adam would, prefixed by its model."""
+
+    @staticmethod
+    def _tuning(model: str, name: str, values: list[Any]) -> benchmark.Tuning:
+        spaces: dict[str, dict[str, list[Any]]] = {"hybrid": {}, "control": {}}
+        spaces[model][name] = values
+        return benchmark.Tuning(n_trials=2, search_spaces=spaces)
+
+    @pytest.mark.parametrize("model", ["hybrid", "control"])
+    @pytest.mark.parametrize(("name", "value"), REFUSED_COUNTS)
+    def test_a_count_gets_train_models_message(self, model: str, name: str, value: Any) -> None:
+        # The refused value is not the first one, so every value is checked, not a sample.
+        with pytest.raises(ValueError) as caught:
+            self._tuning(model, name, [VALID[name], value])
+        assert str(caught.value) == f"{model}: {_train_model_message(name, value)}"
+
+    @pytest.mark.parametrize("model", ["hybrid", "control"])
+    @pytest.mark.parametrize(("value", "message"), REFUSED_LRS)
+    def test_lr(self, model: str, value: Any, message: str) -> None:
+        with pytest.raises(ValueError) as caught:
+            self._tuning(model, "lr", [VALID["lr"], value])
+        assert str(caught.value) == f"{model}: {message}"
+
+    def test_valid_spaces_are_kept_and_drawn_as_before(self) -> None:
+        spaces: dict[str, dict[str, list[Any]]] = {
+            "hybrid": {
+                "lr": [np.float32(0.25), 1, 0.01],
+                "max_epochs": [np.int64(2), 3],
+                "patience": [None, np.int32(4)],
+            },
+            "control": {"batch_size": [16, np.int64(32)], "patience": [None]},
+        }
+        tuning = benchmark.Tuning(n_trials=5, search_spaces=spaces)
+        assert tuning.search_spaces is spaces
+        assert tuning.search_spaces == {
+            "hybrid": {
+                "lr": [np.float32(0.25), 1, 0.01],
+                "max_epochs": [np.int64(2), 3],
+                "patience": [None, np.int32(4)],
+            },
+            "control": {"batch_size": [16, np.int64(32)], "patience": [None]},
+        }
+        # The 12-entry grid, against which the draw of 5 is the one sample_configs makes.
+        drawn = benchmark.sample_configs(tuning.search_spaces["hybrid"], 5, seed=3)
+        grid = [
+            {"lr": lr, "max_epochs": epochs, "patience": patience}
+            for lr in spaces["hybrid"]["lr"]
+            for epochs in spaces["hybrid"]["max_epochs"]
+            for patience in spaces["hybrid"]["patience"]
+        ]
+        chosen = np.random.default_rng(3).choice(12, size=5, replace=False)
+        assert drawn == [grid[int(i)] for i in sorted(chosen)]
+        assert [type(c["max_epochs"]) for c in drawn] == [
+            type(grid[int(i)]["max_epochs"]) for i in sorted(chosen)
+        ]
 
 
 # ---------------------------------------------------------------------------

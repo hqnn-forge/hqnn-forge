@@ -117,7 +117,9 @@ from hqnn_forge.evaluation import (
 from hqnn_forge.models import BinaryClassifierBase, HybridBinaryClassifier
 from hqnn_forge.noise import Position, apply_depolarizing_noise, validate_noise
 from hqnn_forge.preprocessing import oversample_fold, standardise_features, stratified_kfold
+from hqnn_forge.rydberg.register import _finite_number
 from hqnn_forge.training import train_model
+from hqnn_forge.training.trainer import _check_count
 from hqnn_forge.utils import FocalLoss, classical_baseline
 
 __all__: list[str] = [
@@ -583,6 +585,27 @@ def _fit_and_score(
 TUNABLE: frozenset[str] = frozenset({"lr", "batch_size", "max_epochs", "patience"})
 
 
+def _check_setting(name: str, value: object) -> None:
+    """
+    Raise the ``ValueError`` of a training setting that would fail once trained with.
+
+    ``max_epochs``, ``batch_size`` and ``patience`` go through :func:`train_model`'s
+    own check, so they are refused by its rule and with its message: an integer (a
+    NumPy one too), not a ``bool``, ``>= 1``; ``None`` only for ``patience``.  ``lr``
+    must be a finite real number ``> 0``, not a ``bool`` (the rule of
+    ``examples/benchmark_rydberg_features.py``): Adam refuses NaN only when it is
+    built, in the first trial or fold, and takes an infinity, which makes the
+    weights infinite or NaN after the first step.  The value itself is used as
+    given.
+    """
+    if name == "lr":
+        _finite_number(value, name, positive=True)
+    elif name == "patience":
+        _check_count(name, value, none_ok=True)
+    else:
+        _check_count(name, value)
+
+
 @dataclass(frozen=True)
 class Tuning:
     """
@@ -601,7 +624,15 @@ class Tuning:
         Configurations per model and outer fold.
     search_spaces:
         ``{"hybrid": {...}, "control": {...}}``, each mapping a setting in
-        :data:`TUNABLE` to the values to draw from.
+        :data:`TUNABLE` to the values to draw from.  Every value is checked
+        when the ``Tuning`` is built, not when it is drawn: a ``max_epochs``,
+        ``batch_size`` or ``patience`` that :func:`train_model` refuses (NaN,
+        a float such as ``7.5`` or ``10.0``, a ``bool``, a value below 1, or
+        ``None`` other than for ``patience``) raises its ``ValueError``, and
+        an ``lr`` that is not a finite real number ``> 0`` (NaN, ``0``,
+        ``inf``, a ``bool``) raises the ``ValueError`` :func:`run_benchmark`
+        raises for it, each message prefixed with the model (``hybrid:
+        ...``).  NumPy numbers are accepted and kept as given.
     inner_folds:
         Stratified folds of the outer training part a configuration is scored
         on.  Default 3.
@@ -630,6 +661,12 @@ class Tuning:
             empty = sorted(name for name, values in space.items() if len(values) == 0)
             if empty:
                 raise ValueError(f"{model}: no values to draw from for {empty}.")
+            for name in sorted(space):
+                for value in space[name]:
+                    try:
+                        _check_setting(name, value)
+                    except ValueError as error:
+                        raise ValueError(f"{model}: {error}") from None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -918,7 +955,14 @@ def run_benchmark(
         :class:`FocalLoss`.
     lr, max_epochs, batch_size, patience:
         Adam learning rate and the :func:`train_model` settings, the same for
-        both models.
+        both models.  They are checked before any dataset is read: a
+        ``max_epochs``, ``batch_size`` or ``patience`` that :func:`train_model`
+        refuses (NaN, a float such as ``7.5`` or ``10.0``, a ``bool``, a value
+        below 1, or ``None`` other than for ``patience``) raises its
+        ``ValueError``, and an ``lr`` that is not a finite real number ``> 0``
+        (NaN, ``0``, ``inf``, a ``bool``) raises ``ValueError: lr must be a
+        finite number > 0; got inf.``  NumPy numbers are accepted and used as
+        given.
     random_state:
         Root seed.  Every fold split, SMOTE draw, initialisation and batch
         order derives from it, so a run is repeatable; the seeds used are in
@@ -967,6 +1011,13 @@ def run_benchmark(
         raise ValueError(f"n_seeds must be >= 1; got {n_seeds}.")
     if validation_folds < 2:
         raise ValueError(f"validation_folds must be >= 2; got {validation_folds}.")
+    for setting, value in (
+        ("lr", lr),
+        ("max_epochs", max_epochs),
+        ("batch_size", batch_size),
+        ("patience", patience),
+    ):
+        _check_setting(setting, value)
     if not datasets:
         raise ValueError("datasets is empty.")
     smote_options = dict(smote_kwargs or {})
