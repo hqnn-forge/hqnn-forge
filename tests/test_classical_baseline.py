@@ -577,30 +577,22 @@ class TestOversizedControlWarning:
         assert _live(model) >= classical > n_in + 5
         assert _oversized(model) == []
 
-    @pytest.mark.filterwarnings("ignore:Initializing zero-element tensors:UserWarning")
-    @pytest.mark.parametrize(("n_qubits", "fires"), [(2, False), (3, True), (4, True)])
-    def test_a_parallel_model_without_its_branch_can(self, n_qubits: int, fires: bool) -> None:
+    def test_a_parallel_model_without_its_branch_is_refused(self) -> None:
         """
-        ``classical_hidden_dim=0`` is accepted and leaves no branch: without
-        encoder, ``readout="first"`` and one ``hardware_efficient`` layer, the
-        live angle and the ``Linear(1 → 1)`` head make 3 live, below
-        ``(n_qubits + 4)/2`` from 3 qubits on, against ``count(1) = n_qubits + 5``.
+        ``classical_hidden_dim=0`` would leave no branch, and then the model
+        without encoder, ``readout="first"`` and one ``hardware_efficient``
+        layer would have 3 live parameters, below ``(n_qubits + 4)/2`` from 3
+        qubits on.  The model refuses 0 (#942), so width 1 above is the least.
         """
-        model = ParallelHybridClassifier(
-            n_input_features=n_qubits,
-            n_qubits=n_qubits,
-            n_layers=1,
-            classical_hidden_dim=0,
-            entangler="hardware_efficient",
-            use_classical_encoder=False,
-            readout="first",
-            **SMALL,
-        )
-        assert sum(p.numel() for p in model.classical_branch.parameters()) == 0
-        assert _live(model) == 3
-        fired = _oversized(model)
-        assert len(fired) == int(fires)
-        if fires:
-            assert f"with {n_qubits + 5} parameters against ParallelHybridClassifier's 3 live" in (
-                str(fired[0].message)
+        with pytest.raises(ValueError) as refused:
+            ParallelHybridClassifier(
+                n_input_features=3,
+                n_qubits=3,
+                n_layers=1,
+                classical_hidden_dim=0,
+                entangler="hardware_efficient",
+                use_classical_encoder=False,
+                readout="first",
+                **SMALL,
             )
+        assert str(refused.value) == "classical_hidden_dim must be a positive int; got 0."

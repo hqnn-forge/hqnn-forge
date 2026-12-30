@@ -40,6 +40,7 @@ from hqnn_forge.evaluation.calibration import (
     expected_calibration_error,
 )
 from hqnn_forge.evaluation.thresholds import find_optimal_threshold
+from hqnn_forge.models import HybridBinaryClassifier
 from hqnn_forge.sklearn import HybridClassifierEstimator
 from hqnn_forge.training import train_model
 
@@ -227,6 +228,42 @@ class TestErrors:
         X, y = data
         with pytest.raises(ValueError, match=match):
             HybridClassifierEstimator(**{**FAST, **params}).fit(X, y)
+
+    @pytest.mark.parametrize(
+        ("width", "shown"), [(0, "0"), (-1, "-1"), (1.5, "1.5"), (True, "True")]
+    )
+    def test_parallel_refuses_a_classical_hidden_dim_below_1(
+        self, data: tuple, width: object, shown: str
+    ) -> None:
+        """The parallel model's own refusal (#942), reached when ``fit`` builds it."""
+        X, y = data
+        est = HybridClassifierEstimator(
+            **{**FAST, "model": "parallel", "classical_hidden_dim": width}
+        )
+        with pytest.raises(ValueError) as refused:
+            est.fit(X, y)
+        assert str(refused.value) == f"classical_hidden_dim must be a positive int; got {shown}."
+        assert not hasattr(est, "model_")
+
+    def test_serial_leaves_classical_hidden_dim_unchecked(self, data: tuple) -> None:
+        """
+        The serial model has no classical branch, so the width is not read: a
+        fit at ``classical_hidden_dim=0`` trains the model the default width
+        trains, bit for bit.
+        """
+        X, y = data
+        fits = [
+            HybridClassifierEstimator(**{**FAST, "max_epochs": 2, "classical_hidden_dim": w}).fit(
+                X, y
+            )
+            for w in (0, 16)
+        ]
+        unused, default = (est.model_.state_dict() for est in fits)
+        assert type(fits[0].model_) is HybridBinaryClassifier
+        assert list(unused) == list(default)
+        for name, tensor in unused.items():
+            assert torch.equal(tensor, default[name]), name
+        np.testing.assert_array_equal(fits[0].predict_proba(X), fits[1].predict_proba(X))
 
     def test_failed_refit_keeps_the_previous_fit(self, data: tuple) -> None:
         # The refit fails inside the validation split, after the new model is
