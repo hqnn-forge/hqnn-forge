@@ -1708,6 +1708,223 @@ class TestTransformedQNode:
         assert str(raised.value) == _transform_refusal("encoded_states", [foreign])
 
 
+#: The two layers of #956: a gate layer and the dephased analog layer, whose
+#: circuit prepares one density matrix per sample.
+SHOT_LAYERS: dict[str, Callable[[], Any]] = {
+    "gate": lambda: QuantumEncodingLayer(n_qubits=2, n_layers=1),
+    "analog-rydberg-dephased": lambda: AnalogRydbergLayer(2, 2, gamma=1.0, n_steps=3),
+}
+
+
+def _shot_inputs() -> torch.Tensor:
+    torch.manual_seed(1)
+    return torch.rand(3, 2, dtype=torch.float64) * 2 * math.pi - math.pi
+
+
+def _shots_refusal(caller: str, shots: int) -> str:
+    """The message of ``_resolve_layer`` inside ``apply_shots`` with a finite count, typed in."""
+    computes = {
+        "quantum_kernel_matrix": "computes the kernel of the circuit",
+        "encoded_states": "computes the state vectors of the circuit",
+        "encoded_density_matrices": "computes the density matrices of the circuit",
+        "train_kernel_alignment": "trains the layer on the kernel of the circuit",
+    }[caller]
+    noise = (
+        ", at every noise_level,"
+        if caller in ("quantum_kernel_matrix", "encoded_density_matrices")
+        else ""
+    )
+    return (
+        f"{caller} cannot run inside apply_shots with {shots} shots: it {computes} exactly{noise} "
+        f"and does not sample.  Call it outside the block, or use "
+        f"overlap_kernel_matrix(..., shots={shots}) for a kernel estimated from shots."
+    )
+
+
+def _replayed_density_matrices(layer: Any, X: torch.Tensor, noise_level: float) -> torch.Tensor:
+    """
+    ``ρ(x)`` of ``layer``'s own QNode replayed one row at a time on ``default.mixed``.
+
+    What the kernels compute for the dephased analog layer while a QNode is
+    swapped into its ``qlayer`` (``_density_in_torch`` is false then): the
+    tape at level 0, or with the depolarising channel at ``"all"`` at the
+    ``"user"`` level, each row its own tape, measured with
+    ``qml.density_matrix``.
+    """
+    from hqnn_forge.noise import _noisy_qnode
+
+    qlayer, n = layer.qlayer, layer.n_qubits
+    prepared = layer.prepare_inputs(X.to(torch.float64))
+    weights = {k: v.detach().to(torch.float64) for k, v in qlayer.qnode_weights.items()}
+    if noise_level > 0.0:
+        qnode = _noisy_qnode(qlayer.qnode, n, noise_level, "all", "depolarizing")
+        level: str | int = "user"
+    else:
+        qnode, level = qlayer.qnode, 0
+    tapes = [
+        qml.workflow.construct_tape(qnode, level=level)(row, **weights).copy(
+            measurements=[qml.density_matrix(wires=range(n))]
+        )
+        for row in prepared
+    ]
+    device = qml.device("default.mixed", wires=n, seed=None)
+    return torch.cat(
+        [
+            torch.as_tensor(r).to(torch.complex128).reshape(-1, 2**n, 2**n)
+            for r in qml.execute(tapes, device)
+        ]
+    )
+
+
+class TestInsideApplyShots:
+    """
+    The kernels inside ``apply_shots(layer, shots)`` (#956).
+
+    The block swaps a sampled QNode into ``qlayer``.  The kernels compute
+    exact states from its tape and have no shots to sample with: until #956
+    the level-0 replay kept the QNode's shots and PennyLane refused
+    ``qml.state()`` / ``qml.density_matrix`` with a ``DeviceError`` naming
+    no argument, while ``noise_level > 0`` built a new QNode without them and
+    returned the exact kernel.  With a finite count they now refuse before
+    any circuit runs, at every ``noise_level``, as #937 made them refuse a
+    ``p > 0`` noise block.  ``shots=None`` and ``overlap_kernel_matrix``,
+    which samples with its own ``shots=``, are unchanged.
+    """
+
+    @pytest.mark.parametrize("noise_level", [0.0, 0.1])
+    @pytest.mark.parametrize("name", list(SHOT_LAYERS))
+    def test_a_finite_count_is_refused_before_any_circuit_runs(
+        self, name: str, noise_level: float, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from hqnn_forge.noise import apply_shots
+
+        layer = SHOT_LAYERS[name]()
+        X = _shot_inputs()
+        # The replay runs tapes through qml.execute; a call of the QNode (the
+        # layer's forward) does not, and the dephased analog layer computes
+        # ρ(T) in torch through no QNode, so both are recorded too.
+        ran: list[object] = []
+        real_execute = qml.execute
+        real_call = qml.QNode.__call__
+        real_final = analog_rydberg._final_density_matrix
+
+        def recording_execute(*args: object, **kwargs: object) -> object:
+            ran.append(("execute", args))
+            return real_execute(*args, **kwargs)
+
+        def recording_call(qnode: qml.QNode, *args: object, **kwargs: object) -> object:
+            ran.append(("call", qnode))
+            return real_call(qnode, *args, **kwargs)
+
+        def recording_final(*args: Any) -> torch.Tensor:
+            ran.append(("final_density_matrix", args))
+            return real_final(*args)
+
+        weights = [p.detach().clone() for p in layer.parameters()]
+        calls: list[tuple[str, Callable[[], object]]] = [
+            (
+                "quantum_kernel_matrix",
+                lambda: quantum_kernel_matrix(X, layer, noise_level=noise_level),
+            ),
+            (
+                "quantum_kernel_matrix",
+                lambda: quantum_kernel_matrix(X, layer, X, noise_level=noise_level, batch_size=2),
+            ),
+            (
+                "encoded_density_matrices",
+                lambda: kernels.encoded_density_matrices(X, layer, noise_level=noise_level),
+            ),
+            ("encoded_states", lambda: encoded_states(X, layer)),
+            (
+                "train_kernel_alignment",
+                lambda: train_kernel_alignment(layer, X, torch.tensor([0, 1, 0]), steps=1),
+            ),
+        ]
+        with apply_shots(layer, 50):
+            monkeypatch.setattr(qml, "execute", recording_execute)
+            monkeypatch.setattr(qml.QNode, "__call__", recording_call)
+            monkeypatch.setattr(analog_rydberg, "_final_density_matrix", recording_final)
+            for caller, call in calls:
+                with pytest.raises(RuntimeError) as raised:
+                    call()
+                assert str(raised.value) == _shots_refusal(caller, 50)
+            monkeypatch.undo()
+        assert ran == []
+        assert all(torch.equal(w, p) for w, p in zip(weights, layer.parameters(), strict=True))
+
+    @pytest.mark.parametrize("noise_level", [0.0, 0.1])
+    @pytest.mark.parametrize("name", list(SHOT_LAYERS))
+    def test_no_shots_keeps_the_result(self, name: str, noise_level: float) -> None:
+        """
+        ``apply_shots(layer, None)`` swaps in an exact QNode and is not
+        refused.  On the gate layer the kernel, the density matrices and the
+        states are those outside the block, bit for bit.  On the dephased
+        analog layer the swapped QNode is replayed one row at a time, as
+        before #956: bit for bit the replay of the layer's own QNode, and the
+        batched torch computation outside the block to ``1e-12`` (#928).
+        """
+        from hqnn_forge.noise import apply_shots
+
+        layer = SHOT_LAYERS[name]()
+        X = _shot_inputs()
+        outside_k = quantum_kernel_matrix(X, layer, noise_level=noise_level)
+        outside_rho = kernels.encoded_density_matrices(X, layer, noise_level=noise_level)
+        with apply_shots(layer, None):
+            inside_k = quantum_kernel_matrix(X, layer, noise_level=noise_level)
+            inside_rho = kernels.encoded_density_matrices(X, layer, noise_level=noise_level)
+            inside_states = None if name != "gate" else encoded_states(X, layer)
+        if name == "gate":
+            assert torch.equal(inside_k, outside_k)
+            assert torch.equal(inside_rho, outside_rho)
+            assert inside_states is not None
+            assert torch.equal(inside_states, encoded_states(X, layer))
+        else:
+            replayed = _replayed_density_matrices(layer, X, noise_level)
+            assert torch.equal(inside_rho, replayed)
+            assert torch.equal(inside_k, kernels.kernel_from_density_matrices(replayed))
+            torch.testing.assert_close(inside_rho, outside_rho, rtol=0, atol=1e-12)
+            torch.testing.assert_close(inside_k, outside_k, rtol=0, atol=1e-12)
+        # The noise acted, so the two noise levels are not the same computation.
+        if noise_level > 0.0:
+            assert (inside_k - quantum_kernel_matrix(X, layer)).abs().max() > 1e-3
+
+    @pytest.mark.parametrize("block", [50, None])
+    def test_overlap_kernel_matrix_is_unaffected(self, block: int | None) -> None:
+        """
+        ``overlap_kernel_matrix`` builds its own circuits from the layer's
+        operations and samples with its own ``shots=``, so a block's count
+        changes nothing: the same estimate inside and outside, bit for bit,
+        with shots and without.  On the dephased analog layer it refuses the
+        mixed states inside the block as outside it.
+        """
+        from hqnn_forge.noise import apply_shots
+
+        layer = SHOT_LAYERS["gate"]()
+        X = _shot_inputs()
+        sampled = kernels.overlap_kernel_matrix(X, layer, shots=100, seed=3)
+        exact = kernels.overlap_kernel_matrix(X, layer)
+        with apply_shots(layer, block):
+            assert torch.equal(kernels.overlap_kernel_matrix(X, layer, shots=100, seed=3), sampled)
+            assert torch.equal(kernels.overlap_kernel_matrix(X, layer), exact)
+        # The estimate is a sampled one: entries on the grid of 1/100, not the exact kernel.
+        upper = torch.triu_indices(3, 3, 1)
+        torch.testing.assert_close(
+            sampled[upper[0], upper[1]] * 100,
+            (sampled[upper[0], upper[1]] * 100).round(),
+            rtol=0,
+            atol=1e-9,
+        )
+        assert not torch.equal(sampled, exact)
+
+        dephased = SHOT_LAYERS["analog-rydberg-dephased"]()
+        with pytest.raises(ValueError) as outside:
+            kernels.overlap_kernel_matrix(X, dephased, shots=100, seed=3)
+        with apply_shots(dephased, block), pytest.raises(ValueError) as inside:
+            kernels.overlap_kernel_matrix(X, dephased, shots=100, seed=3)
+        assert str(inside.value) == str(outside.value)
+        assert str(outside.value).startswith("overlap_kernel_matrix needs the pure state")
+
+
 class TestGlobalNumpyRng:
     """The analytic simulators leave NumPy's global RNG alone (#417)."""
 

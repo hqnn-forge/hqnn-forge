@@ -192,8 +192,10 @@ kernels (:func:`hqnn_forge.kernels.quantum_kernel_matrix`) run no circuit
 for this layer at ``"all"`` and ``"end"`` while it holds its own QNode:
 they compute ρ of the whole batch in torch with the function that circuit
 calls, the same Kraus map after every segment at ``"all"`` and once on
-every atom of ``ρ(T)`` at ``"end"``.  ``"cz"`` and a QNode swapped in by
-:func:`apply_shots` are replayed, and ``"cz"`` raises there (#928).  Inside
+every atom of ``ρ(T)`` at ``"end"``.  ``"cz"`` and the exact QNode
+``apply_shots(layer, None)`` swaps in are replayed, and ``"cz"`` raises
+there (#928).  Inside :func:`apply_shots` with a finite count they raise
+at every ``noise_level`` (#956), and inside
 :func:`apply_depolarizing_noise` with ``p > 0`` they raise on every layer
 and at every position, this layer at ``"all"`` included, whose noisy QNode
 carries no transform: pass their ``noise_level`` outside the block instead
@@ -330,7 +332,9 @@ with ``shots=N`` is sampled that way throughout (training with
 ``parameter-shift``).  :func:`apply_shots` evaluates a model trained on exact
 values with ``N`` shots for the duration of a ``with`` block, and
 :func:`shot_sweep` repeats its predictions over a range of shot counts, like
-:func:`noise_sweep` over noise levels.
+:func:`noise_sweep` over noise levels.  The kernels compute exact states and
+raise inside such a block; :func:`hqnn_forge.kernels.overlap_kernel_matrix`
+estimates a kernel with its own ``shots=`` (#956).
 """
 
 from __future__ import annotations
@@ -1975,6 +1979,16 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
         If the layer is already inside ``apply_shots`` or a ``p > 0``
         :func:`apply_depolarizing_noise` block, whose exact channel shots
         would not apply to.
+
+    Notes
+    -----
+    The kernels of :mod:`hqnn_forge.kernels` compute exact states and have
+    no shots to sample with, so with a finite ``shots`` they raise inside
+    the block, at every ``noise_level`` and before any circuit runs (#956);
+    :func:`~hqnn_forge.kernels.overlap_kernel_matrix` is not refused and
+    samples with its own ``shots=``.  ``shots=None`` leaves their results
+    as they are outside the block (to rounding on
+    :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0``).
     """
     # Imported here: hqnn_forge.encoding imports this module.
     from hqnn_forge.encoding._common import (
