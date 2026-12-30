@@ -594,7 +594,8 @@ def _check_setting(name: str, value: object) -> None:
     NumPy one too), not a ``bool``, ``>= 1``; ``None`` only for ``patience``.  ``lr``
     must be a finite real number ``> 0``, not a ``bool`` (the rule of
     ``examples/benchmark_rydberg_features.py``) and not a tensor, which an
-    experiment record cannot hold (the message names ``.item()``): Adam refuses
+    experiment record cannot hold (for a one-element tensor whose value would
+    pass, the message names ``.item()``): Adam refuses
     NaN only when it is built, in the first trial or fold, and takes an
     infinity, which makes the weights infinite or NaN after the first step.  The
     value itself is used as given.
