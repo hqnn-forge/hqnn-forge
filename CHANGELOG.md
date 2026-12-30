@@ -1110,7 +1110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the model. Before, it failed in the first fold, or, in a search space, in whichever fold
   drew it, after the folds before were computed. Both refuse an `lr` that is not a finite
   number `> 0` (NaN, `0`, `inf`, a `bool`, a tensor) the same way, where Adam refused NaN only when
-  built and trained on with `0` or `inf`. NumPy numbers are accepted as before (#636)
+  built and trained on with `0` or `inf`. NumPy numbers are accepted as before (#636, #947)
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
   `ValueError` as layer construction on a sampling-only device, before any QNode is swapped
   or any prediction runs, instead of PennyLane's `DeviceError` at the first forward pass (#684)
