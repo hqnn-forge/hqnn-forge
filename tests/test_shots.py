@@ -17,6 +17,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pennylane as qml
 import pytest
 import torch
@@ -178,6 +179,25 @@ class TestClassifiers:
         x = torch.randn(5, 4)
         with torch.no_grad():
             torch.testing.assert_close(sampled(x), model.eval()(x), atol=0.15, rtol=0)
+
+    @pytest.mark.parametrize("shots", [np.int64(50), np.uint16(50)], ids=repr)
+    def test_a_numpy_shot_count_is_recorded_as_the_int_and_round_trips(
+        self, cls: type, extra: dict[str, Any], shots: Any, tmp_path: Path
+    ) -> None:
+        # #662: the config records the int the layer runs with, so the
+        # checkpoint loads (weights_only=True refuses a NumPy scalar, #943).
+        torch.manual_seed(0)
+        model = cls(n_input_features=4, n_qubits=3, n_layers=1, shots=shots, **SHIFT, **extra)
+        assert type(model.get_config()["shots"]) is int
+        torch.manual_seed(0)
+        plain = cls(n_input_features=4, n_qubits=3, n_layers=1, shots=50, **SHIFT, **extra)
+        assert model.get_config() == plain.get_config()
+        save_checkpoint(model, tmp_path / "m.pt")
+        loaded: Any = load_checkpoint(tmp_path / "m.pt")
+        assert loaded.get_config() == plain.get_config()
+        assert type(loaded.quantum_layer.shots) is int and loaded.quantum_layer.shots == 50
+        for key, value in model.state_dict().items():
+            torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
 
 
 class TestApplyShots:
@@ -405,6 +425,86 @@ class TestShotSweep:
             with pytest.raises(TypeError, match="^shot_sweep expects"):
                 shot_sweep(_NoLayer(), torch.zeros(1, 2), counts)
         assert shot_sweep(_NoLayer(), torch.zeros(1, 2), []) == []
+
+
+# ---------------------------------------------------------------------------
+# A NumPy integer shot count (#662)
+# ---------------------------------------------------------------------------
+
+NUMPY_SHOTS = [np.int64(123), np.int32(123), np.uint16(123)]
+
+
+class TestNumpyIntegerShots:
+    """
+    #662: ``shots`` takes a NumPy integer as the ``int`` it equals, as every
+    other count of the package does; before, ``validate_shots`` refused it.
+    Each run is compared with the same run at the plain ``int``, with the
+    same device seed, so the draws must be the same bit for bit.
+    """
+
+    @pytest.mark.parametrize("shots", NUMPY_SHOTS, ids=repr)
+    @pytest.mark.parametrize("factory, width", LAYERS)
+    def test_a_layer_samples_as_with_the_int(self, factory: Any, width: int, shots: Any) -> None:
+        layers = []
+        for count in (shots, 123):
+            torch.manual_seed(0)
+            layers.append(factory(n_qubits=3, n_layers=2, shots=count, seed=5, **SHIFT))
+        given, plain = layers
+        assert given.shots == 123
+        assert type(given.shots) is int
+        assert repr(given) == repr(plain)
+        x = torch.rand(4, width, generator=torch.Generator().manual_seed(1)) + 0.1
+        with torch.no_grad():
+            out = given(x)
+            # Sampled: each ⟨Z⟩ is (2k − 123) / 123, up to float32 rounding.
+            k = (out.double() + 1) * 123 / 2
+            torch.testing.assert_close(k, k.round(), rtol=0, atol=1e-3)
+            torch.testing.assert_close(out, plain(x), rtol=0, atol=0)
+
+    def _model(self) -> Any:
+        torch.manual_seed(0)
+        return HybridBinaryClassifier(n_input_features=4, n_qubits=3, n_layers=2, seed=7, **EXACT)
+
+    @pytest.mark.parametrize("shots", NUMPY_SHOTS, ids=repr)
+    def test_apply_shots_samples_as_with_the_int(self, shots: Any) -> None:
+        x = torch.randn(6, 4, generator=torch.Generator().manual_seed(2))
+        given, plain = self._model(), self._model()
+        with apply_shots(given, shots):
+            assert given.quantum_layer.shots == 123
+            assert type(given.quantum_layer.shots) is int
+            sampled = given.predict_proba(x)
+        with apply_shots(plain, 123):
+            torch.testing.assert_close(sampled, plain.predict_proba(x), rtol=0, atol=0)
+
+    @pytest.mark.parametrize("shots", NUMPY_SHOTS, ids=repr)
+    def test_shot_sweep_samples_and_records_the_int(self, shots: Any) -> None:
+        x = torch.randn(6, 4, generator=torch.Generator().manual_seed(3))
+        (given,) = shot_sweep(self._model(), x, [shots], n_repeats=2)
+        (plain,) = shot_sweep(self._model(), x, [123], n_repeats=2)
+        assert given.shots == 123
+        assert type(given.shots) is int
+        assert not torch.equal(given.probabilities[0], given.probabilities[1])  # sampled
+        torch.testing.assert_close(given.probabilities, plain.probabilities, rtol=0, atol=0)
+
+    @pytest.mark.parametrize(
+        ("shots", "shown"),
+        [
+            (np.True_, "np.True_"),
+            (np.float64(3.0), "np.float64(3.0)"),
+            (np.int64(0), "np.int64(0)"),
+        ],
+    )
+    def test_anything_else_is_still_refused(self, shots: Any, shown: str) -> None:
+        message = f"shots must be None or a positive int; got {shown}."
+        with pytest.raises(ValueError) as layer_error:
+            QuantumEncodingLayer(n_qubits=3, n_layers=1, shots=shots, **SHIFT)
+        assert str(layer_error.value) == message
+        with pytest.raises(ValueError) as block_error, apply_shots(self._model(), shots):
+            pass
+        assert str(block_error.value) == message
+        with pytest.raises(ValueError) as sweep_error:
+            shot_sweep(self._model(), torch.zeros(2, 4), [10, shots])
+        assert str(sweep_error.value) == message
 
 
 # ---------------------------------------------------------------------------

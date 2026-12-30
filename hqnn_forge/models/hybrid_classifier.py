@@ -125,7 +125,9 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
     n_input_features:
         Number of raw (or PCA-reduced) input features.  Default: 8.
     n_qubits:
-        Number of qubits in the quantum encoding layer.  Default: 8.
+        Number of qubits in the quantum encoding layer.  Default: 8.  An int >= 2
+        (>= 1 with ``encoding_type="analog"``); a NumPy integer is taken as
+        the ``int`` it equals, also in ``get_config``.
     n_layers:
         VQC ansatz layers.  Default: 2.  At 1, with angle encoding and
         ``readout="first"``, ⟨Z_0⟩ misses the first encoded angle under the

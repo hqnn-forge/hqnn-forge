@@ -641,8 +641,12 @@ class TestInputsAndOutput:
         ("datasets", "kwargs", "match"),
         [
             ({}, {}, "datasets is empty"),
-            ({"a": _data()}, {"n_splits": 1}, "n_splits must be >= 2"),
-            ({"a": _data()}, {"validation_folds": 1}, "validation_folds must be >= 2"),
+            ({"a": _data()}, {"n_splits": 1}, r"n_splits must be an int >= 2; got 1\."),
+            (
+                {"a": _data()},
+                {"validation_folds": 1},
+                r"validation_folds must be an int >= 2; got 1\.",
+            ),
             ({"a": (_data()[0], _data()[1] * 2)}, {}, "y must be binary"),
             ({"a": (_data()[0][:, 0], _data()[1])}, {}, r"X must be \(n_samples, n_features\)"),
         ],
@@ -800,7 +804,7 @@ class TestSeveralSeeds:
         assert (math.isnan(p) and math.isnan(hybrid["wilcoxon_p"])) or hybrid["wilcoxon_p"] == p
 
     def test_rejected(self) -> None:
-        with pytest.raises(ValueError, match="n_seeds must be >= 1"):
+        with pytest.raises(ValueError, match=r"n_seeds must be a positive int; got 0\."):
             _run({"a": _data()}, n_seeds=0)
 
 
@@ -1072,10 +1076,13 @@ class TestFitAndPredict:
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"n_trials": 0, "search_spaces": SPACES}, "n_trials must be >= 1"),
+            (
+                {"n_trials": 0, "search_spaces": SPACES},
+                r"n_trials must be a positive int; got 0\.",
+            ),
             (
                 {"n_trials": 2, "search_spaces": SPACES, "inner_folds": 1},
-                "inner_folds must be >= 2",
+                r"inner_folds must be an int >= 2; got 1\.",
             ),
             ({"n_trials": 2, "search_spaces": {"hybrid": {}}}, "exactly the keys"),
             (

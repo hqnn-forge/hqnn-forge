@@ -248,7 +248,7 @@ class TestPulseEncoding:
 
     @pytest.mark.parametrize("n_features", [0, -1, 2.0, True, "3", None])
     def test_rejects_a_bad_width(self, n_features: Any) -> None:
-        with pytest.raises(ValueError, match="n_features must be an integer >= 1"):
+        with pytest.raises(ValueError, match="n_features must be a positive int"):
             PulseEncoding(n_features, omega=1.0)
 
     @pytest.mark.parametrize(
@@ -784,8 +784,21 @@ class TestChunks:
         feature_map = RydbergFeatureMap(
             chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0
         )
-        with pytest.raises(ValueError, match="chunk_size must be an integer >= 1 or None"):
+        with pytest.raises(ValueError) as excinfo:
             getattr(feature_map, method)(inputs(3, 2), chunk_size=chunk_size)
+        assert str(excinfo.value) == (
+            f"chunk_size must be None or a positive int; got {chunk_size!r}."
+        )
+
+    @pytest.mark.parametrize("chunk_size", [np.int64(2), np.uint8(2)], ids=repr)
+    @pytest.mark.parametrize("method", ["transform", "states"])
+    def test_a_numpy_chunk_size_is_the_int(self, method: str, chunk_size: Any) -> None:
+        feature_map = RydbergFeatureMap(
+            chain(2), PulseEncoding(2, omega=OMEGA), c6=DEFAULT_C6, gamma=0.0
+        )
+        x = inputs(5, 2)
+        given = getattr(feature_map, method)(x, chunk_size=chunk_size)
+        assert torch.equal(given, getattr(feature_map, method)(x, chunk_size=2))
 
     @pytest.mark.parametrize("correlations", [False, True])
     def test_no_samples_give_no_features(self, correlations: bool) -> None:
@@ -1005,10 +1018,20 @@ class TestShots:
 
     @pytest.mark.parametrize("shots", [0, -5, 10.0, True, "100"])
     def test_rejects_a_bad_shot_count(self, shots: Any) -> None:
-        with pytest.raises(ValueError, match="shots must be an integer >= 1 or None"):
+        with pytest.raises(ValueError) as excinfo:
             self.build(2).transform(
                 inputs(2, 2), shots=shots, generator=torch.Generator().manual_seed(0)
             )
+        assert str(excinfo.value) == f"shots must be None or a positive int; got {shots!r}."
+
+    @pytest.mark.parametrize("shots", [np.int64(50), np.uint16(50)], ids=repr)
+    def test_a_numpy_shot_count_draws_as_the_int(self, shots: Any) -> None:
+        feature_map, x = self.build(2), inputs(2, 2)
+        given = feature_map.transform(x, shots=shots, generator=torch.Generator().manual_seed(0))
+        plain = feature_map.transform(x, shots=50, generator=torch.Generator().manual_seed(0))
+        # Sampled: each feature is a count over 50 shots.
+        torch.testing.assert_close(given * 50, (given * 50).round(), rtol=0, atol=1e-9)
+        assert torch.equal(given, plain)
 
     def test_shots_need_a_generator(self) -> None:
         with pytest.raises(ValueError, match="generator is required when shots is given"):
@@ -1283,7 +1306,7 @@ class TestValidation:
     @pytest.mark.parametrize("n_steps", [0, -3, 2.0, True, "10"])
     @pytest.mark.parametrize("gamma", [0.0, 0.5])
     def test_rejects_a_bad_step_count(self, gamma: float, n_steps: Any) -> None:
-        with pytest.raises(ValueError, match="n_steps must be an integer >= 1"):
+        with pytest.raises(ValueError, match="n_steps must be a positive int"):
             RydbergFeatureMap(
                 chain(2),
                 PulseEncoding(2, omega=OMEGA),
@@ -2133,7 +2156,7 @@ class TestPositionJitter:
 
     @pytest.mark.parametrize("samples", [0, -2, 1.5, True])
     def test_rejects_a_bad_number_of_realisations(self, samples: Any) -> None:
-        with pytest.raises(ValueError, match="jitter_samples must be an integer >= 1"):
+        with pytest.raises(ValueError, match="jitter_samples must be a positive int"):
             self.build(2, 0.2, samples, 0)
 
     def test_realisations_need_a_jitter(self) -> None:

@@ -22,6 +22,7 @@ import warnings
 from functools import partial
 from typing import Any
 
+import numpy as np
 import pennylane as qml
 import pytest
 import torch
@@ -371,6 +372,48 @@ class TestValidation:
         with pytest.raises(ValueError, match=match):
             _layer(QuantumEncodingLayer, noise_level=noise_level, **kwargs)
 
+    @pytest.mark.parametrize(
+        ("count", "shown"),
+        [
+            (0, "0"),
+            (True, "True"),
+            (2.0, "2.0"),
+            (np.True_, "np.True_"),
+            (np.int64(0), "np.int64(0)"),
+        ],
+    )
+    def test_the_count_is_refused_with_the_shared_message(self, count: Any, shown: str) -> None:
+        with pytest.raises(ValueError) as excinfo:
+            _layer(noise_level=P, noise_method="trajectories", noise_trajectories=count)
+        assert str(excinfo.value) == f"noise_trajectories must be a positive int; got {shown}."
+
+    def test_the_method_is_checked_before_the_count(self) -> None:
+        with pytest.raises(ValueError) as excinfo:
+            _layer(noise_level=P, noise_method="kraus", noise_trajectories=0)
+        assert str(excinfo.value) == (
+            "noise_method must be 'density' or 'trajectories'; got 'kraus'."
+        )
+
+    @pytest.mark.parametrize("count", [np.int64(3), np.int32(3), np.uint8(3)], ids=repr)
+    def test_a_numpy_integer_count_is_stored_and_run_as_the_int(self, count: Any) -> None:
+        """#662: accepted as the ``int`` it equals, as the other counts are; refused before."""
+        given = _layer(noise_level=P, noise_method="trajectories", noise_trajectories=count)
+        plain = _layer(noise_level=P, noise_method="trajectories", noise_trajectories=3)
+        assert given.noise_trajectories == 3
+        assert type(given.noise_trajectories) is int
+        assert repr(given) == repr(plain)
+        x = _x()
+        outputs = []
+        for layer in (given, plain):
+            torch.manual_seed(11)
+            outputs.append(layer.train()(x))
+        torch.testing.assert_close(outputs[0], outputs[1], rtol=0, atol=0)
+
+    def test_a_numpy_one_is_the_density_count(self) -> None:
+        layer = _layer(noise_level=P, noise_trajectories=np.int64(1))
+        assert layer.noise_method == "density"
+        assert type(layer.noise_trajectories) is int
+
     def test_classifier_validates_too(self) -> None:
         with pytest.raises(ValueError, match="noise_method must be"):
             HybridBinaryClassifier(
@@ -421,6 +464,30 @@ class TestClassifiers:
         save_checkpoint(model, path)
         loaded = load_checkpoint(path)
         assert loaded.get_config() == model.get_config()
+        x = torch.randn(3, 4)
+        with torch.no_grad():
+            torch.testing.assert_close(loaded(x), model.eval()(x), rtol=0, atol=0)
+
+    @pytest.mark.parametrize("count", [np.int64(2), np.uint8(2)], ids=repr)
+    def test_a_numpy_count_is_recorded_as_the_int_and_round_trips(
+        self, cls: type, count: Any, tmp_path: object
+    ) -> None:
+        # #662: the config records the int the layer runs with, so the
+        # checkpoint loads (weights_only=True refuses a NumPy scalar, #943).
+        options: dict[str, Any] = dict(
+            n_input_features=4, n_qubits=N_QUBITS, n_layers=1, noise_level=P, **CPU
+        )
+        torch.manual_seed(0)
+        model = cls(**options, noise_method="trajectories", noise_trajectories=count)
+        assert type(model.get_config()["noise_trajectories"]) is int
+        torch.manual_seed(0)
+        plain = cls(**options, noise_method="trajectories", noise_trajectories=2)
+        assert model.get_config() == plain.get_config()
+        path = tmp_path / "m.pt"  # type: ignore[operator]
+        save_checkpoint(model, path)
+        loaded: Any = load_checkpoint(path)
+        assert loaded.get_config() == plain.get_config()
+        assert type(loaded.quantum_layer.noise_trajectories) is int
         x = torch.randn(3, 4)
         with torch.no_grad():
             torch.testing.assert_close(loaded(x), model.eval()(x), rtol=0, atol=0)
