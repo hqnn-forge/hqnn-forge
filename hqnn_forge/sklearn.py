@@ -131,8 +131,9 @@ class HybridClassifierEstimator(ClassifierMixin, BaseEstimator):
         Passed to the model constructor.  ``n_input_features`` is taken from
         the data in ``fit``.
     classical_hidden_dim:
-        MLP width; used by the parallel model only, which refuses one below 1
-        in ``fit``.  The serial model has no MLP branch and ignores it.
+        MLP width; used by the parallel model only, which refuses one that is
+        not an integer, is a ``bool`` or is below 1 in ``fit``.  The serial
+        model has no MLP branch and ignores it.
     loss:
         ``"focal"`` (``FocalLoss()``, the library default for imbalanced data)
         or ``"bce"`` (``BCEWithLogitsLoss``).

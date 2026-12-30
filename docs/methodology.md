@@ -52,7 +52,8 @@ classical model achieves alone.
   (`RuntimeWarning`) whenever the control is more than half a width step larger, which happens
   exactly below that live count, and names both counts and the smallest control's (#930). A
   `ParallelHybridClassifier` never gets there: its branch and head alone hold at least
-  `n_in + 6` parameters, at `classical_hidden_dim=1`, the least it accepts (#942).
+  `n_in + 6` parameters (`classical_hidden_dim=1`, the least it accepts, and one readout),
+  more than the parallel control's `n_in + 5` at width 1 (#942).
 - **Which count.** Matching uses the structurally *live* count,
   `count_parameters() - circuit_summary(model).n_inert_params`: a circuit weight that can never
   reach the measurement adds no capacity. For the published SHNN that is 106 of 122 (16
