@@ -44,6 +44,29 @@ than the ``broadcast_expand`` the encoders add for non-backprop
 differentiation makes these functions raise rather than return the kernel
 of a different circuit.  For noise, pass ``noise_level`` instead (below).
 
+Inside a noise block
+--------------------
+Inside :func:`~hqnn_forge.noise.apply_depolarizing_noise` with ``p > 0``
+every function here that takes a layer (and
+:func:`~hqnn_forge.diagnostics.expressibility` and
+:func:`~hqnn_forge.diagnostics.entangling_capability`, which resolve it the
+same way) raises ``RuntimeError`` before any circuit runs, on every layer
+and at every position, whatever the channel (#937).  The block swaps a
+noisy QNode into the layer.  On most layers and positions that QNode
+carries the ``qml.noise.insert`` transform, which the replay would drop.  On :class:`~hqnn_forge.encoding.AnalogRydbergLayer`
+with ``gamma > 0`` at ``"all"`` it is the layer's own circuit with the
+channel between the segments (#717) and carries no transform; it was
+replayed until #937, so the same call gave the kernel without a channel
+outside the block, the noisy kernel inside a block at ``"all"`` and an
+error inside one at ``"end"``.  The kernels' noise is what ``noise_level``
+and ``noise_position`` say, ``0`` by default: call them outside the block
+and pass ``noise_level=p`` with the block's position, which gives the
+states and kernel of the block's circuit for the depolarising channel
+(``1e-12`` in the tests).  The kernels have no other channel (#428), so
+for the block's other channels there is no equivalent call.  A block at
+``p = 0`` swaps nothing and changes nothing here, and
+:func:`~hqnn_forge.noise.apply_shots` is not refused (#956).
+
 Under depolarising noise
 ------------------------
 With ``noise_level = p > 0`` the circuit is replayed on ``default.mixed``
@@ -97,10 +120,12 @@ kernel in the tests, so a kernel computed before #928 can differ from one
 computed after it in its last digits.  The whole batch's ρ and propagators
 are held at once, ``batch · 4^N`` ``complex128`` entries per matrix, where
 the replay held one row's at a time without gradients; ``batch_size``
-bounds that.  A QNode swapped into the layer's ``qlayer`` (inside
-:func:`~hqnn_forge.noise.apply_depolarizing_noise` or
-:func:`~hqnn_forge.noise.apply_shots`) is still replayed, one row at a
-time, as is ``"cz"`` with ``noise_level > 0``, which raises there.
+bounds that.  A QNode swapped into the layer's ``qlayer`` by
+:func:`~hqnn_forge.noise.apply_shots` is still replayed, one row at a
+time (#956), as is ``"cz"`` with ``noise_level > 0``, which raises
+there; inside :func:`~hqnn_forge.noise.apply_depolarizing_noise` with
+``p > 0`` the kernels raise before replaying anything (*Inside a noise
+block*).
 
 Scaling: O(M²) against the VQC
 ------------------------------
@@ -180,6 +205,10 @@ __all__ = [
     "train_kernel_alignment",
 ]
 
+#: The callers of :func:`_resolve_layer` that take ``noise_level``, to which a
+#: refusal inside a noise block can point.
+_TAKES_NOISE_LEVEL = frozenset({"quantum_kernel_matrix", "encoded_density_matrices"})
+
 
 def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
     """
@@ -188,9 +217,30 @@ def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
     A hybrid classifier is refused, not unwrapped: the kernel is defined by the
     encoder alone, and the classifier's classical encoder would sit between
     ``X`` and the feature map (see ``resolve_encoding_layer``).
+
+    Inside :func:`~hqnn_forge.noise.apply_depolarizing_noise` with ``p > 0``
+    it raises for every layer and position (module docstring, *Inside a
+    noise block*), before the transform check below: the dephased analog
+    layer's QNode at ``"all"`` carries no transform, so that check alone
+    would let it through.
     """
     found, qlayer, _ = resolve_encoding_layer(layer, caller, allow_model=False)
     encoder = require_prepare_inputs(found, caller)
+    # A p > 0 block sets _hqnn_noise_original while its noisy QNode is in
+    # place; p = 0 swaps nothing and leaves it None, and apply_shots sets
+    # _hqnn_shots_original instead, so neither is refused here.
+    if getattr(qlayer, "_hqnn_noise_original", None) is not None:
+        advice = (
+            ", and pass noise_level=p with noise_position= the block's position for the same "
+            "depolarising noise (the kernels have no other channel)."
+            if caller in _TAKES_NOISE_LEVEL
+            else f"; {caller} takes no noise argument."
+        )
+        raise RuntimeError(
+            f"{caller} cannot run inside apply_depolarizing_noise with p > 0: the kernels "
+            f"replay the layer's own circuit and refuse the block's QNode on every layer and "
+            f"at every position.  Call it outside the block{advice}"
+        )
     # The level=0 tape drops every transform on the QNode and the replay runs
     # on default.qubit, so a transformed circuit (apply_depolarizing_noise's
     # qml.noise.insert, qml.add_noise, a compile pass) would silently give the
@@ -360,10 +410,12 @@ def encoded_states(
         ``gamma > 0``, which prepares mixed states (module docstring, "The
         dephased analog layer").
     RuntimeError
-        If the layer's QNode carries a transform other than
-        ``broadcast_expand``, for example inside
-        :func:`hqnn_forge.noise.apply_depolarizing_noise`: the replay would
-        drop it, so it refuses rather than return the untransformed states.
+        Inside :func:`hqnn_forge.noise.apply_depolarizing_noise` with
+        ``p > 0``, on every layer and at every position, before any circuit
+        runs (module docstring, *Inside a noise block*); or if the layer's
+        QNode carries a transform other than ``broadcast_expand``: the
+        replay would drop it, so it refuses rather than return the
+        untransformed states.
     """
     _check_batch_size(batch_size)
     encoder = _resolve_layer(layer, "encoded_states")
@@ -899,9 +951,10 @@ def _density_in_torch(
     ``noise_level = 0`` and at ``"end"`` and ``"all"``
     (:func:`_dephased_density_matrices`).  ``"cz"`` with ``noise_level > 0``
     is replayed, and raises there, as the pulse has no CZ; so is a QNode
-    swapped in (inside :func:`~hqnn_forge.noise.apply_depolarizing_noise`
-    or :func:`~hqnn_forge.noise.apply_shots`), whose circuit is the one the
-    replay reads.
+    swapped in by :func:`~hqnn_forge.noise.apply_shots`, whose circuit is
+    the one the replay reads.  One swapped in by
+    :func:`~hqnn_forge.noise.apply_depolarizing_noise` at ``p > 0`` never
+    gets here: :func:`_resolve_layer` refuses it (#937).
     """
     return (
         isinstance(qlayer, _DephasedTorchLayer)
@@ -1014,8 +1067,8 @@ def _simulate_density(
     else:
         qnode, level = qlayer.qnode, 0
     # A circuit that prepares one density matrix per sample (the dephased
-    # analog layer with a QNode swapped in) cannot be broadcast: one tape per
-    # row, run together.
+    # analog layer with apply_shots' QNode swapped in) cannot be broadcast:
+    # one tape per row, run together.
     rows = list(prepared) if _prepares_density_matrix(qlayer) else [prepared]
     measurement = qml.density_matrix(wires=range(n_qubits))
     tapes = [
