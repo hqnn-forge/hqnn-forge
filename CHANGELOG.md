@@ -1121,6 +1121,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   width to 0, and `n_qubits * n_layers` no longer wraps in the restricted and block-local
   initialisers. A float or `bool` `n_qubits` gets the shared message there too, not a
   `TypeError` from `nn.Linear` or a mismatch with `n_input_features` (#693, #952, #950)
+- The same rule for the remaining integer arguments that only checked a bound:
+  `sample_configs`'s `n_trials`, `train_kernel_alignment`'s `subset_size`,
+  `QuantumKernelClassifier`'s `align_steps`, `n_pairs` and `n_bins` of `expressibility`,
+  `n_qubits` and `n_bins` of `expressibility_from_fidelities` and
+  `haar_fidelity_bin_probabilities`, `n_data` of `effective_dimension` and
+  `effective_dimension_from_spectra`, `AmplitudeEncodingLayer`'s `n_features`, the
+  bootstraps' `n_resamples`, the calibration measures' `n_bins`, `n_datasets` of
+  `friedman_from_ranks`, `n_models` and `n_datasets` of `nemenyi_critical_difference`, the
+  counts of `restricted_normal_init_` and `block_local_init_`, `stratified_kfold`'s
+  `n_splits`, `smote`'s `k_neighbors` and `PCANormalizer`'s `n_components`. A `bool` (`smote`
+  with `k_neighbors=True` used one neighbour) or a float (`stratified_kfold(y, 3.0)` failed in
+  `range`) is now refused up front with the shared message. Each minimum is unchanged, the
+  upper bounds of `subset_size` and `n_features` are still checked, and the messages below
+  each minimum are reworded to match. `QuantumKernelClassifier` refuses a `bool` or float
+  `align_steps` under that name; before, a float was refused by `train_kernel_alignment` as
+  `steps`, and `False` is now refused as well. A NumPy integer is used, and recorded in the
+  results and in `AmplitudeEncodingLayer.n_features`, as the `int` it equals, so an
+  `np.uint8` count no longer wraps: `nemenyi_critical_difference(np.uint8(20), 10)` returned
+  a wrong critical difference (`k(k+1)` wrapped to 164) and
+  `restricted_normal_init_(w, np.uint8(16), np.uint8(16))` raised `ZeroDivisionError`
+  (#949, #967)
 - **`classical_hidden_dim=0` is no longer accepted** by `ParallelHybridClassifier`, and so
   neither by `HybridClassifierEstimator(model="parallel")`, in `fit`, nor by `load_checkpoint`
   for a model saved with it. Before, 0 built a classical branch with no units, whose output is
