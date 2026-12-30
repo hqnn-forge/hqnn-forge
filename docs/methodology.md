@@ -176,6 +176,11 @@ A hybrid model tuned carefully against an untuned control proves nothing. With
 - **Training settings only.** The search spaces may vary `lr`, `batch_size`, `max_epochs` and
   `patience`. Architecture is not tuned: the control's size is matched to the hybrid's, and
   tuning either architecture would break that match.
+- **Checked before the run.** Every value of a search space is checked when the `Tuning` is
+  built, as `run_benchmark` checks its own `lr`, `batch_size`, `max_epochs` and `patience`
+  before it reads any data: the counts by `train_model`'s rule, `lr` as a finite number
+  `> 0`. A value that would fail is refused up front, not when a fold draws it, hours into a
+  run.
 - The spaces, the budget and every chosen configuration are recorded.
 
 ## Noise

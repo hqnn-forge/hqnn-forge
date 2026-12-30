@@ -1136,6 +1136,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_epochs`, `batch_size` or `patience`, including whole-valued floats such as `10.0`,
   before any training, instead of failing later or, for `patience=nan`, silently disabling
   early stopping; NumPy integers are still accepted (#612, #632)
+- `run_benchmark` refuses a `max_epochs`, `batch_size` or `patience` that `train_model`
+  refuses, with `train_model`'s own check and `ValueError`, before any dataset is read, and
+  `Tuning` refuses such a value in a search space when it is built, its message prefixed with
+  the model. Before, it failed in the first fold, or, in a search space, in whichever fold
+  drew it, after the folds before were computed. Both refuse an `lr` that is not a finite
+  number `> 0` (NaN, `0`, `inf`, a `bool`, a tensor) the same way, where Adam refused NaN only when
+  built and trained on with `0` or `inf`. NumPy numbers are accepted as before (#636, #947)
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
   `ValueError` as layer construction on a sampling-only device, before any QNode is swapped
   or any prediction runs, instead of PennyLane's `DeviceError` at the first forward pass (#684)
