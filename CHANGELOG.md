@@ -1681,7 +1681,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `entangling_capability` and `QuantumKernelClassifier`'s test-time methods) raised the message of
   `quantum_kernel_matrix`, which spoke of a state-vector kernel and pointed to a `noise_level=`
   most of them do not take; it now points to `noise_level=` only in `quantum_kernel_matrix` and
-  `encoded_density_matrices` (#954)
+  `encoded_density_matrices` (#954, #969)
 - `ParallelHybridClassifier` refuses a `classical_hidden_dim` that is not an integer (`1.5`,
   `None`), is a `bool` or is negative with the same `ValueError` naming it, in the form
   `n_layers` uses, before any layer is built, where torch raised `TypeError: empty(): argument
