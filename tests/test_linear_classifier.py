@@ -109,9 +109,19 @@ class TestParameters:
     def test_invalid_width(self, bad: object) -> None:
         torch.manual_seed(5)
         before = torch.random.get_rng_state()
-        with pytest.raises(ValueError, match="n_input_features must be an integer >= 1"):
+        with pytest.raises(ValueError) as excinfo:
             LinearClassifier(bad, init_seed=1)  # type: ignore[arg-type]
+        assert str(excinfo.value) == f"n_input_features must be a positive int; got {bad!r}."
         assert torch.equal(torch.random.get_rng_state(), before)
+
+    @pytest.mark.parametrize("width", [np.int64(4), np.int32(4), np.uint8(4)], ids=repr)
+    def test_a_numpy_width_builds_the_same_model_as_the_int(self, width: object) -> None:
+        given = LinearClassifier(width, init_seed=2)  # type: ignore[arg-type]
+        plain = LinearClassifier(4, init_seed=2)
+        assert type(given.n_input_features) is int
+        assert given.get_config() == plain.get_config()
+        assert type(given.get_config()["n_input_features"]) is int
+        torch.testing.assert_close(given.head.weight, plain.head.weight, rtol=0, atol=0)
 
 
 class TestConfig:

@@ -826,16 +826,16 @@ class TestSeparationMeasures:
         features, labels = two_blobs(10, 10, [1.0, 0.0], 1.0, seed=34)
         for value, shown in ((0, "0"), (-5, "-5"), (2, "2")):
             with pytest.raises(
-                ValueError, match=rf"^max_rows must be an integer >= 3 or None; got {shown}\.$"
+                ValueError, match=rf"^max_rows must be None or an int >= 3; got {shown}\.$"
             ):
                 separation_measures(features, labels, max_rows=value)
 
     def test_rejects_invalid_max_rows_on_small_inputs_up_front(self) -> None:
         features = [[1.0], [2.0], [3.0], [4.0]]
         labels = [0, 0, 1, 1]
-        with pytest.raises(ValueError, match=r"max_rows must be an integer >= 3 or None; got 2"):
+        with pytest.raises(ValueError, match=r"^max_rows must be None or an int >= 3; got 2\.$"):
             separation_measures(features, labels, max_rows=2)
-        with pytest.raises(ValueError, match=r"max_rows must be an integer >= 3 or None; got -5"):
+        with pytest.raises(ValueError, match=r"^max_rows must be None or an int >= 3; got -5\.$"):
             separation_measures(features, labels, max_rows=-5)
 
     @pytest.mark.parametrize(
@@ -849,7 +849,7 @@ class TestSeparationMeasures:
         with a message naming ``max_rows`` (#541).
         """
         features, labels = two_blobs(25, 25, [1.0, 0.0], 1.0, seed=35)
-        message = rf"^max_rows must be an integer >= 3 or None; got {shown}\.$"
+        message = rf"^max_rows must be None or an int >= 3; got {shown}\.$"
         with pytest.raises(ValueError, match=message):
             separation_measures(features, labels, max_rows=value)
         with pytest.raises(ValueError, match=message):
@@ -936,11 +936,11 @@ class TestStratifiedSubsampleIndices:
     def test_rejects_invalid_max_rows(self) -> None:
         labels = np.array([0] * 30 + [1] * 20)
         with pytest.raises(
-            ValueError, match=r"^max_rows must be an integer >= 1 or None; got 0\.$"
+            ValueError, match=r"^max_rows must be None or a positive int; got 0\.$"
         ):
             stratified_subsample_indices(labels, 0)
         with pytest.raises(
-            ValueError, match=r"^max_rows must be an integer >= 1 or None; got -1\.$"
+            ValueError, match=r"^max_rows must be None or a positive int; got -1\.$"
         ):
             stratified_subsample_indices(labels, -1)
 
@@ -951,7 +951,7 @@ class TestStratifiedSubsampleIndices:
     def test_rejects_a_max_rows_that_is_not_an_integer(self, value: Any, shown: str) -> None:
         """A float, a bool or a string is refused up front, also above the row count (#541)."""
         labels = np.array([0] * 30 + [1] * 20)
-        message = rf"^max_rows must be an integer >= 1 or None; got {shown}\.$"
+        message = rf"^max_rows must be None or a positive int; got {shown}\.$"
         with pytest.raises(ValueError, match=message):
             stratified_subsample_indices(labels, value)
         with pytest.raises(ValueError, match=message):

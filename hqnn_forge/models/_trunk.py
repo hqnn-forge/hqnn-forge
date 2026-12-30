@@ -19,7 +19,7 @@ model has the same weights as before the refactor.
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import torch
 import torch.nn as nn
@@ -319,6 +319,7 @@ class QuantumTrunk(nn.Module):
     use_classical_encoder: bool
     encoder_activation: str
     _custom_encoder_ids: frozenset[int]
+    _config: dict[str, Any] | None
 
     def _build_trunk(
         self,
@@ -611,6 +612,13 @@ class QuantumTrunk(nn.Module):
         self._custom_encoder_ids = frozenset(
             map(id, classical_encoder.modules()) if classical_encoder is not None else ()
         )
+        # The layer checked shots and noise_trajectories (check_int, #662) and
+        # runs with the int a NumPy integer equals; the config records that
+        # int, since load_checkpoint reads it with weights_only=True, which
+        # refuses a NumPy scalar (#943).
+        if self._config is not None:
+            self._config["shots"] = self.quantum_layer.shots
+            self._config["noise_trajectories"] = self.quantum_layer.noise_trajectories
         return self.quantum_layer.n_outputs
 
     # ------------------------------------------------------------------

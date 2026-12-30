@@ -346,6 +346,7 @@ from scipy.stats import binom
 from torch import nn
 
 from hqnn_forge._resolve import resolve_encoding_layer
+from hqnn_forge._validation import check_int
 from hqnn_forge.rydberg.register import _held_count
 from hqnn_forge.utils.rng import device_generator
 
@@ -1075,26 +1076,26 @@ def run_with_training_noise(
     return out if batched else out[0]
 
 
-def validate_noise_method(method: str, n_trajectories: object) -> None:
+def validate_noise_method(method: str, n_trajectories: object) -> int:
     """
-    Raise ``ValueError`` unless ``method`` is known and ``n_trajectories`` fits it.
+    ``n_trajectories`` as a plain ``int``; ``ValueError`` unless ``method`` is
+    known and ``n_trajectories`` fits it.
 
-    ``n_trajectories`` must be a positive ``int`` (not ``bool``), and 1 for
-    ``"density"``, which is exact and has nothing to average.
+    ``n_trajectories`` must be a Python or NumPy integer ``>= 1`` (not a
+    ``bool``), as ``check_int`` in ``hqnn_forge._validation`` checks every
+    count (#662; a NumPy integer was refused before), and 1 for
+    ``"density"``, which is exact and has nothing to average.  The method
+    is checked first.
     """
     if method not in ("density", "trajectories"):
         raise ValueError(f"noise_method must be 'density' or 'trajectories'; got {method!r}.")
-    if (
-        isinstance(n_trajectories, bool)
-        or not isinstance(n_trajectories, int)
-        or n_trajectories < 1
-    ):
-        raise ValueError(f"noise_trajectories must be a positive int; got {n_trajectories!r}.")
+    n_trajectories = check_int(n_trajectories, "noise_trajectories", minimum=1)
     if method == "density" and n_trajectories != 1:
         raise ValueError(
             f"noise_trajectories={n_trajectories} needs noise_method='trajectories'; the "
             f"density method is exact and has nothing to average."
         )
+    return n_trajectories
 
 
 MAX_TRAINING_NOISE_QUBITS = 6
@@ -1179,7 +1180,7 @@ class TrainingNoiseMixin:
             channel=noise_channel,
             channel_name="noise_channel",
         )
-        validate_noise_method(noise_method, noise_trajectories)
+        noise_trajectories = validate_noise_method(noise_method, noise_trajectories)
         if noise_method == "trajectories":
             check_kraus_trajectories(noise_channel, qnode)
         self.noise_channel = noise_channel
@@ -1975,7 +1976,7 @@ def apply_shots(model: nn.Module, shots: int | None) -> Iterator[nn.Module]:
         validate_shots,
     )
 
-    validate_shots(shots, "parameter-shift")
+    shots = validate_shots(shots, "parameter-shift")
     layer, qlayer, _ = resolve_encoding_layer(model, "apply_shots")
     if getattr(qlayer, "_hqnn_shots_original", None) is not None:
         raise RuntimeError("apply_shots cannot be nested on the same layer.")
@@ -2119,9 +2120,7 @@ def shot_sweep(
         raise TypeError(
             f"shot_sweep needs a model with predict_proba; got {type(model).__name__}."
         )
-    counts = list(shots)
-    for count in counts:
-        validate_shots(count, "parameter-shift")
+    counts = [validate_shots(count, "parameter-shift") for count in shots]
     if counts:
         layer, qlayer, _ = resolve_encoding_layer(model, "shot_sweep")
         for count in counts:

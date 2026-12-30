@@ -46,35 +46,13 @@ import numpy as np
 import torch
 from torch.autograd import forward_ad
 
+from hqnn_forge._validation import _shown, check_int
+
 if TYPE_CHECKING:
     # Only for the annotation: feature_map imports this module.
     from hqnn_forge.rydberg.feature_map import DeviceLimits
 
 __all__ = ["AtomRegister"]
-
-
-def _shown(value: Any) -> str:
-    """
-    ``repr(value)`` for an error message, or the length of an ``int`` too long for it.
-
-    Python refuses to write an ``int`` of more than
-    ``sys.get_int_max_str_digits()`` digits (4300 by default) as text, with a
-    ``ValueError`` of its own that names no argument; such an ``int`` is shown
-    as ``an int of 5001 digits`` (``10**5000``), or ``a negative int of …``.
-    The count is exact: with ``b`` the bit length of ``|n|``, the number of
-    digits is ``k`` or ``k + 1`` for ``k = ⌊b log10 2⌋``, and ``k + 1``
-    exactly when ``|n| >= 10^k``.
-    """
-    try:
-        return repr(value)
-    except ValueError:
-        if not isinstance(value, numbers.Integral):
-            return f"a {type(value).__name__} too long to write out"
-        number = int(value)
-        magnitude = abs(number)
-        k = int(magnitude.bit_length() * math.log10(2))
-        digits = k + 1 if magnitude >= 10**k else k
-        return f"{'a negative' if number < 0 else 'an'} int of {digits} digits"
 
 
 def _refuse_tensor_or_array(
@@ -141,22 +119,21 @@ def _finite_number(value: Any, name: str, *, positive: bool = False) -> float:
     return number
 
 
-def _positive_integer(value: Any, name: str, *, or_none: bool = False) -> int:
+def _positive_integer(value: Any, name: str) -> int:
     """
     ``value`` as an ``int >= 1``, or a ``ValueError`` naming the argument.
 
-    A Python or NumPy integer (``numbers.Integral``), not a ``bool``.  The one
-    rule for every count of the package (atoms, rows, solver steps, features,
-    shots, chunk sizes); ``or_none`` only adds "or None" to the message, for a
-    count whose caller takes ``None`` before calling this.  It has no upper
-    bound: a count is bounded where it is used, if at all (#868, #884), by
-    :func:`_index_count`, :func:`_held_count` or
+    The counts of the rydberg modules and the analog layer (atoms, rows,
+    solver steps, features, segments, jitter samples), with the rule and the
+    message of :func:`~hqnn_forge._validation.check_int`, the one rule for
+    every count of the package (#662): a Python or NumPy integer
+    (``numbers.Integral``), not a ``bool``.  A count that may be ``None``
+    (``chunk_size``, ``shots``) calls ``check_int`` with ``allow_none=True``.
+    It has no upper bound: a count is bounded where it is used, if at all
+    (#868, #884), by :func:`_index_count`, :func:`_held_count` or
     ``hqnn_forge.rydberg.lindblad._solver_steps``.
     """
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        suffix = " or None" if or_none else ""
-        raise ValueError(f"{name} must be an integer >= 1{suffix}; got {_shown(value)}.")
-    return int(value)
+    return check_int(value, name, minimum=1)
 
 
 #: The largest count up to which every integer is exact in ``float64`` (#868):
@@ -201,7 +178,8 @@ def _held_count(
     """
     ``count``, or a ``ValueError`` naming it if torch cannot hold that many rows.
 
-    ``count`` is ``value`` as :func:`_positive_integer` returned it, the first
+    ``count`` is ``value`` as :func:`_positive_integer` (or ``check_int``,
+    for ``shots``) returned it, the first
     dimension of a tensor whose other dimensions hold ``row_bytes`` bytes:
     torch holds at most ``(2^63 − 1) // row_bytes`` such rows
     (:data:`_MOST_BYTES`).  Above it torch fails with an error that names no

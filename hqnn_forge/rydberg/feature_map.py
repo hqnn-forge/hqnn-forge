@@ -876,6 +876,7 @@ from typing import Any, Literal, NamedTuple
 import numpy as np
 import torch
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.rydberg.hamiltonian import (
     MAX_ATOMS,
     _bits,
@@ -1580,11 +1581,7 @@ class GlobalDrivePulseEncoding:
                 "omega must give a finite default t = π/Ω and delta_local = √3 Ω; "
                 f"got omega={self._omega!r}."
             )
-        if levels is not None and (
-            isinstance(levels, bool) or not isinstance(levels, numbers.Integral) or levels < 2
-        ):
-            raise ValueError(f"levels must be an integer >= 2 or None; got {_shown(levels)}.")
-        self._levels = None if levels is None else int(levels)
+        self._levels = check_int(levels, "levels", minimum=2, allow_none=True)
         self._t_ramp = _non_negative_number(t_ramp, "t_ramp")
         if self._t_ramp > self._t:
             raise ValueError(
@@ -2628,9 +2625,10 @@ class RydbergFeatureMap:
         return ((self._encoding.omega, self._encoding.t),)
 
     def _chunk_size(self, chunk_size: int | None) -> int:
-        if chunk_size is None:
+        count = check_int(chunk_size, "chunk_size", minimum=1, allow_none=True)
+        if count is None:
             return max(1, _CHUNK_ENTRIES // 4**self._register.n_atoms)
-        return _positive_integer(chunk_size, "chunk_size", or_none=True)
+        return count
 
     def _realisations(self) -> tuple[_Realisation, ...]:
         """
@@ -2990,8 +2988,8 @@ class RydbergFeatureMap:
           below 0 is taken as 0.
         """
         error = self._active_readout_error()
-        if shots is not None:
-            count = _positive_integer(shots, "shots", or_none=True)
+        count = check_int(shots, "shots", minimum=1, allow_none=True)
+        if count is not None:
             n = self._register.n_atoms
             if error is None:
                 # _counts: one (S,) int64 torch.multinomial draw per sample and time.
