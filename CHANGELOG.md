@@ -1675,6 +1675,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Outside the block, `noise_level=p` at the block's position gives the states of the
   block's circuit for the depolarising channel; results outside a block, at `p = 0` and
   inside `apply_shots` are unchanged (#937, #955)
+- The refusal of a layer whose QNode carries a transform (`qml.add_noise`, a compile pass) names
+  the function or method called and says what it computes, where every caller (`encoded_states`,
+  `encoded_density_matrices`, `overlap_kernel_matrix`, `train_kernel_alignment`, `expressibility`,
+  `entangling_capability` and `QuantumKernelClassifier`'s test-time methods) raised the message of
+  `quantum_kernel_matrix`, which spoke of a state-vector kernel and pointed to a `noise_level=`
+  most of them do not take; it now points to `noise_level=` only in `quantum_kernel_matrix` and
+  `encoded_density_matrices` (#954)
 - `ParallelHybridClassifier` refuses a `classical_hidden_dim` that is not an integer (`1.5`,
   `None`), is a `bool` or is negative with the same `ValueError` naming it, in the form
   `n_layers` uses, before any layer is built, where torch raised `TypeError: empty(): argument

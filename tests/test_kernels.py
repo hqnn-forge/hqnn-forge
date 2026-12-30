@@ -21,8 +21,8 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
 import numpy as np
@@ -1569,6 +1569,143 @@ class TestInsideANoiseBlock:
         )
         # The channel acted: the states are not those without it.
         assert (level - kernels.encoded_density_matrices(X, layer)).abs().max() > 1e-3
+
+
+#: The two kinds of transform a user puts on a QNode: a noise model and a
+#: compile pass.  Neither is a block of hqnn_forge's, and since #937 a ``p > 0``
+#: ``apply_depolarizing_noise`` block is refused before the transform check.
+FOREIGN_TRANSFORMS: dict[str, Callable[[qml.QNode], qml.QNode]] = {
+    "add_noise": lambda qnode: qml.add_noise(
+        qnode,
+        qml.NoiseModel(
+            {qml.noise.wires_in(range(N_QUBITS)): qml.noise.partial_wires(qml.BitFlip, 0.1)}
+        ),
+    ),
+    "cancel_inverses": qml.transforms.cancel_inverses,
+}
+
+
+@contextmanager
+def _transformed(layer: QuantumEncodingLayer, transform: str) -> Iterator[list[object]]:
+    """
+    ``layer`` with ``FOREIGN_TRANSFORMS[transform]`` on its QNode inside the block.
+
+    Yields the transforms on the QNode, whose repr the refusal quotes; the
+    original QNode is restored on exit.
+    """
+    original = layer.qlayer.qnode
+    layer.qlayer.qnode = FOREIGN_TRANSFORMS[transform](original)
+    try:
+        yield list(layer.qlayer.qnode.compile_pipeline)
+    finally:
+        layer.qlayer.qnode = original
+
+
+def _transform_refusal(caller: str, transforms: list[object]) -> str:
+    """The message of ``_resolve_layer`` for a transformed QNode, typed in here (#954)."""
+    computes = {
+        "quantum_kernel_matrix": "computes the kernel of the untransformed circuit",
+        "encoded_states": "computes the state vectors of the untransformed circuit",
+        "encoded_density_matrices": "computes the density matrices of the untransformed circuit",
+        "overlap_kernel_matrix": (
+            "estimates the kernel from compute-uncompute circuits built from the untransformed "
+            "circuit"
+        ),
+        "expressibility": "computes the expressibility of the untransformed circuit",
+        "entangling_capability": "computes the entangling capability of the untransformed circuit",
+        "train_kernel_alignment": "trains the layer on the kernel of the untransformed circuit",
+    }[caller]
+    advice = (
+        "  For depolarising noise, pass noise_level= and noise_position= instead of a noise "
+        "transform (the kernels have no other channel)."
+        if caller in ("quantum_kernel_matrix", "encoded_density_matrices")
+        else ""
+    )
+    return (
+        f"{caller} {computes}, but the layer's QNode carries {transforms}, which the replay "
+        f"would drop.{advice}"
+    )
+
+
+class TestTransformedQNode:
+    """
+    The refusal of a QNode that carries a transform names the function called (#954).
+
+    Until #954 every caller of ``_resolve_layer`` raised the message of
+    ``quantum_kernel_matrix``, which spoke of a state-vector kernel and
+    pointed to a ``noise_level=`` that only it and
+    ``encoded_density_matrices`` take.
+    """
+
+    @pytest.mark.parametrize("transform", list(FOREIGN_TRANSFORMS))
+    def test_each_caller_names_itself_before_any_circuit_runs(
+        self, transform: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from hqnn_forge.diagnostics import entangling_capability, expressibility
+
+        layer = _angle_layer()
+        X = _angles(3)
+        # The replay runs tapes through qml.execute (the diagnostics through the
+        # same function); a call of the QNode does not, so it is recorded too.
+        ran: list[object] = []
+        real_execute = qml.execute
+        real_call = qml.QNode.__call__
+
+        def recording_execute(*args: object, **kwargs: object) -> object:
+            ran.append(args)
+            return real_execute(*args, **kwargs)
+
+        def recording_call(qnode: qml.QNode, *args: object, **kwargs: object) -> object:
+            ran.append(qnode)
+            return real_call(qnode, *args, **kwargs)
+
+        monkeypatch.setattr(qml, "execute", recording_execute)
+        monkeypatch.setattr(qml.QNode, "__call__", recording_call)
+        weights = [p.detach().clone() for p in layer.parameters()]
+        calls: list[tuple[str, Callable[[], object]]] = [
+            ("quantum_kernel_matrix", lambda: quantum_kernel_matrix(X, layer)),
+            (
+                "quantum_kernel_matrix",
+                lambda: quantum_kernel_matrix(X, layer, noise_level=0.1, noise_position="end"),
+            ),
+            ("encoded_states", lambda: encoded_states(X, layer)),
+            ("encoded_density_matrices", lambda: kernels.encoded_density_matrices(X, layer)),
+            (
+                "encoded_density_matrices",
+                lambda: kernels.encoded_density_matrices(X, layer, noise_level=0.1),
+            ),
+            ("overlap_kernel_matrix", lambda: kernels.overlap_kernel_matrix(X, layer)),
+            ("expressibility", lambda: expressibility(layer, n_pairs=2)),
+            ("entangling_capability", lambda: entangling_capability(layer, n_samples=2)),
+            (
+                "train_kernel_alignment",
+                lambda: train_kernel_alignment(layer, X, torch.tensor([0, 1, 0]), steps=1),
+            ),
+        ]
+        with _transformed(layer, transform) as transforms:
+            assert len(transforms) == 1
+            for caller, call in calls:
+                with pytest.raises(RuntimeError) as raised:
+                    call()
+                assert str(raised.value) == _transform_refusal(caller, transforms)
+        assert ran == []
+        assert all(torch.equal(w, p) for w, p in zip(weights, layer.parameters(), strict=True))
+        # The layer is usable again once the transform is gone.
+        monkeypatch.undo()
+        quantum_kernel_matrix(X, layer)
+
+    def test_the_encoders_own_broadcast_expand_is_not_quoted(self) -> None:
+        """Only the foreign transform is named, not the ``broadcast_expand`` beside it."""
+        torch.manual_seed(0)
+        layer = QuantumEncodingLayer(
+            n_qubits=N_QUBITS, n_layers=2, device_name="default.qubit", diff_method="adjoint"
+        )
+        with _transformed(layer, "cancel_inverses") as transforms:
+            assert len(transforms) == 2
+            (foreign,) = [t for t in transforms if "cancel_inverses" in repr(t)]
+            with pytest.raises(RuntimeError) as raised:
+                encoded_states(_angles(3), layer)
+        assert str(raised.value) == _transform_refusal("encoded_states", [foreign])
 
 
 class TestGlobalNumpyRng:

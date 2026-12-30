@@ -168,8 +168,9 @@ Beyond the protocol:
   `tanh(·)·π ∈ (−π, π)` to the encoder. An encoding that expects something else, such as the
   IQP phases `x_i x_j`, must say so, and the model docstrings must say what they feed it.
 - **Do not transform the QNode.** The kernel replay reads the untransformed tape. A compile pass
-  or a noise transform on the QNode makes `quantum_kernel_matrix` raise rather than return the
-  kernel of a different circuit.
+  or a noise transform on the QNode makes the kernel functions and the `expressibility` and
+  `entangling_capability` diagnostics raise, naming the function called, rather than return the
+  results of a different circuit (#954).
 
 ### Tests
 
