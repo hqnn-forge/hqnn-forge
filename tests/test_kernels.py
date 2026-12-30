@@ -767,7 +767,10 @@ class TestTrainKernelAlignment:
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
-        [({"steps": 0}, "steps must be >= 1"), ({"subset_size": 1}, "subset_size must lie")],
+        [
+            ({"steps": 0}, r"steps must be a positive int; got 0\."),
+            ({"subset_size": 1}, "subset_size must lie"),
+        ],
     )
     def test_rejected(self, kwargs: dict, match: str) -> None:
         X, y = _toy_task(6)
@@ -1052,6 +1055,21 @@ class TestTheMostShots:
             kernels.overlap_kernel_matrix(X, layer, shots=most + 1, device=device)
         assert len(seen) == 1
 
+    @pytest.mark.parametrize("shots", [np.int64(7), np.int32(7), np.uint8(7)], ids=repr)
+    def test_a_numpy_integer_samples_as_the_int(self, shots: Any) -> None:
+        # #662: the int it equals, with the same draws on an equally seeded
+        # device; refused before, as by validate_shots.
+        layer = _overlap_layer(2)
+        X = torch.rand(4, 2, dtype=torch.float64, generator=torch.Generator().manual_seed(4))
+        given, plain = (
+            kernels.overlap_kernel_matrix(
+                X, layer, shots=count, device=qml.device("default.qubit", wires=2, seed=0)
+            )
+            for count in (shots, 7)
+        )
+        torch.testing.assert_close(given * 7, (given * 7).round(), rtol=0, atol=1e-9)
+        torch.testing.assert_close(given, plain, rtol=0, atol=0)
+
     def test_a_wider_device_still_estimates_the_kernel(self) -> None:
         # The circuits run on the layer's wires of the wider device; below the
         # bound it gives the exact kernel, and with shots the sampled one.
@@ -1067,15 +1085,27 @@ class TestTheMostShots:
 
     @pytest.mark.parametrize(
         "shots",
-        [0, -1, True, False, 2.5, 100.0, np.int64(100), "100"],
-        ids=["zero", "negative", "True", "False", "float", "integral-float", "np.int64", "str"],
+        [0, -1, True, False, np.True_, 2.5, 100.0, np.float64(100.0), np.int64(0), "100"],
+        ids=[
+            "zero",
+            "negative",
+            "True",
+            "False",
+            "np.True_",
+            "float",
+            "integral-float",
+            "np.float64",
+            "np.int64-zero",
+            "str",
+        ],
     )
     def test_anything_but_a_positive_int_is_refused_as_the_layers_refuse_it(
         self, monkeypatch: pytest.MonkeyPatch, shots: Any
     ) -> None:
-        # The layers' message (validate_shots), naming shots, where a bool,
-        # a float and a NumPy integer reached PennyLane before and got its
-        # TypeError or ValueError, which names no argument.
+        # The layers' message (validate_shots), naming shots, where a bool
+        # and a float reached PennyLane before and got its TypeError or
+        # ValueError, which names no argument.  A NumPy integer is a count
+        # since #662 (test_a_numpy_integer_samples_as_the_int).
         seen = _stop_at_execute(monkeypatch)
         message = f"shots must be None or a positive int; got {shots!r}."
         with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
@@ -1183,12 +1213,27 @@ class TestBatchedSimulation:
 
         torch.testing.assert_close(grads(2), grads(None), rtol=0, atol=1e-15)
 
-    @pytest.mark.parametrize("batch_size", [0, -3, True, 2.5])
-    def test_rejected_batch_size(self, batch_size: int) -> None:
-        with pytest.raises(ValueError, match="batch_size must be a positive integer"):
+    @pytest.mark.parametrize(
+        ("batch_size", "shown"),
+        [(0, "0"), (-3, "-3"), (True, "True"), (2.5, "2.5"), (np.int64(0), "np.int64(0)")],
+    )
+    def test_rejected_batch_size(self, batch_size: Any, shown: str) -> None:
+        message = f"batch_size must be None or a positive int; got {shown}."
+        with pytest.raises(ValueError) as states_error:
             encoded_states(_angles(3), _angle_layer(), batch_size=batch_size)
-        with pytest.raises(ValueError, match="batch_size must be a positive integer"):
+        assert str(states_error.value) == message
+        with pytest.raises(ValueError) as kernel_error:
             quantum_kernel_matrix(_angles(3), _angle_layer(), batch_size=batch_size)
+        assert str(kernel_error.value) == message
+
+    def test_a_numpy_batch_size_replays_as_the_int(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        rows = _count_passes(monkeypatch)
+        batch_size: Any = np.int64(3)
+        given = encoded_states(_angles(M), _angle_layer(), batch_size=batch_size)
+        assert rows == [3, 3, 1]
+        torch.testing.assert_close(
+            given, encoded_states(_angles(M), _angle_layer(), batch_size=3), rtol=0, atol=0
+        )
 
 
 # ---------------------------------------------------------------------------

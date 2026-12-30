@@ -146,13 +146,20 @@ Beyond the protocol:
   - `expand_batch_dimension(qnode, diff_method)` makes a batched `inputs` work under adjoint.
   - `apply_variational_layers` and `measure_z` provide the ansatz and the readout.
   - `validate_circuit_options` rejects a bad option at construction, not at the first forward.
-  - `validate_shots(shots, diff_method, n_qubits=n_qubits)` refuses a shot count the method
-    cannot sample with, and one beyond the `(shots, n_qubits)` samples the simulators hold
-    (#895).
+  - `shots = validate_shots(shots, diff_method, n_qubits=n_qubits)` refuses a shot count the
+    method cannot sample with, and one beyond the `(shots, n_qubits)` samples the simulators
+    hold (#895). It returns the count as a plain `int` (a NumPy integer is accepted, #662);
+    pass that on to the QNode, since PennyLane refuses a NumPy integer.
   - `validate_n_layers(n_layers)` refuses an `n_layers` that is not an integer, is a `bool`
     or is below 1, naming it; call it in the builder, before the QNode and the weights
     (#920). For another count of the circuit, such as the IQP layer's `n_repeats`,
     `validate_positive_int(value, name)` makes the same check with the same message (#933).
+    Both are `check_int(value, name, minimum=..., allow_none=...)` in
+    `hqnn_forge/_validation.py`, the one rule for an integer argument of the package (#662):
+    a Python or NumPy integer, not a `bool`, at least `minimum`, returned as a plain `int`,
+    and refused with `<name> must be a positive int; got 0.` (`an int >= <minimum>` for
+    another minimum, `None or …` where `None` is allowed). Use it for any other integer
+    argument rather than writing the check out.
 - **Name the angle tensor `weights`**, with dim 0 indexing layers. `gradient_variance` and the
   Fisher diagnostics find the rotation angles by that name (or as the only tensor), and the
   initialisers draw per layer along dim 0. Expose `n_layers` as an attribute. Set `n_outputs` to

@@ -43,11 +43,10 @@ zero bias, from a private RNG when ``init_seed`` is given.
 
 from __future__ import annotations
 
-import numbers
-
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.models.base import BinaryClassifierBase
 from hqnn_forge.utils.rng import as_seed, seeded_rng
 
@@ -109,15 +108,7 @@ class LinearClassifier(BinaryClassifierBase):
         # the check below raises.
         with seeded_rng(init_seed) as reseed:
             self._config = dict(n_input_features=n_input_features, init_seed=init_seed)
-            if (
-                isinstance(n_input_features, bool)
-                or not isinstance(n_input_features, numbers.Integral)
-                or n_input_features < 1
-            ):
-                raise ValueError(
-                    f"n_input_features must be an integer >= 1; got {n_input_features!r}."
-                )
-            self.n_input_features = int(n_input_features)
+            self.n_input_features = check_int(n_input_features, "n_input_features", minimum=1)
             self._config["n_input_features"] = self.n_input_features
             self.head = nn.Linear(self.n_input_features, 1)
 

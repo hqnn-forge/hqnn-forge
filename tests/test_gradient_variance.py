@@ -314,7 +314,7 @@ class TestMechanics:
     @pytest.mark.parametrize(
         "kwargs, error, match",
         [
-            (dict(n_samples=1), ValueError, "n_samples must be >= 2"),
+            (dict(n_samples=1), ValueError, r"n_samples must be an int >= 2; got 1\."),
             (dict(input_scale=-1.0), ValueError, "input_scale must be >= 0"),
             (dict(init="xavier"), ValueError, "unknown init 'xavier'"),
             (dict(cost_fn=lambda out: out), ValueError, "cost_fn must return a scalar"),

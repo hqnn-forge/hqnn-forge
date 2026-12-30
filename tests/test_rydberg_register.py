@@ -280,7 +280,7 @@ class TestChain:
 
     @pytest.mark.parametrize("n_atoms", [0, -1, 2.0, True, "3"])
     def test_rejects_a_bad_atom_count(self, n_atoms: object) -> None:
-        with pytest.raises(ValueError, match="n_atoms must be an integer >= 1"):
+        with pytest.raises(ValueError, match="n_atoms must be a positive int"):
             AtomRegister.chain(n_atoms, 5.0)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
@@ -329,7 +329,7 @@ class TestRing:
         )
 
     def test_rejects_bad_arguments(self) -> None:
-        with pytest.raises(ValueError, match="n_atoms must be an integer >= 1"):
+        with pytest.raises(ValueError, match="n_atoms must be a positive int"):
             AtomRegister.ring(0, 5.0)
         with pytest.raises(ValueError, match="spacing must be a finite number > 0"):
             AtomRegister.ring(4, 0.0)
@@ -379,7 +379,7 @@ class TestPositiveInteger:
     )
     def test_anything_else_is_refused_with_the_same_message(self, name: str, value: Any) -> None:
         with pytest.raises(
-            ValueError, match=f"^{re.escape(f'{name} must be an integer >= 1; got {value!r}.')}$"
+            ValueError, match=f"^{re.escape(f'{name} must be a positive int; got {value!r}.')}$"
         ):
             COUNTS[name](value)
 
@@ -431,7 +431,7 @@ class TestGrid:
     @pytest.mark.parametrize("count", [0, -1, 2.0, True, "3"])
     def test_rejects_a_bad_count(self, name: str, count: object) -> None:
         shape = {"rows": 2, "cols": 2, name: count}
-        with pytest.raises(ValueError, match=f"{name} must be an integer >= 1"):
+        with pytest.raises(ValueError, match=f"{name} must be a positive int"):
             AtomRegister.grid(shape["rows"], shape["cols"], 5.0)  # type: ignore[arg-type]
 
     def test_rejects_a_bad_spacing(self) -> None:
@@ -754,7 +754,7 @@ class TestIntegersTooLongToWriteOut:
             ),
             pytest.param(
                 lambda: AtomRegister.chain(-TOO_LONG, 5.0),
-                "n_atoms must be an integer >= 1; got a negative int of 5001 digits.",
+                "n_atoms must be a positive int; got a negative int of 5001 digits.",
                 id="n_atoms",
             ),
             pytest.param(
@@ -797,7 +797,7 @@ class TestIntegersTooLongToWriteOut:
             ),
             pytest.param(
                 lambda: GlobalDrivePulseEncoding(2, omega=1.0, levels=-TOO_LONG, t_ramp=0.0),
-                "levels must be an integer >= 2 or None; got a negative int of 5001 digits.",
+                "levels must be None or an int >= 2; got a negative int of 5001 digits.",
                 id="levels",
             ),
             pytest.param(
