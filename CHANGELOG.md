@@ -1098,6 +1098,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in their last digits. The kernel of 562 rows on `A-hybrid`'s layer at `V/Ω = 1`,
   `γ/Ω = 0.1` takes 0.09 s instead of 1.4 s without a channel and 2.1 s with one (one
   16-thread laptop) (#928, #938)
+- One rule for the integer arguments of the package: a Python or NumPy integer, not a `bool`,
+  at least the argument's minimum, refused with one message, `<name> must be a positive int;
+  got 0.` (`an int >= k` for another minimum, `None or …` where `None` is allowed). `shots`
+  (the encoding layers, `apply_shots`, `shot_sweep`, `overlap_kernel_matrix`) and
+  `noise_trajectories` now accept NumPy integers such as `np.int64(100)`, as the int they
+  equal. The messages for the rydberg counts (`n_atoms`, `n_steps`, `n_features`, `levels`,
+  `chunk_size`, …), `max_rows`, `batch_size`, `n_input_features` and `train_model`'s
+  `max_epochs`, `batch_size` and `patience` are reworded to match (#662, #945)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
