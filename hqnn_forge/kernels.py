@@ -53,8 +53,9 @@ every function here that takes a layer (and
 same way) raises ``RuntimeError`` before any circuit runs, on every layer
 and at every position, whatever the channel (#937).  The block swaps a
 noisy QNode into the layer.  On most layers and positions that QNode
-carries the ``qml.noise.insert`` transform, which the replay would drop.  On :class:`~hqnn_forge.encoding.AnalogRydbergLayer`
-with ``gamma > 0`` at ``"all"`` it is the layer's own circuit with the
+carries the ``qml.noise.insert`` transform, which the replay would drop.
+On :class:`~hqnn_forge.encoding.AnalogRydbergLayer` with ``gamma > 0`` at
+``"all"`` it is the layer's own circuit with the
 channel between the segments (#717) and carries no transform; it was
 replayed until #937, so the same call gave the kernel without a channel
 outside the block, the noisy kernel inside a block at ``"all"`` and an

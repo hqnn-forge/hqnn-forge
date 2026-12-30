@@ -47,7 +47,7 @@ from hqnn_forge.kernels import (
     quantum_kernel_matrix,
     train_kernel_alignment,
 )
-from hqnn_forge.noise import Position
+from hqnn_forge.noise import CHANNELS, Position
 
 N_QUBITS = 3
 M = 7  # samples
@@ -1393,7 +1393,7 @@ class TestInsideANoiseBlock:
     channel.
     """
 
-    @pytest.mark.parametrize("channel", ["depolarizing", "amplitude_damping"])
+    @pytest.mark.parametrize("channel", list(CHANNELS))
     @pytest.mark.parametrize(
         ("name", "position"), BLOCK_CELLS, ids=[f"{n}-{p}" for n, p in BLOCK_CELLS]
     )
@@ -1406,6 +1406,16 @@ class TestInsideANoiseBlock:
         layer = BLOCK_LAYERS[name]()
         X = _inputs_for(layer)[:3]
         executions = _count_executions(monkeypatch)
+        # The replay runs tapes through qml.execute; a call of the QNode (the
+        # layer's forward) does not, so it is recorded separately.
+        qnode_calls: list[qml.QNode] = []
+        real_call = qml.QNode.__call__
+
+        def recording_call(qnode: qml.QNode, *args: object, **kwargs: object) -> object:
+            qnode_calls.append(qnode)
+            return real_call(qnode, *args, **kwargs)
+
+        monkeypatch.setattr(qml.QNode, "__call__", recording_call)
         calls: list[tuple[str, Callable[[], object]]] = [
             ("quantum_kernel_matrix", lambda: quantum_kernel_matrix(X, layer)),
             ("encoded_density_matrices", lambda: kernels.encoded_density_matrices(X, layer)),
@@ -1426,6 +1436,7 @@ class TestInsideANoiseBlock:
             ):
                 quantum_kernel_matrix(X, layer, noise_level=0.2, noise_position="end")
         assert executions == []
+        assert qnode_calls == []
 
     @pytest.mark.parametrize("build", ALL_LAYERS)
     def test_outside_the_block_and_at_p_zero_nothing_changes(self, build) -> None:
