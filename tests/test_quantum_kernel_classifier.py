@@ -315,6 +315,57 @@ def test_a_noise_block_on_layer_is_refused_under_the_methods_own_name(
     np.testing.assert_array_equal(est.decision_function(X[:3]), before)
 
 
+def test_a_transform_on_layer_is_refused_under_the_methods_own_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    With a transform on ``est.layer_``'s QNode each test-time method raises
+    before any circuit runs, naming itself rather than the ``encoded_states``
+    it uses, and saying what it computes; it takes no ``noise_level`` (#954).
+    Afterwards the predictions are those from before.
+    """
+    import pennylane as qml
+
+    X, y = _data(n=12)
+    est = QuantumKernelClassifier(probability=True, random_state=0).fit(X, y)
+    before = est.decision_function(X[:3])
+    qlayer: Any = est.layer_.qlayer
+    original = qlayer.qnode
+    calls: list[object] = []
+    real_call = qml.QNode.__call__
+    real_execute = qml.execute
+
+    def recording_call(qnode: qml.QNode, *args: object, **kwargs: object) -> object:
+        calls.append(qnode)
+        return real_call(qnode, *args, **kwargs)
+
+    def recording_execute(*args: object, **kwargs: object) -> object:
+        calls.append(args)
+        return real_execute(*args, **kwargs)
+
+    monkeypatch.setattr(qml.QNode, "__call__", recording_call)
+    monkeypatch.setattr(qml, "execute", recording_execute)
+    qlayer.qnode = qml.transforms.cancel_inverses(original)
+    try:
+        # Only the foreign transform is quoted, not a broadcast_expand beside it.
+        foreign = [t for t in qlayer.qnode.compile_pipeline if "cancel_inverses" in repr(t)]
+        assert len(foreign) == 1
+        for name in ("decision_function", "predict", "predict_proba"):
+            with pytest.raises(RuntimeError) as raised:
+                getattr(est, name)(X[:3])
+            caller = f"QuantumKernelClassifier.{name}"
+            assert str(raised.value) == (
+                f"{caller} computes the kernel of the untransformed circuit between X and the "
+                f"training set, but the layer's QNode carries {foreign}, which the replay "
+                f"would drop."
+            )
+    finally:
+        qlayer.qnode = original
+    assert calls == []
+    monkeypatch.undo()
+    np.testing.assert_array_equal(est.decision_function(X[:3]), before)
+
+
 @pytest.mark.parametrize("params", [{}, {"encoding": "reuploading", "noise_level": 0.1}])
 def test_pickle_round_trip_predicts_the_same(params: dict[str, Any]) -> None:
     X, y = _data()

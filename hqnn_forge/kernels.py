@@ -42,7 +42,11 @@ Only the circuit as written is replayed.  A transform on the layer's QNode
 (noise, compilation) would be dropped by the replay, so any transform other
 than the ``broadcast_expand`` the encoders add for non-backprop
 differentiation makes these functions raise rather than return the kernel
-of a different circuit.  For noise, pass ``noise_level`` instead (below).
+of a different circuit, and so does every function that resolves a layer
+the same way (*Inside a noise block*), naming the function called and what
+it computes (#954).  For depolarising noise, pass ``noise_level`` to
+:func:`quantum_kernel_matrix` or :func:`encoded_density_matrices` instead
+(below).
 
 Inside a noise block
 --------------------
@@ -209,8 +213,29 @@ __all__ = [
 ]
 
 #: The callers of :func:`_resolve_layer` that take ``noise_level``, to which a
-#: refusal inside a noise block can point.
+#: refusal inside a noise block or of a transformed QNode can point.
 _TAKES_NOISE_LEVEL = frozenset({"quantum_kernel_matrix", "encoded_density_matrices"})
+
+#: What each caller of :func:`_resolve_layer` computes from the untransformed
+#: circuit, for the refusal of a transformed QNode, which names the caller
+#: (#954).  Each entry continues ``f"{caller} "``.
+_COMPUTES = {
+    "quantum_kernel_matrix": "computes the kernel of the untransformed circuit",
+    "encoded_states": "computes the state vectors of the untransformed circuit",
+    "encoded_density_matrices": "computes the density matrices of the untransformed circuit",
+    "overlap_kernel_matrix": (
+        "estimates the kernel from compute-uncompute circuits built from the untransformed circuit"
+    ),
+    "train_kernel_alignment": "trains the layer on the kernel of the untransformed circuit",
+    "expressibility": "computes the expressibility of the untransformed circuit",
+    "entangling_capability": "computes the entangling capability of the untransformed circuit",
+    **{
+        f"QuantumKernelClassifier.{method}": (
+            "computes the kernel of the untransformed circuit between X and the training set"
+        )
+        for method in ("decision_function", "predict", "predict_proba")
+    },
+}
 
 
 def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
@@ -226,6 +251,10 @@ def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
     noise block*), before the transform check below: the dephased analog
     layer's QNode at ``"all"`` carries no transform, so that check alone
     would let it through.
+
+    Both refusals name ``caller``, the function or method called.  That of
+    a transformed QNode says what ``caller`` computes (``_COMPUTES``) and
+    points to ``noise_level=`` only where ``caller`` takes it (#954).
     """
     found, qlayer, _ = resolve_encoding_layer(layer, caller, allow_model=False)
     encoder = require_prepare_inputs(found, caller)
@@ -252,21 +281,26 @@ def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
             f"at every position.  Call it outside the block{advice}"
         )
     # The level=0 tape drops every transform on the QNode and the replay runs
-    # on default.qubit, so a transformed circuit (apply_depolarizing_noise's
-    # qml.noise.insert, qml.add_noise, a compile pass) would silently give the
-    # kernel of the untransformed one.  broadcast_expand only splits a batch
-    # into per-sample tapes and leaves each circuit as it is.
+    # on its own device, so a transformed circuit (qml.add_noise, a compile
+    # pass; apply_depolarizing_noise's qml.noise.insert is refused above)
+    # would silently give the results of the untransformed one.
+    # broadcast_expand only splits a batch into per-sample tapes and leaves
+    # each circuit as it is.
     unknown = [
         t
         for t in qlayer.qnode.compile_pipeline
         if t.tape_transform is not qml.transforms.broadcast_expand.tape_transform
     ]
     if unknown:
+        advice = (
+            "  For depolarising noise, pass noise_level= and noise_position= instead of a "
+            "noise transform (the kernels have no other channel)."
+            if caller in _TAKES_NOISE_LEVEL
+            else ""
+        )
         raise RuntimeError(
-            f"quantum_kernel_matrix computes the untransformed state-vector kernel, but "
-            f"the layer's QNode carries {unknown}, which the replay would drop.  Inside "
-            f"apply_depolarizing_noise, call it outside the block, and pass noise_level= "
-            f"for the kernel under the same depolarising noise."
+            f"{caller} {_COMPUTES[caller]}, but the layer's QNode carries {unknown}, which "
+            f"the replay would drop.{advice}"
         )
     return encoder
 
@@ -422,7 +456,7 @@ def encoded_states(
         runs (module docstring, *Inside a noise block*); or if the layer's
         QNode carries a transform other than ``broadcast_expand``: the
         replay would drop it, so it refuses rather than return the
-        untransformed states.
+        untransformed states.  Either message names the function called.
     """
     batch_size = _check_batch_size(batch_size)
     encoder = _resolve_layer(layer, "encoded_states")
