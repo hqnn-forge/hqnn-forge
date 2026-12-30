@@ -64,6 +64,7 @@ import torch.nn as nn
 
 from hqnn_forge._encoding_contract import CircuitLayer
 from hqnn_forge._resolve import resolve_encoding_layer
+from hqnn_forge._validation import check_int
 from hqnn_forge.diagnostics.circuit import input_width
 from hqnn_forge.initializers import block_local_init_, restricted_normal_init_
 from hqnn_forge.initializers.restricted_variance import _not_restricting_ignored
@@ -252,7 +253,8 @@ def gradient_variance(
         used and inputs are fed to it directly, bypassing the classical
         encoder).
     n_samples:
-        Random draws.  At least 2.  Default: 100.
+        Random draws, a Python or NumPy integer of at least 2 (to estimate a
+        variance; not a ``bool``), recorded as an ``int``.  Default: 100.
     init:
         ``"uniform"`` over [0, 2π) (the barren-plateau reference),
         ``"restricted"``, ``"block_local"``, or a callable that fills the
@@ -279,8 +281,8 @@ def gradient_variance(
     -------
     GradientVarianceResult
     """
-    if n_samples < 2:
-        raise ValueError(f"n_samples must be >= 2 to estimate a variance; got {n_samples}.")
+    # Two draws at least, to estimate a variance.
+    n_samples = check_int(n_samples, "n_samples", minimum=2)
     if input_scale < 0:
         raise ValueError(f"input_scale must be >= 0; got {input_scale}.")
     layer, tensors, angles, n_qubits, n_layers = _resolve_tensors(target)

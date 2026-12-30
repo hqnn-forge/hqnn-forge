@@ -765,7 +765,10 @@ class TestTrainKernelAlignment:
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
-        [({"steps": 0}, "steps must be >= 1"), ({"subset_size": 1}, "subset_size must lie")],
+        [
+            ({"steps": 0}, r"steps must be a positive int; got 0\."),
+            ({"subset_size": 1}, "subset_size must lie"),
+        ],
     )
     def test_rejected(self, kwargs: dict, match: str) -> None:
         X, y = _toy_task(6)

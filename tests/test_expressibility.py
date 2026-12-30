@@ -561,7 +561,7 @@ class TestSettings:
             expressibility(QuantumEncodingLayer(n_qubits=3, n_layers=1, **CPU), **kwargs)
 
     def test_entangling_capability_needs_two_samples(self) -> None:
-        with pytest.raises(ValueError, match="n_samples must be ≥ 2"):
+        with pytest.raises(ValueError, match=r"n_samples must be an int >= 2; got 1\."):
             entangling_capability(QuantumEncodingLayer(n_qubits=3, n_layers=1, **CPU), 1)
 
 

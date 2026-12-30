@@ -679,7 +679,8 @@ def train_kernel_alignment(
     X, y:
         Training inputs and binary labels.
     steps, lr:
-        Adam steps and learning rate.
+        Adam steps, a Python or NumPy integer ``>= 1`` (not a ``bool``), and
+        learning rate.
     subset_size:
         Samples per step, drawn per class in proportion; ``None`` uses all.
     generator:
@@ -689,9 +690,15 @@ def train_kernel_alignment(
     -------
     list of float
         The alignment at each step, before that step's update.
+
+    Raises
+    ------
+    ValueError
+        If ``steps`` is not such an integer, ``subset_size`` is outside
+        ``[2, len(y)]``, or ``layer`` has no trainable parameters -- all
+        checked before the first step.
     """
-    if steps < 1:
-        raise ValueError(f"steps must be >= 1; got {steps}.")
+    steps = check_int(steps, "steps", minimum=1)
     labels = torch.as_tensor(y).reshape(-1)
     if subset_size is not None and not 2 <= subset_size <= labels.numel():
         raise ValueError(f"subset_size must lie in [2, {labels.numel()}]; got {subset_size}.")
