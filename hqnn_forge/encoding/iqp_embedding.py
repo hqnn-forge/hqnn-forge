@@ -34,6 +34,7 @@ import pennylane as qml
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import (
     AtomRegisterLike,
     DeviceName,
@@ -175,18 +176,18 @@ def build_iqp_qnode(
     """
     Build and return a PennyLane QNode for the IQP feature map.
 
-    ``n_layers`` and ``n_repeats`` are integers of at least 1, as for
-    :class:`~hqnn_forge.encoding.IQPEncodingLayer`; anything else raises a
-    ``ValueError`` naming the argument, as ``n_qubits < 2`` does, before the
-    device or the circuit is made.
+    ``n_qubits`` is an integer of at least 2, and ``n_layers`` and
+    ``n_repeats`` integers of at least 1, as for
+    :class:`~hqnn_forge.encoding.IQPEncodingLayer`, a NumPy integer included
+    and a ``bool`` not; anything else raises a ``ValueError`` naming the
+    argument before the device or the circuit is made.
     """
-    if n_qubits < 2:
-        raise ValueError(f"n_qubits must be ≥ 2; got {n_qubits}.")
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
     validate_n_layers(n_layers)
     validate_positive_int(n_repeats, "n_repeats")
 
     device_name, diff_method = resolve_backend(device_name, diff_method, n_qubits, shots=shots)
-    validate_shots(shots, diff_method, n_qubits=n_qubits)
+    shots = validate_shots(shots, diff_method, n_qubits=n_qubits)
     device = resolve_device(device_name, n_qubits, seed=seed)
     validate_device_shots(device, shots)
     circuit_fn = _make_iqp_embedding_circuit(
@@ -220,6 +221,9 @@ class IQPEncodingLayer(TrainingNoiseMixin, nn.Module):
     :class:`~hqnn_forge.encoding.QuantumEncodingLayer`; the output width is
     ``n_outputs`` (``n_qubits``, or 1 with ``readout="first"``), and the
     input width ``n_features`` is ``n_qubits``, one feature per qubit.
+    ``n_qubits`` is an integer (NumPy integers too, stored as ``int``) of at
+    least 2; 1, a ``bool`` or a value that is not an integer is refused,
+    naming ``n_qubits``.
     ``noise_level`` / ``noise_position`` / ``noise_method`` /
     ``noise_trajectories`` / ``noise_channel`` add training-time noise
     (depolarizing by default; ``noise_level``'s range depends on the
@@ -264,6 +268,8 @@ class IQPEncodingLayer(TrainingNoiseMixin, nn.Module):
     ) -> None:
         super().__init__()
 
+        # Checked here, before readout_wires and the register use it; stored as the int.
+        n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
         self.n_qubits = n_qubits
         self.n_features = n_qubits
         self.n_layers = n_layers

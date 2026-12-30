@@ -104,6 +104,7 @@ import numpy.typing as npt
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.diagnostics import circuit_summary
 from hqnn_forge.evaluation import (
     brier_score,
@@ -605,6 +606,10 @@ class Tuning:
     inner_folds:
         Stratified folds of the outer training part a configuration is scored
         on.  Default 3.
+
+    ``n_trials`` is at least 1 and ``inner_folds`` at least 2, each a Python
+    or NumPy integer (not a ``bool``), kept and recorded as an ``int``;
+    another value raises ``ValueError`` naming it.
     """
 
     n_trials: int
@@ -612,10 +617,10 @@ class Tuning:
     inner_folds: int = 3
 
     def __post_init__(self) -> None:
-        if self.n_trials < 1:
-            raise ValueError(f"n_trials must be >= 1; got {self.n_trials}.")
-        if self.inner_folds < 2:
-            raise ValueError(f"inner_folds must be >= 2; got {self.inner_folds}.")
+        object.__setattr__(self, "n_trials", check_int(self.n_trials, "n_trials", minimum=1))
+        object.__setattr__(
+            self, "inner_folds", check_int(self.inner_folds, "inner_folds", minimum=2)
+        )
         if set(self.search_spaces) != set(MODELS):
             raise ValueError(
                 f"search_spaces needs exactly the keys {sorted(MODELS)}; "
@@ -907,10 +912,14 @@ def run_benchmark(
         is ``classical_baseline`` of it.  Called once per fold.
     n_splits:
         Outer folds per dataset.  At least 2; see the module docstring for
-        the smallest p-value a given number of folds allows.
+        the smallest p-value a given number of folds allows.  This,
+        ``validation_folds`` and ``n_seeds`` are Python or NumPy integers, not
+        a ``bool``, recorded in :attr:`BenchmarkResult.settings` as ``int``;
+        another value raises ``ValueError`` naming it before any dataset is
+        read.
     validation_folds:
         One ``validation_folds``-th of each training part is held out for
-        validation.  Default 5, i.e. 20 %.
+        validation.  At least 2.  Default 5, i.e. 20 %.
     oversample:
         SMOTE the training rows (``smote_kwargs`` are passed on).
     loss:
@@ -929,8 +938,8 @@ def run_benchmark(
         The fold's score is the mean over its seeds, so the paired test still
         pairs folds, and ``mcc_seed_std`` reports how much a model's score
         moves with the initialisation alone: per fold the sample standard
-        deviation (``ddof=1``) of its seeds' MCCs, averaged over folds.
-        Default 1: one seed, as before.  With more than one, ``hybrid`` must
+        deviation (``ddof=1``) of its seeds' MCCs, averaged over folds.  At
+        least 1.  Default 1: one seed, as before.  With more than one, ``hybrid`` must
         build its model with ``init_seed=None`` (a model's own seed would
         override the runner's and repeat the same weights), and a sampling one
         (``shots``) with ``seed=None`` too (a device seed would repeat the same
@@ -961,12 +970,9 @@ def run_benchmark(
         Per-dataset records (including Holm-adjusted fold-test p-values)
         and, for multiple datasets, ``cross_dataset`` statistics over mean MCCs.
     """
-    if n_splits < 2:
-        raise ValueError(f"n_splits must be >= 2; got {n_splits}.")
-    if n_seeds < 1:
-        raise ValueError(f"n_seeds must be >= 1; got {n_seeds}.")
-    if validation_folds < 2:
-        raise ValueError(f"validation_folds must be >= 2; got {validation_folds}.")
+    n_splits = check_int(n_splits, "n_splits", minimum=2)
+    n_seeds = check_int(n_seeds, "n_seeds", minimum=1)
+    validation_folds = check_int(validation_folds, "validation_folds", minimum=2)
     if not datasets:
         raise ValueError("datasets is empty.")
     smote_options = dict(smote_kwargs or {})

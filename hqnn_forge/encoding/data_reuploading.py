@@ -84,6 +84,7 @@ import pennylane as qml
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import (
     AtomRegisterLike,
     DeviceName,
@@ -252,7 +253,8 @@ def build_data_reuploading_qnode(
     Parameters
     ----------
     n_qubits:
-        Number of qubits (= number of input features).
+        Number of qubits (= number of input features), an integer (NumPy
+        integers too) of at least 2.
     n_layers:
         Number of uploads, each followed by one entangling + rotation block:
         an integer of at least 1.
@@ -270,8 +272,8 @@ def build_data_reuploading_qnode(
     Raises
     ------
     ValueError
-        If ``n_qubits < 2``, ``n_layers`` is not an integer ``≥ 1`` (or is a
-        ``bool``), ``rotation``, ``entangler`` or
+        If ``n_qubits`` is not an integer ``≥ 2`` or ``n_layers`` not one
+        ``≥ 1`` (a ``bool`` is neither), ``rotation``, ``entangler`` or
         ``readout`` is not one of the values above, or ``rotation="Z"`` with
         ``n_layers=1`` (a lone ``RZ`` upload on ``|0⟩`` is a global phase, so
         the outputs would not depend on the inputs), or for an
@@ -279,8 +281,8 @@ def build_data_reuploading_qnode(
         (see :func:`~hqnn_forge.encoding.angle_embedding.validate_circuit_options`).
         All are checked here, before the circuit first runs.
     """
-    if n_qubits < 2:
-        raise ValueError(f"n_qubits must be ≥ 2 for the CNOT entangling ring; got {n_qubits}.")
+    # Two qubits at least, for the CNOT entangling ring.
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
     validate_n_layers(n_layers)
     validate_circuit_options(
         n_qubits,
@@ -298,7 +300,7 @@ def build_data_reuploading_qnode(
         )
 
     device_name, diff_method = resolve_backend(device_name, diff_method, n_qubits, shots=shots)
-    validate_shots(shots, diff_method, n_qubits=n_qubits)
+    shots = validate_shots(shots, diff_method, n_qubits=n_qubits)
     device = resolve_device(device_name, n_qubits, seed=seed)
     validate_device_shots(device, shots)
     circuit_fn = _make_data_reuploading_circuit(
@@ -379,7 +381,9 @@ class DataReuploadingLayer(TrainingNoiseMixin, nn.Module):
     Parameters
     ----------
     n_qubits:
-        Number of qubits / input features.  Default: 8.
+        Number of qubits / input features.  Default: 8.  An integer (NumPy
+        integers too, stored as ``int``) of at least 2; 1, a ``bool`` or a
+        value that is not an integer is refused, naming ``n_qubits``.
     n_layers:
         Number of uploads, each followed by one variational block of
         ``entangler``.  Default: 2.  An integer (NumPy integers too) of at
@@ -494,6 +498,8 @@ class DataReuploadingLayer(TrainingNoiseMixin, nn.Module):
     ) -> None:
         super().__init__()
 
+        # Checked here, before readout_wires and the register use it; stored as the int.
+        n_qubits = check_int(n_qubits, "n_qubits", minimum=2)
         self.n_qubits = n_qubits
         self.n_features = n_qubits
         self.n_layers = n_layers

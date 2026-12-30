@@ -26,6 +26,7 @@ import pennylane as qml
 import torch
 from pennylane.exceptions import AllocationError, DeviceError
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.circuits import (
     RYDBERG_BLOCKADE_RADIUS,
     blockade_schedule,
@@ -34,7 +35,7 @@ from hqnn_forge.circuits import (
     rydberg_chain,
     strongly_entangling_layer,
 )
-from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _held_count, _shown
+from hqnn_forge.rydberg.register import AtomRegister, _finite_number, _held_count
 from hqnn_forge.utils.rng import as_seed
 
 logger = logging.getLogger(__name__)
@@ -604,13 +605,11 @@ def validate_positive_int(value: object, name: str) -> None:
     classical branch, ``classical_hidden_dim`` (#942).  A
     Python or NumPy integer (``numbers.Integral``) is a count; a ``bool`` is a
     flag, not a count, and is refused, as for ``shots`` and
-    ``noise_trajectories``, whose message this one follows:
-    ``n_repeats must be a positive int; got 0.``  A value is shown by its
-    ``repr``, or by its number of digits where it is too long to write out
-    (:func:`~hqnn_forge.rydberg.register._shown`).
+    ``noise_trajectories``: ``n_repeats must be a positive int; got 0.``  The
+    rule and the message are :func:`~hqnn_forge._validation.check_int`'s,
+    the one rule for every count of the package (#662).
     """
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        raise ValueError(f"{name} must be a positive int; got {_shown(value)}.")
+    check_int(value, name, minimum=1)
 
 
 def validate_n_layers(n_layers: int) -> None:
@@ -639,11 +638,20 @@ def validate_n_layers(n_layers: int) -> None:
     validate_positive_int(n_layers, "n_layers")
 
 
-def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None = None) -> None:
+def validate_shots(
+    shots: int | None, diff_method: str, *, n_qubits: int | None = None
+) -> int | None:
     """
-    Raise ``ValueError`` unless ``shots`` is ``None`` or a positive ``int``
-    usable with ``diff_method`` (and, given ``n_qubits``, at most the bound
-    below).
+    ``shots`` as a plain ``int`` or ``None``; ``ValueError`` unless it is
+    ``None`` or a positive integer usable with ``diff_method`` (and, given
+    ``n_qubits``, at most the bound below).
+
+    A Python or NumPy integer is a shot count and is returned as the ``int``
+    it equals, which the caller passes on to PennyLane (which refuses a
+    NumPy integer); a ``bool``, a float or anything else is refused with
+    ``shots must be None or a positive int; got 0.``, by
+    :func:`~hqnn_forge._validation.check_int` (#662).  Before #662 a NumPy
+    integer was refused here, where every other count took it.
 
     ``shots=None`` gives exact expectation values.  A finite shot count samples
     them, as hardware does, and rules out ``adjoint`` and ``backprop``: both
@@ -677,13 +685,12 @@ def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None 
     stating the shape of its draw.  The bound applies on every device; none
     but these two was measured.
     """
-    if shots is None:
-        return
-    if isinstance(shots, bool) or not isinstance(shots, int) or shots < 1:
-        raise ValueError(f"shots must be None or a positive int; got {shots!r}.")
+    count = check_int(shots, "shots", minimum=1, allow_none=True)
+    if count is None:
+        return None
     if n_qubits is not None:
         _held_count(
-            shots,
+            count,
             shots,
             "shots",
             8 * n_qubits,
@@ -692,7 +699,7 @@ def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None 
         )
     if diff_method in SHOT_FREE_METHODS:
         raise ValueError(
-            f"shots={shots} samples the expectation values, and diff_method="
+            f"shots={count} samples the expectation values, and diff_method="
             f"{diff_method!r} needs exact ones ("
             + (
                 "its tiny step divides the shot noise into the gradient"
@@ -701,6 +708,7 @@ def validate_shots(shots: int | None, diff_method: str, *, n_qubits: int | None 
             )
             + "); use diff_method='parameter-shift', the method that also runs on hardware."
         )
+    return count
 
 
 def _raise_device_samples(device_name: str, *, finite_shots: int | None = None) -> NoReturn:
