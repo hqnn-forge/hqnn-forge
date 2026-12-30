@@ -593,10 +593,11 @@ def _check_setting(name: str, value: object) -> None:
     own check, so they are refused by its rule and with its message: an integer (a
     NumPy one too), not a ``bool``, ``>= 1``; ``None`` only for ``patience``.  ``lr``
     must be a finite real number ``> 0``, not a ``bool`` (the rule of
-    ``examples/benchmark_rydberg_features.py``): Adam refuses NaN only when it is
-    built, in the first trial or fold, and takes an infinity, which makes the
-    weights infinite or NaN after the first step.  The value itself is used as
-    given.
+    ``examples/benchmark_rydberg_features.py``) and not a tensor, which an
+    experiment record cannot hold (the message names ``.item()``): Adam refuses
+    NaN only when it is built, in the first trial or fold, and takes an
+    infinity, which makes the weights infinite or NaN after the first step.  The
+    value itself is used as given.
     """
     if name == "lr":
         _finite_number(value, name, positive=True)
@@ -961,9 +962,9 @@ def run_benchmark(
         refuses (NaN, a float such as ``7.5`` or ``10.0``, a ``bool``, a value
         below 1, or ``None`` other than for ``patience``) raises its
         ``ValueError``, and an ``lr`` that is not a finite real number ``> 0``
-        (NaN, ``0``, ``inf``, a ``bool``, a tensor) raises ``ValueError: lr
-        must be a finite number > 0; got inf.``  NumPy numbers are accepted
-        and used as given.
+        (NaN, ``0``, ``inf``, a ``bool``, a tensor) raises ``ValueError``,
+        such as ``lr must be a finite number > 0; got inf.``  NumPy numbers
+        are accepted and used as given.
     random_state:
         Root seed.  Every fold split, SMOTE draw, initialisation and batch
         order derives from it, so a run is repeatable; the seeds used are in
