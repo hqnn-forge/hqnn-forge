@@ -32,6 +32,8 @@ from typing import NamedTuple
 import numpy as np
 import numpy.typing as npt
 
+from hqnn_forge._validation import check_int
+
 IntArray = npt.NDArray[np.intp]
 FloatArray = npt.NDArray[np.float64]
 
@@ -61,7 +63,8 @@ def stratified_kfold(
     y:
         Class labels, shape ``(n_samples,)``.  Any hashable label values.
     n_splits:
-        Number of folds, at least 2.  Default: 5.
+        Number of folds, a Python or NumPy integer of at least 2 (not a
+        ``bool``).  Default: 5.
     shuffle:
         Shuffle within each class before dealing.  Default: True.
     random_state:
@@ -75,16 +78,16 @@ def stratified_kfold(
     Raises
     ------
     ValueError
-        If ``n_splits < 2``, ``y`` is not 1-D, or a class has fewer members
-        than ``n_splits`` (some fold would miss that class entirely).
+        If ``n_splits`` is not such an integer, ``y`` is not 1-D, or a class
+        has fewer members than ``n_splits`` (some fold would miss that class
+        entirely).
     """
     labels = np.asarray(y)
     if labels.ndim != 1:
         raise ValueError(f"y must be 1-D; got shape {labels.shape}.")
     if labels.size == 0:
         raise ValueError("y is empty; there is nothing to split.")
-    if n_splits < 2:
-        raise ValueError(f"n_splits must be >= 2; got {n_splits}.")
+    n_splits = check_int(n_splits, "n_splits", minimum=2)
     rng = np.random.default_rng(random_state)
 
     classes, counts = np.unique(labels, return_counts=True)
@@ -164,8 +167,9 @@ def smote(
         Binary labels, shape ``(n_samples,)``.  The less frequent value is the
         minority class.
     k_neighbors:
-        Neighbours considered per minority sample.  Must be smaller than the
-        minority count.  Default: 5.
+        Neighbours considered per minority sample, a Python or NumPy integer
+        of at least 1 (not a ``bool``).  Must be smaller than the minority
+        count.  Default: 5.
     sampling_ratio:
         Target ``n_minority / n_majority`` after oversampling, in (0, 1].
         Default: 1.0 (balanced).  If the data already meets it, nothing is
@@ -181,7 +185,8 @@ def smote(
     ------
     ValueError
         On shape mismatches, non-binary ``y``, an out-of-range
-        ``sampling_ratio``, or too few minority samples for ``k_neighbors``.
+        ``sampling_ratio``, a ``k_neighbors`` that is not such an integer, or
+        too few minority samples for ``k_neighbors``.
     """
     X_arr = np.asarray(X, dtype=np.float64)
     labels = np.asarray(y)
@@ -191,8 +196,7 @@ def smote(
         raise ValueError(f"y must have shape ({X_arr.shape[0]},) to match X; got {labels.shape}.")
     if not 0.0 < sampling_ratio <= 1.0:
         raise ValueError(f"sampling_ratio must lie in (0, 1]; got {sampling_ratio}.")
-    if k_neighbors < 1:
-        raise ValueError(f"k_neighbors must be >= 1; got {k_neighbors}.")
+    k_neighbors = check_int(k_neighbors, "k_neighbors", minimum=1)
 
     classes, counts = np.unique(labels, return_counts=True)
     if classes.size != 2:

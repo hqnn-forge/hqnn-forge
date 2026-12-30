@@ -172,6 +172,7 @@ from contextvars import ContextVar
 
 import torch
 
+from hqnn_forge._validation import check_int
 from hqnn_forge._warnings import external_stacklevel
 
 __all__: list[str] = [
@@ -269,7 +270,9 @@ def restricted_normal_init_(
     n_qubits:
         Number of qubits in the circuit.
     n_layers:
-        Number of variational layers.
+        Number of variational layers.  Both are Python or NumPy integers of
+        at least 1 (not a ``bool``); σ is computed from the ``int`` each
+        equals, so ``n_qubits * n_layers`` cannot wrap in a fixed-width type.
     scale:
         Numerator of the standard deviation formula.  Default: π.
         Smaller values narrow the initial angle spread; per the module
@@ -284,7 +287,7 @@ def restricted_normal_init_(
     Raises
     ------
     ValueError
-        If ``n_qubits`` or ``n_layers`` is less than 1.
+        If ``n_qubits`` or ``n_layers`` is not such an integer.
 
     Warns
     -----
@@ -303,10 +306,8 @@ def restricted_normal_init_(
     >>> round(math.pi / math.sqrt(8 * 2), 3)  # the σ w was drawn with
     0.785
     """
-    if n_qubits < 1 or n_layers < 1:
-        raise ValueError(
-            f"n_qubits and n_layers must be ≥ 1; got n_qubits={n_qubits}, n_layers={n_layers}."
-        )
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=1)
+    n_layers = check_int(n_layers, "n_layers", minimum=1)
 
     std = scale / math.sqrt(n_qubits * n_layers)
     _warn_if_not_restricting(std, "restricted_normal_init_", n_qubits, n_layers, scale)
@@ -351,7 +352,8 @@ def block_local_init_(
         Weight tensor of shape ``(n_layers, n_qubits, 3)`` or any shape
         where ``dim 0`` indexes layers.
     n_qubits:
-        Number of qubits.
+        Number of qubits, a Python or NumPy integer of at least 1 (not a
+        ``bool``); σ_ℓ is computed from the ``int`` it equals.
     scale:
         Numerator for std computation.  Default: π.
 
@@ -359,6 +361,11 @@ def block_local_init_(
     -------
     torch.Tensor
         The initialised tensor (in-place).
+
+    Raises
+    ------
+    ValueError
+        If ``n_qubits`` is not such an integer.
 
     Warns
     -----
@@ -378,8 +385,7 @@ def block_local_init_(
     >>> [round(math.pi / math.sqrt(8 * (4 + layer)), 3) for layer in range(4)]  # σ_ℓ of w[ℓ]
     [0.555, 0.497, 0.453, 0.42]
     """
-    if n_qubits < 1:
-        raise ValueError(f"n_qubits must be ≥ 1; got {n_qubits}.")
+    n_qubits = check_int(n_qubits, "n_qubits", minimum=1)
 
     n_layers: int = tensor.shape[0]
     sigmas = [scale / math.sqrt(n_qubits * (n_layers + layer)) for layer in range(n_layers)]

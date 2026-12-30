@@ -35,12 +35,13 @@ Notes
 
 from __future__ import annotations
 
-import operator
 import warnings
 
 import numpy as np
 import numpy.typing as npt
 import torch
+
+from hqnn_forge._validation import check_int
 
 #: Relative eigenvalue gap below which :meth:`PCANormalizer.fit` warns that the
 #: retained basis is not reproducible: ``1e-12``, dimensionless.
@@ -79,7 +80,7 @@ class PCANormalizer:
         Number of principal components to retain.  Must be an integer ≥ 1
         (``int`` or a NumPy integer; ``bool`` and floats, even integral ones
         such as ``3.0``, are rejected rather than coerced); ``fit`` raises
-        ``ValueError`` otherwise.  Default: 8.
+        ``ValueError`` naming ``n_components`` otherwise.  Default: 8.
     scale_to_pi:
         If ``True`` (default), rescale standardised components into ``[-π, π]``
         via ``tanh(x) * π`` before returning.  Ensures valid angle-embedding
@@ -224,36 +225,17 @@ class PCANormalizer:
             )
 
         # Checked here rather than in __init__ because the attribute can be
-        # reassigned afterwards.  The comparisons below all accept a float, so
-        # a non-integer would clear them and fail on the top-k slice with a
-        # TypeError about slice indices.  operator.index accepts int and NumPy
-        # integers and rejects floats, integral ones included: 3.0 is not
-        # coerced, the caller casts.  bool is an int subclass and would keep
-        # one component for True; nobody means that, so it is rejected too.
-        # Everything below uses the plain int it returns, never the attribute:
-        # a fixed-width NumPy integer would wrap in the arithmetic of the error
-        # messages (np.uint8(255) + 1 == 0)
-        if isinstance(self.n_components, bool):
-            # a value check, not a type check: bool is an int subclass
-            raise ValueError(  # noqa: TRY004
-                f"n_components={self.n_components!r} is a bool, not an integer.  "
-                f"Provide the number of components to retain."
-            )
-        try:
-            n_components = operator.index(self.n_components)
-        except TypeError:
-            raise ValueError(
-                f"n_components={self.n_components!r} is not an integer.  "
-                f"Provide an int (or NumPy integer); a float such as 3.0 is "
-                f"rejected rather than coerced."
-            ) from None
-        # Values <= 0 pass both shape checks below and then silently slice off
-        # components from the end (-1 keeps all but one)
-        if n_components < 1:
-            raise ValueError(
-                f"n_components={n_components} < 1.  Provide a positive "
-                f"number of components to retain."
-            )
+        # reassigned afterwards; the attribute keeps the value given.  The
+        # comparisons below all accept a float, so a non-integer would clear
+        # them and fail on the top-k slice with a TypeError about slice
+        # indices; check_int refuses it (3.0 too: it is not coerced, the
+        # caller casts) and a bool, which would keep one component for True.
+        # Values <= 0 would pass both shape checks below and then silently
+        # slice off components from the end (-1 keeps all but one).
+        # Everything below uses the plain int it returns, never the
+        # attribute: a fixed-width NumPy integer would wrap in the arithmetic
+        # of the error messages (np.uint8(255) + 1 == 0)
+        n_components = check_int(self.n_components, "n_components", minimum=1)
         if n_features < n_components:
             raise ValueError(
                 f"n_features={n_features} < n_components={n_components}.  "

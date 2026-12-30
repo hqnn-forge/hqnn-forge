@@ -80,7 +80,7 @@ class TestStratifiedKFold:
     @pytest.mark.parametrize(
         "y, n_splits, match",
         [
-            ([0, 1], 1, "n_splits must be >= 2"),
+            ([0, 1], 1, r"n_splits must be an int >= 2; got 1\."),
             ([[0, 1]], 2, "must be 1-D"),
             ([], 2, "y is empty"),
         ],
@@ -156,7 +156,7 @@ class TestSmote:
         "kwargs, match",
         [
             ({"k_neighbors": 30}, "needs at least 31"),
-            ({"k_neighbors": 0}, "k_neighbors must be >= 1"),
+            ({"k_neighbors": 0}, r"k_neighbors must be a positive int; got 0\."),
             ({"sampling_ratio": 0.0}, "sampling_ratio must lie"),
             ({"sampling_ratio": 1.5}, "sampling_ratio must lie"),
         ],

@@ -86,6 +86,7 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.evaluation.thresholds import _validate_scores
 
 __all__ = [
@@ -120,17 +121,22 @@ def brier_score(y_true: object, prob: object) -> float:
     return float(((p - y) ** 2).mean())
 
 
-def _validate_bins(n_bins: int, strategy: BinStrategy) -> None:
-    """Raise ValueError on non-positive bin count or an unrecognised strategy."""
-    if n_bins < 1:
-        raise ValueError(f"n_bins must be >= 1; got {n_bins}.")
+def _validate_bins(n_bins: int, strategy: BinStrategy) -> int:
+    """
+    ``n_bins`` as an ``int``; ValueError for a bin count that is not a Python
+    or NumPy integer ``>= 1`` (a ``bool`` is not) or an unrecognised strategy.
+    """
+    n_bins = check_int(n_bins, "n_bins", minimum=1)
     if strategy not in ("uniform", "quantile"):
         raise ValueError(f"strategy must be 'uniform' or 'quantile'; got {strategy!r}.")
+    return n_bins
 
 
 def _bins(p: torch.Tensor, n_bins: int, strategy: BinStrategy) -> torch.Tensor:
-    """Bin index of every probability; the top edge belongs to the last bin."""
-    _validate_bins(n_bins, strategy)
+    """
+    Bin index of every probability; the top edge belongs to the last bin.
+    ``n_bins`` and ``strategy`` as ``_validate_bins`` returns and passes them.
+    """
     if strategy == "uniform":
         edges = torch.linspace(0.0, 1.0, n_bins + 1, dtype=torch.float64)
     elif strategy == "quantile":
@@ -148,6 +154,8 @@ def _reliability_curve(
     # contiguous: a column of a 2-D tensor (p[:, k]) is a strided view, which
     # torch.searchsorted in the binning copies with a warning.
     p = p.contiguous()
+    # The int, for the bins and for bincount's minlength below.
+    n_bins = _validate_bins(n_bins, strategy)
     idx = _bins(p, n_bins, strategy)
     counts = torch.bincount(idx, minlength=n_bins).to(torch.float64)
     sum_p = torch.bincount(idx, weights=p, minlength=n_bins)
@@ -223,7 +231,7 @@ def top_label_ece(
 ) -> float:
     """ECE of the top-class confidence against top-class correctness."""
     y, p = _multiclass_pair(y_true, prob)
-    _validate_bins(n_bins, strategy)
+    n_bins = _validate_bins(n_bins, strategy)
     confidence, predicted = p.max(1)
     return _ece((predicted == y).to(torch.float64), confidence, n_bins, strategy)
 
@@ -233,7 +241,7 @@ def classwise_ece(
 ) -> float:
     """Mean over classes of the one-vs-rest ECE of each class's probability."""
     y, p = _multiclass_pair(y_true, prob)
-    _validate_bins(n_bins, strategy)
+    n_bins = _validate_bins(n_bins, strategy)
     per_class = [
         _ece((y == k).to(torch.float64), p[:, k], n_bins, strategy) for k in range(p.shape[1])
     ]

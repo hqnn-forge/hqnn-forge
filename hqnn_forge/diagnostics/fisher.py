@@ -412,12 +412,15 @@ def _min_n_data(gamma: float) -> int:
     return lo
 
 
-def _check_kappa(n_data: int, gamma: float) -> float:
-    """Validate ``n_data`` and ``gamma`` and return ``κ``; see the module docstring."""
+def _check_kappa(n_data: int, gamma: float) -> tuple[int, float]:
+    """
+    Validate ``n_data`` and ``gamma`` and return ``n_data`` as an ``int`` and
+    ``κ``; see the module docstring.
+    """
     if not 0.0 < gamma <= 1.0:
         raise ValueError(f"gamma must lie in (0, 1]; got {gamma}.")
-    if n_data <= 1:
-        raise ValueError(f"n_data must be > 1 (log n_data must be positive); got {n_data}.")
+    # At least 2, so that log n_data is positive.
+    n_data = check_int(n_data, "n_data", minimum=2)
     kappa = _kappa(n_data, gamma)
     if kappa < math.e:
         raise ValueError(
@@ -426,7 +429,7 @@ def _check_kappa(n_data: int, gamma: float) -> float:
             "n_data is the size of the data set the model is meant for; pass it "
             "explicitly when data_sample is smaller."
         )
-    return kappa
+    return n_data, kappa
 
 
 def _normalise_spectra(lam: torch.Tensor) -> torch.Tensor:
@@ -463,9 +466,9 @@ def effective_dimension_from_spectra(
         eigenvalue tensors, one per parameter draw.  Eigenvalues of the raw
         Fisher matrices; the trace normalisation is done here.
     n_data:
-        ``n`` in the definition.  Must be large enough that
-        ``κ = γ n / (2π log n) ≥ e`` (``n ≥ 74`` at ``γ = 1``); see the module
-        docstring.
+        ``n`` in the definition, a Python or NumPy integer (not a ``bool``).
+        Must be large enough that ``κ = γ n / (2π log n) ≥ e`` (``n ≥ 74``
+        at ``γ = 1``); see the module docstring.
     gamma:
         ``γ ∈ (0, 1]``.
 
@@ -480,7 +483,7 @@ def effective_dimension_from_spectra(
     the average over draws with a log-sum-exp, so large ``κ`` does not
     overflow.
     """
-    kappa = _check_kappa(n_data, gamma)
+    _, kappa = _check_kappa(n_data, gamma)
     lam = torch.as_tensor(
         torch.stack(list(spectra)) if not isinstance(spectra, torch.Tensor) else spectra,
         dtype=torch.float64,
@@ -520,6 +523,7 @@ def effective_dimension(
         ``n`` in the definition: the size of the data set the model is meant
         for, which sets the resolution ``κ``.  Default: the number of rows
         in ``data_sample``.  Use the same value when comparing architectures.
+        A Python or NumPy integer (not a ``bool``), recorded as an ``int``.
         Must give ``κ ≥ e`` (``n ≥ 74`` at ``γ = 1``); this is checked before
         any Fisher matrix is computed.
     gamma:
@@ -543,8 +547,9 @@ def effective_dimension(
     """
     n_theta_samples = check_int(n_theta_samples, "n_theta_samples", minimum=1)
     X = _check_data(data_sample)
-    n = X.shape[0] if n_data is None else n_data
-    kappa = _check_kappa(n, gamma)
+    # Named with None allowed here; _check_kappa checks the count it stands for.
+    n_data = check_int(n_data, "n_data", minimum=2, allow_none=True)
+    n, kappa = _check_kappa(X.shape[0] if n_data is None else n_data, gamma)
     _, tensors, angles, n_qubits, n_layers = _resolve_tensors(model, caller="effective_dimension")
     weights = tensors[angles]
     gen = generator if generator is not None else torch.Generator().manual_seed(0)

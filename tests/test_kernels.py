@@ -769,7 +769,8 @@ class TestTrainKernelAlignment:
         ("kwargs", "match"),
         [
             ({"steps": 0}, r"steps must be a positive int; got 0\."),
-            ({"subset_size": 1}, "subset_size must lie"),
+            ({"subset_size": 1}, r"subset_size must be None or an int >= 2; got 1\."),
+            ({"subset_size": 100}, r"subset_size must lie in \[2, \d+\]; got 100\."),
         ],
     )
     def test_rejected(self, kwargs: dict, match: str) -> None:

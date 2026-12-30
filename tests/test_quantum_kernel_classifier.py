@@ -153,7 +153,7 @@ class TestValidation:
             ({"encoding": "kernel"}, "encoding must be"),
             ({"trainable_input_scaling": True}, "'reuploading' only"),
             ({"encoding": "amplitude", "trainable_input_scaling": True}, "'reuploading' only"),
-            ({"align_steps": -1}, "align_steps must be >= 0"),
+            ({"align_steps": -1}, r"align_steps must be an int >= 0; got -1\."),
             ({"align_steps": 2}, "only changes the kernel of encoding='reuploading'"),
             ({"encoding": "iqp", "align_steps": 2}, "only changes the kernel"),
             (
