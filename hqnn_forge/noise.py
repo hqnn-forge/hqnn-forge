@@ -192,8 +192,12 @@ kernels (:func:`hqnn_forge.kernels.quantum_kernel_matrix`) run no circuit
 for this layer at ``"all"`` and ``"end"`` while it holds its own QNode:
 they compute ρ of the whole batch in torch with the function that circuit
 calls, the same Kraus map after every segment at ``"all"`` and once on
-every atom of ``ρ(T)`` at ``"end"``.  ``"cz"`` and a QNode swapped in
-are replayed, and ``"cz"`` raises there (#928).
+every atom of ``ρ(T)`` at ``"end"``.  ``"cz"`` and a QNode swapped in by
+:func:`apply_shots` are replayed, and ``"cz"`` raises there (#928).  Inside
+:func:`apply_depolarizing_noise` with ``p > 0`` they raise on every layer
+and at every position, this layer at ``"all"`` included, whose noisy QNode
+carries no transform: pass their ``noise_level`` outside the block instead
+(#937).
 
 ``noise_method="trajectories"`` at ``"all"`` is refused on that circuit, by
 :func:`trajectory_noise_qnode` and so when the layer is built (#717).
@@ -1645,7 +1649,10 @@ def apply_depolarizing_noise(
     -----
     The original QNode is restored on exit, including when the block raises.
     Gradients flow through the noisy circuit, so the block can also be used to
-    fine-tune under noise.
+    fine-tune under noise.  The kernels of :mod:`hqnn_forge.kernels` raise
+    inside a block with ``p > 0``, on every layer and at every position: pass
+    their ``noise_level`` and ``noise_position`` outside the block instead
+    (#937).
     """
     validate_noise(p, position, channel=channel)
     _, qlayer, n_qubits = resolve_encoding_layer(model, "apply_depolarizing_noise")

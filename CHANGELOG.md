@@ -1121,6 +1121,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   width to 0, and `n_qubits * n_layers` no longer wraps in the restricted and block-local
   initialisers. A float or `bool` `n_qubits` gets the shared message there too, not a
   `TypeError` from `nn.Linear` or a mismatch with `n_input_features` (#693, #952, #950)
+- **`classical_hidden_dim=0` is no longer accepted** by `ParallelHybridClassifier`, and so
+  neither by `HybridClassifierEstimator(model="parallel")`, in `fit`, nor by `load_checkpoint`
+  for a model saved with it. Before, 0 built a classical branch with no units, whose output is
+  `(batch, 0)`: the model then computed exactly `HybridBinaryClassifier` with the same options
+  (the same parameter count, and the same logits once the weights are copied across), and
+  building it warned four times `Initializing zero-element tensors is a no-op`. It now raises
+  `ValueError: classical_hidden_dim must be a positive int; got 0.` before any layer is built.
+  Use `HybridBinaryClassifier` (or `model="serial"`) for the model without a classical branch;
+  with `model="serial"` the argument is unused and stays unchecked (#942, #944)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool
@@ -1650,6 +1659,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integer now gets the layers' `ValueError` naming `shots` too, where PennyLane's `TypeError`
   or `ValueError` named no argument; the message for a count below 1 is now the layers' own
   (#934, #940)
+- The kernels (`quantum_kernel_matrix`, `encoded_density_matrices`, `encoded_states`,
+  `overlap_kernel_matrix`, `train_kernel_alignment`, the diagnostics `expressibility` and
+  `entangling_capability`, and `QuantumKernelClassifier`'s `decision_function`, `predict` and
+  `predict_proba` on its `layer_`) raise the same `RuntimeError` inside
+  `apply_depolarizing_noise` with `p > 0` on every layer and at every position, whatever the
+  channel, before any circuit runs, naming the function and pointing to `noise_level=` where
+  it takes one (for the classifier's methods, to the `noise_level` and `noise_position` it was
+  fitted with). `train_kernel_alignment` now names itself, not `quantum_kernel_matrix`, in its
+  `TypeError` for a hybrid classifier or another module. Before, `AnalogRydbergLayer`
+  with `gamma > 0` at `position="all"` was the exception: its noisy QNode carries no
+  transform, so the kernels replayed it and returned the block's noisy kernel for a call
+  that means the kernel without a channel, and a `noise_level` passed inside such a block
+  silently replaced the block's `p`; every other cell already raised, for the transform.
+  Outside the block, `noise_level=p` at the block's position gives the states of the
+  block's circuit for the depolarising channel; results outside a block, at `p = 0` and
+  inside `apply_shots` are unchanged (#937, #955)
+- `ParallelHybridClassifier` refuses a `classical_hidden_dim` that is not an integer (`1.5`,
+  `None`), is a `bool` or is negative with the same `ValueError` naming it, in the form
+  `n_layers` uses, before any layer is built, where torch raised `TypeError: empty(): argument
+  'size' ...` or `RuntimeError: Trying to create tensor with negative dimension`, naming no
+  argument. NumPy integers are still accepted, and used and recorded in `get_config` as the
+  `int` they equal (#942, #944)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)

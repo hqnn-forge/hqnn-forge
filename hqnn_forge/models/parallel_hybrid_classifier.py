@@ -63,7 +63,7 @@ n_qubits:
 n_layers:
     Number of variational layers in the quantum circuit.
 classical_hidden_dim:
-    Width of the classical MLP branch.
+    Width of the classical MLP branch, an integer ``>= 1``.
 use_classical_encoder:
     If ``True`` (default), prepend a ``Linear + Tanh`` to project input to
     ``n_qubits`` dims for the quantum branch.  If ``False``, input must already
@@ -94,6 +94,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import AtomRegisterLike
 from hqnn_forge.encoding.analog_rydberg import _DEFAULT_OMEGA_MAX
 from hqnn_forge.encoding.angle_embedding import (
@@ -153,7 +154,13 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
         with a ring.  See step 2 of
         :func:`hqnn_forge.encoding.angle_embedding._make_angle_embedding_circuit`.
     classical_hidden_dim:
-        Width of the classical MLP branch.  Default: 16.
+        Width of the classical MLP branch, an integer ``>= 1`` (a Python or
+        NumPy integer, not a ``bool``); anything else raises ``ValueError``
+        before any layer is built.  A NumPy integer is taken as the ``int``
+        it equals, also in ``get_config``.  Default: 16.  The model without a
+        classical branch is :class:`~hqnn_forge.models.HybridBinaryClassifier`:
+        at 0 this one computed exactly that, the branch's output being
+        ``(batch, 0)``, so 0 is refused (#942).
     use_classical_encoder:
         Prepend ``Linear(n_input_features → n_qubits) + Tanh`` to the quantum
         branch.  Default: True.  If ``False``, input must already lie in
@@ -478,6 +485,14 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
             # Validated before the classical branch is built, as before the shared
             # trunk: a bad option fails without drawing from the RNG.
             validate_dropout_p(dropout_p)
+            # The int is what the model computes with and records: NumPy
+            # arithmetic on a NumPy width stays in its type, so the head's
+            # np.uint8(255) + 2 readouts wrapped to 1, and load_checkpoint
+            # (weights_only=True) refuses a NumPy scalar in the config (#942).
+            classical_hidden_dim = check_int(
+                classical_hidden_dim, "classical_hidden_dim", minimum=1
+            )
+            self._config["classical_hidden_dim"] = classical_hidden_dim
             validate_encoder_activation(encoder_activation)
             validate_init(init_strategy, init_std)
             self.classical_hidden_dim = classical_hidden_dim

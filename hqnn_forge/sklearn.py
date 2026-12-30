@@ -131,7 +131,9 @@ class HybridClassifierEstimator(ClassifierMixin, BaseEstimator):
         Passed to the model constructor.  ``n_input_features`` is taken from
         the data in ``fit``.
     classical_hidden_dim:
-        MLP width; used by the parallel model only.
+        MLP width; used by the parallel model only, which refuses one that is
+        not an integer, is a ``bool`` or is below 1 in ``fit``.  The serial
+        model has no MLP branch and ignores it.
     loss:
         ``"focal"`` (``FocalLoss()``, the library default for imbalanced data)
         or ``"bce"`` (``BCEWithLogitsLoss``).
@@ -915,9 +917,12 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
         self.alignment_history_ = history
         return self
 
-    def _test_kernel(self, X: npt.ArrayLike) -> np.ndarray:
+    def _test_kernel(self, X: npt.ArrayLike, method: str) -> np.ndarray:
         check_is_fitted(self, "svc_")
         X_arr = validate_data(self, X, dtype=np.float64, reset=False)
+        # Inside a p > 0 apply_depolarizing_noise block on layer_, the refusal
+        # names the method called, not the kernels function it uses (#937).
+        kernels._resolve_layer(self.layer_, f"QuantumKernelClassifier.{method}")
         encoded = self._encode(torch.tensor(X_arr), self.layer_, self._fit_config)
         return self._kernel(self._fit_config, encoded, self._train_encoded)
 
@@ -925,12 +930,12 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
     # raises NotFittedError (from check_is_fitted), not AttributeError.
     def decision_function(self, X: npt.ArrayLike) -> npt.NDArray[np.float64]:
         """``SVC.decision_function`` on the kernel between ``X`` and the training set."""
-        K = self._test_kernel(X)
+        K = self._test_kernel(X, "decision_function")
         return self.svc_.decision_function(K)  # type: ignore[no-any-return]
 
     def predict(self, X: npt.ArrayLike) -> npt.NDArray[Any]:
         """Labels from ``classes_``."""
-        K = self._test_kernel(X)
+        K = self._test_kernel(X, "predict")
         return self.svc_.predict(K)  # type: ignore[no-any-return]
 
     # Fitted, it follows the fit (calibrator_), not a later set_params.
@@ -941,7 +946,7 @@ class QuantumKernelClassifier(ClassifierMixin, BaseEstimator):
     )
     def predict_proba(self, X: npt.ArrayLike) -> npt.NDArray[np.float64]:
         """Platt-scaled probabilities; only present with ``probability=True``, as in ``SVC``."""
-        K = self._test_kernel(X)
+        K = self._test_kernel(X, "predict_proba")
         return self.calibrator_.predict_proba(K)  # type: ignore[no-any-return,union-attr]
 
     # ------------------------------------------------------------------
