@@ -1115,7 +1115,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an error naming no argument) is refused up front, each minimum is the one it was, and the
   messages below it are reworded to match. A NumPy integer is used and recorded as the `int`
   it equals, so an `np.int32` or `np.uint8` `n_qubits`, which failed with an `OverflowError`,
-  now builds the layer (#693, #950)
+  now builds the layer. The classifiers take their `n_qubits` through the same check before
+  computing anything from it and record the `int` in `get_config`, so such a model is the one
+  the `int` builds and its checkpoint loads: `2**np.uint8(8)` no longer wraps the amplitude
+  width to 0, and `n_qubits * n_layers` no longer wraps in the restricted and block-local
+  initialisers. A float or `bool` `n_qubits` gets the shared message there too, not a
+  `TypeError` from `nn.Linear` or a mismatch with `n_input_features` (#693, #952, #950)
 
 ### Fixed
 - `train_model` raises `ValueError` naming the argument and its value for a NaN, float or bool

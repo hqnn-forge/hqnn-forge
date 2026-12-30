@@ -45,8 +45,14 @@ from hqnn_forge.encoding.data_reuploading import build_data_reuploading_qnode
 from hqnn_forge.encoding.iqp_embedding import build_iqp_qnode
 from hqnn_forge.experiment import load_record, rerun_benchmark
 from hqnn_forge.kernels import train_kernel_alignment
-from hqnn_forge.models import HybridBinaryClassifier
+from hqnn_forge.models import (
+    FullyQuantumClassifier,
+    HybridBinaryClassifier,
+    MulticlassHybridClassifier,
+    ParallelHybridClassifier,
+)
 from hqnn_forge.noise import shot_sweep
+from hqnn_forge.utils import load_checkpoint, save_checkpoint
 
 EXACT: dict[str, Any] = {"device_name": "default.qubit", "diff_method": "backprop"}
 
@@ -511,3 +517,123 @@ class TestEncodingQubits:
         plain = builder(n_qubits=2, n_layers=1, **EXACT)
         assert len(given.device.wires) == 2
         assert given.device.wires == plain.device.wires
+
+
+# ---------------------------------------------------------------------------
+# The classifiers: n_qubits through the shared trunk (#952)
+# ---------------------------------------------------------------------------
+
+#: Each classifier the trunk builds, with the options it needs besides the
+#: counts.  FullyQuantumClassifier has no classical encoder.
+CLASSIFIERS = {
+    "hybrid": (HybridBinaryClassifier, {}),
+    "parallel": (ParallelHybridClassifier, {}),
+    "multiclass": (MulticlassHybridClassifier, {"n_classes": 3}),
+    "fully": (FullyQuantumClassifier, None),
+}
+
+
+def _classifier_cases() -> list[Any]:
+    """Every classifier and encoding at 3 qubits, the amplitude ones at 8, and two initialisers.
+
+    At 8 qubits ``2**np.uint8(8)`` is ``np.uint8(0)``: the amplitude width
+    wrapped, and the model was refused for a width of 0.  At 2 qubits and 129
+    layers ``np.uint8(2) * 129`` wraps to 2 in ``restricted_normal_init_``'s
+    ``n_qubits * n_layers`` (σ about 2.2 instead of 0.19) and overflows in
+    ``block_local_init_``.
+    """
+    cases = []
+    for model, (_, extra) in CLASSIFIERS.items():
+        for encoder in [True, False] if extra is not None else [False]:
+            for encoding in ("angle", "iqp", "amplitude", "reuploading", "analog"):
+                for k in (3, 8) if encoding == "amplitude" else (3,):
+                    case = (model, encoder, encoding, k, 2, "restricted")
+                    cases.append(pytest.param(*case, id=f"{model}-{encoding}-{encoder=}-{k}"))
+    for init in ("restricted", "block_local"):
+        cases.append(
+            pytest.param(
+                "hybrid", True, "angle", 2, 129, init, id=f"hybrid-angle-{init}-129-layers"
+            )
+        )
+    return cases
+
+
+def _classifier(
+    model: str, encoder: bool, encoding: str, n_qubits: Any, n_layers: int, init: str
+) -> tuple[nn.Module, int]:
+    cls, extra = CLASSIFIERS[model]
+    options = dict(extra or {})
+    if extra is not None:
+        options["use_classical_encoder"] = encoder
+    n_input_features = 5 if encoder or encoding == "amplitude" else int(n_qubits)
+    model_ = cls(
+        n_input_features=n_input_features,
+        n_qubits=n_qubits,
+        n_layers=n_layers,
+        encoding_type=encoding,
+        init_strategy=init,
+        init_seed=3,
+        **options,
+        **EXACT,
+    )
+    return model_.eval(), n_input_features
+
+
+def _assert_same_model(given: nn.Module, plain: nn.Module, x: torch.Tensor) -> None:
+    expected = plain.state_dict()
+    assert list(given.state_dict()) == list(expected)
+    for name, value in given.state_dict().items():
+        assert value.shape == expected[name].shape, name
+        assert torch.equal(value, expected[name]), name
+    with torch.no_grad():
+        torch.testing.assert_close(given(x), plain(x), rtol=0, atol=0)
+
+
+class TestClassifierQubits:
+    @pytest.mark.parametrize(
+        ("model", "encoder", "encoding", "k", "n_layers", "init"), _classifier_cases()
+    )
+    @pytest.mark.parametrize("integer", NUMPY)
+    def test_a_numpy_integer_builds_and_saves_the_same_model_as_the_int(
+        self,
+        model: str,
+        encoder: bool,
+        encoding: str,
+        k: int,
+        n_layers: int,
+        init: str,
+        integer: Any,
+        tmp_path: Path,
+    ) -> None:
+        plain, width = _classifier(model, encoder, encoding, k, n_layers, init)
+        given, _ = _classifier(model, encoder, encoding, integer(k), n_layers, init)
+        assert type(given.n_qubits) is int and given.n_qubits == k
+        config = given.get_config()
+        assert type(config["n_qubits"]) is int
+        assert config == plain.get_config()
+        x = torch.rand(3, width, generator=torch.Generator().manual_seed(1)) * 0.5
+        _assert_same_model(given, plain, x)
+        save_checkpoint(given, tmp_path / "given.pt")
+        loaded = load_checkpoint(tmp_path / "given.pt").eval()
+        assert loaded.get_config() == plain.get_config()
+        _assert_same_model(loaded, plain, x)
+
+    @pytest.mark.parametrize("model", list(CLASSIFIERS))
+    @pytest.mark.parametrize(("encoding", "minimum"), [("angle", 2), ("analog", 1)])
+    @pytest.mark.parametrize("n_qubits", [*NOT_INTEGERS, "below"])
+    def test_the_trunk_refuses_what_the_layer_refuses(
+        self, model: str, encoding: str, minimum: int, n_qubits: Any
+    ) -> None:
+        value = minimum - 1 if n_qubits == "below" else n_qubits
+        message = at_least_2 if minimum == 2 else positive
+        cls, extra = CLASSIFIERS[model]
+        with pytest.raises(ValueError) as refused:
+            cls(
+                n_input_features=3,
+                n_qubits=value,
+                n_layers=1,
+                encoding_type=encoding,
+                **(extra or {}),
+                **EXACT,
+            )
+        assert str(refused.value) == message("n_qubits", value)

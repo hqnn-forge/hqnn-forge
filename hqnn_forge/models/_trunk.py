@@ -24,6 +24,7 @@ from typing import Any, TypedDict
 import torch
 import torch.nn as nn
 
+from hqnn_forge._validation import check_int
 from hqnn_forge.encoding._common import AtomRegisterLike, resolve_backend
 from hqnn_forge.encoding.amplitude_embedding import AmplitudeEncodingLayer
 from hqnn_forge.encoding.analog_rydberg import _DEFAULT_OMEGA_MAX, AnalogRydbergLayer
@@ -399,6 +400,12 @@ class QuantumTrunk(nn.Module):
                 f"AnalogRydbergLayer; the {encoding_type} encoding has no pulse, so "
                 f"{'it' if len(asked) == 1 else 'they'} would be recorded and ignored."
             )
+        # Checked here, before anything computes with it, with the layer's own
+        # rule (an int >= 2 for the gate-based layers, >= 1 for the analog
+        # one): NumPy arithmetic on a NumPy count stays in its type, so
+        # 2**np.uint8(8) is 0 and n_qubits * n_layers wraps in the initialiser
+        # (#952).  The int is what the trunk computes with, stores and records.
+        n_qubits = check_int(n_qubits, "n_qubits", minimum=1 if encoding_type == "analog" else 2)
         register: AtomRegister | None = None
         if encoding_type == "analog":
             # The analog layer has no gates: no entangler to choose, and its
@@ -613,10 +620,11 @@ class QuantumTrunk(nn.Module):
             map(id, classical_encoder.modules()) if classical_encoder is not None else ()
         )
         # The layer checked shots and noise_trajectories (check_int, #662) and
-        # runs with the int a NumPy integer equals; the config records that
-        # int, since load_checkpoint reads it with weights_only=True, which
-        # refuses a NumPy scalar (#943).
+        # runs with the int a NumPy integer equals, as the trunk does with
+        # n_qubits; the config records those ints, since load_checkpoint reads
+        # it with weights_only=True, which refuses a NumPy scalar (#943).
         if self._config is not None:
+            self._config["n_qubits"] = n_qubits
             self._config["shots"] = self.quantum_layer.shots
             self._config["noise_trajectories"] = self.quantum_layer.noise_trajectories
         return self.quantum_layer.n_outputs
