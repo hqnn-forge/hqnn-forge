@@ -1623,9 +1623,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The kernels (`quantum_kernel_matrix`, `encoded_density_matrices`, `encoded_states`,
   `overlap_kernel_matrix`, `train_kernel_alignment`, the diagnostics `expressibility` and
   `entangling_capability`, and `QuantumKernelClassifier`'s `decision_function`, `predict` and
-  `predict_proba` on its `layer_`) raise the same `RuntimeError` inside `apply_depolarizing_noise` with `p > 0` on every
-  layer and at every position, whatever the channel, before any circuit runs, naming the
-  function and pointing to `noise_level=` where it takes one. Before, `AnalogRydbergLayer`
+  `predict_proba` on its `layer_`) raise the same `RuntimeError` inside
+  `apply_depolarizing_noise` with `p > 0` on every layer and at every position, whatever the
+  channel, before any circuit runs, naming the function and pointing to `noise_level=` where
+  it takes one (for the classifier's methods, to the `noise_level` and `noise_position` it was
+  fitted with). `train_kernel_alignment` now names itself, not `quantum_kernel_matrix`, in its
+  `TypeError` for a hybrid classifier or another module. Before, `AnalogRydbergLayer`
   with `gamma > 0` at `position="all"` was the exception: its noisy QNode carries no
   transform, so the kernels replayed it and returned the block's noisy kernel for a call
   that means the kernel without a channel, and a `noise_level` passed inside such a block

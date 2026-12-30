@@ -273,7 +273,7 @@ def test_a_noise_block_on_layer_is_refused_under_the_methods_own_name(
     Inside ``apply_depolarizing_noise(est.layer_, p > 0)`` each test-time
     method raises before any circuit runs, naming itself rather than the
     ``encoded_states`` or ``encoded_density_matrices`` it uses (#937), and
-    says it takes no noise argument: the noise is the one fitted with.
+    says it takes no noise argument but the estimator's, fixed at fit.
     Afterwards the predictions are those from before the block.
     """
     import pennylane as qml
@@ -307,7 +307,8 @@ def test_a_noise_block_on_layer_is_refused_under_the_methods_own_name(
                 f"{caller} cannot run inside apply_depolarizing_noise with p > 0: the kernels "
                 f"replay the layer's own circuit and refuse the block's QNode on every layer "
                 f"and at every position.  Call it outside the block; {caller} takes no noise "
-                f"argument."
+                f"argument and uses the noise_level and noise_position the estimator was "
+                f"fitted with."
             )
     assert calls == []
     monkeypatch.undo()

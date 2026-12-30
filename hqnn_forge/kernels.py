@@ -233,12 +233,19 @@ def _resolve_layer(layer: nn.Module, caller: str) -> EncodingLayer:
     # place; p = 0 swaps nothing and leaves it None, and apply_shots sets
     # _hqnn_shots_original instead, so neither is refused here.
     if getattr(qlayer, "_hqnn_noise_original", None) is not None:
-        advice = (
-            ", and pass noise_level=p with noise_position= the block's position for the same "
-            "depolarising noise (the kernels have no other channel)."
-            if caller in _TAKES_NOISE_LEVEL
-            else f"; {caller} takes no noise argument."
-        )
+        if caller in _TAKES_NOISE_LEVEL:
+            advice = (
+                ", and pass noise_level=p with noise_position= the block's position for the "
+                "same depolarising noise (the kernels have no other channel)."
+            )
+        elif caller.startswith("QuantumKernelClassifier."):
+            # The estimator takes noise_level at construction and fixes it at fit.
+            advice = (
+                f"; {caller} takes no noise argument and uses the noise_level and "
+                f"noise_position the estimator was fitted with."
+            )
+        else:
+            advice = f"; {caller} takes no noise argument."
         raise RuntimeError(
             f"{caller} cannot run inside apply_depolarizing_noise with p > 0: the kernels "
             f"replay the layer's own circuit and refuse the block's QNode on every layer and "
