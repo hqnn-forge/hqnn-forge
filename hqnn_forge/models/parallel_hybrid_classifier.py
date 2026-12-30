@@ -94,7 +94,8 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from hqnn_forge.encoding._common import AtomRegisterLike, validate_positive_int
+from hqnn_forge._validation import check_int
+from hqnn_forge.encoding._common import AtomRegisterLike
 from hqnn_forge.encoding.analog_rydberg import _DEFAULT_OMEGA_MAX
 from hqnn_forge.encoding.angle_embedding import (
     DeviceName,
@@ -155,7 +156,8 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
     classical_hidden_dim:
         Width of the classical MLP branch, an integer ``>= 1`` (a Python or
         NumPy integer, not a ``bool``); anything else raises ``ValueError``
-        before any layer is built.  Default: 16.  The model without a
+        before any layer is built.  A NumPy integer is taken as the ``int``
+        it equals, also in ``get_config``.  Default: 16.  The model without a
         classical branch is :class:`~hqnn_forge.models.HybridBinaryClassifier`:
         at 0 this one computed exactly that, the branch's output being
         ``(batch, 0)``, so 0 is refused (#942).
@@ -483,7 +485,14 @@ class ParallelHybridClassifier(QuantumTrunk, BinaryClassifierBase):
             # Validated before the classical branch is built, as before the shared
             # trunk: a bad option fails without drawing from the RNG.
             validate_dropout_p(dropout_p)
-            validate_positive_int(classical_hidden_dim, "classical_hidden_dim")
+            # The int is what the model computes with and records: NumPy
+            # arithmetic on a NumPy width stays in its type, so the head's
+            # np.uint8(255) + 2 readouts wrapped to 1, and load_checkpoint
+            # (weights_only=True) refuses a NumPy scalar in the config (#942).
+            classical_hidden_dim = check_int(
+                classical_hidden_dim, "classical_hidden_dim", minimum=1
+            )
+            self._config["classical_hidden_dim"] = classical_hidden_dim
             validate_encoder_activation(encoder_activation)
             validate_init(init_strategy, init_std)
             self.classical_hidden_dim = classical_hidden_dim

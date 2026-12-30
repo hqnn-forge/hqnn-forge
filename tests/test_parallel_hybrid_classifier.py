@@ -10,12 +10,14 @@ tests/test_binary_classifiers.py.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
 from hqnn_forge.models import ParallelHybridClassifier
+from hqnn_forge.utils import load_checkpoint, save_checkpoint
 
 BATCH = 8
 N_QUBITS = 4
@@ -311,3 +313,43 @@ class TestClassicalHiddenDim:
             assert torch.equal(tensor, expected[name]), name
         with torch.no_grad():
             assert torch.equal(model(x), reference(x))
+
+    def test_a_numpy_width_is_used_and_stored_as_the_int(self, tmp_path: Path) -> None:
+        """
+        ``np.uint8(255)`` builds and saves the model ``255`` builds.  The
+        width is used as the int it equals: kept as given, the head's input
+        width ``np.uint8(255) + 2`` (two readouts) wrapped to 1 in uint8, and
+        ``get_config`` recorded a ``numpy.uint8``, which ``load_checkpoint``
+        (``weights_only=True``) refuses.
+        """
+        x = torch.tensor([[0.4, -1.1, 0.7], [2.0, 0.3, -0.5]])
+        reference = ParallelHybridClassifier(
+            classical_hidden_dim=255, init_seed=3, **WIDTH_CHECK
+        ).eval()
+        model = ParallelHybridClassifier(
+            classical_hidden_dim=np.uint8(255),  # type: ignore[arg-type]
+            init_seed=3,
+            **WIDTH_CHECK,
+        ).eval()
+
+        assert reference.head.in_features == 255 + 2
+        assert model.head.in_features == 255 + 2
+        assert type(model.classical_hidden_dim) is int
+        config = model.get_config()
+        assert type(config["classical_hidden_dim"]) is int
+        assert config == reference.get_config()
+        expected = reference.state_dict()
+        state = model.state_dict()
+        assert list(state) == list(expected)
+        for name, tensor in state.items():
+            assert torch.equal(tensor, expected[name]), name
+        with torch.no_grad():
+            assert torch.equal(model(x), reference(x))
+
+        save_checkpoint(model, tmp_path / "model.pt")
+        loaded = load_checkpoint(tmp_path / "model.pt").eval()
+        assert loaded.get_config() == reference.get_config()
+        for name, tensor in loaded.state_dict().items():
+            assert torch.equal(tensor, expected[name]), name
+        with torch.no_grad():
+            assert torch.equal(loaded(x), reference(x))

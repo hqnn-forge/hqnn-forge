@@ -600,9 +600,7 @@ def validate_positive_int(value: object, name: str) -> None:
     Raise ``ValueError`` naming ``name`` unless ``value`` is an integer of at least 1.
 
     The lower end of a count of a gate-model encoding layer: ``n_layers``
-    (:func:`validate_n_layers`) and the IQP layer's ``n_repeats`` (#933); and
-    of the width of :class:`~hqnn_forge.models.ParallelHybridClassifier`'s
-    classical branch, ``classical_hidden_dim`` (#942).  A
+    (:func:`validate_n_layers`) and the IQP layer's ``n_repeats`` (#933).  A
     Python or NumPy integer (``numbers.Integral``) is a count; a ``bool`` is a
     flag, not a count, and is refused, as for ``shots`` and
     ``noise_trajectories``: ``n_repeats must be a positive int; got 0.``  The

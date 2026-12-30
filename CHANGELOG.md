@@ -1656,7 +1656,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`), is a `bool` or is negative with the same `ValueError` naming it, in the form
   `n_layers` uses, before any layer is built, where torch raised `TypeError: empty(): argument
   'size' ...` or `RuntimeError: Trying to create tensor with negative dimension`, naming no
-  argument. NumPy integers are still accepted (#942, #944)
+  argument. NumPy integers are still accepted, and used and recorded in `get_config` as the
+  `int` they equal (#942, #944)
 - `examples/benchmark.py` refuses a `--noise` level outside `[0, 0.75]` with a usage error
   before any data is loaded, instead of failing with a traceback after the credit-card CSV
   is loaded (#676, #679)
