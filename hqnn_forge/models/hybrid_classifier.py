@@ -138,6 +138,8 @@ class HybridBinaryClassifier(QuantumTrunk, BinaryClassifierBase):
         the atoms within graph distance ``n_layers`` of atom 0.  Use 2 or more
         with a ring.  See step 2 of
         :func:`hqnn_forge.encoding.angle_embedding._make_angle_embedding_circuit`.
+        A positive int; a NumPy integer is taken as the ``int`` it equals, also in
+        ``get_config``.
     use_classical_encoder:
         Prepend ``Linear(n_input_features → n_qubits) + Tanh``.  Default: True.
         If ``False``, input must already lie in (-π, π); it is not rescaled.

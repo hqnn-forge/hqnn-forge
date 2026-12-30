@@ -406,6 +406,11 @@ class QuantumTrunk(nn.Module):
         # 2**np.uint8(8) is 0 and n_qubits * n_layers wraps in the initialiser
         # (#952).  The int is what the trunk computes with, stores and records.
         n_qubits = check_int(n_qubits, "n_qubits", minimum=1 if encoding_type == "analog" else 2)
+        # The same for n_layers, with the rule every layer has for it (1 or
+        # more, validate_n_layers, and the analog layer's n_segments): a NumPy
+        # n_layers reached restricted_normal_init_, whose n_qubits * n_layers
+        # wrapped in the NumPy type, 2 * np.uint8(129) = 2 (#953).
+        n_layers = check_int(n_layers, "n_layers", minimum=1)
         register: AtomRegister | None = None
         if encoding_type == "analog":
             # The analog layer has no gates: no entangler to choose, and its
@@ -621,10 +626,12 @@ class QuantumTrunk(nn.Module):
         )
         # The layer checked shots and noise_trajectories (check_int, #662) and
         # runs with the int a NumPy integer equals, as the trunk does with
-        # n_qubits; the config records those ints, since load_checkpoint reads
-        # it with weights_only=True, which refuses a NumPy scalar (#943).
+        # n_qubits and n_layers; the config records those ints, since
+        # load_checkpoint reads it with weights_only=True, which refuses a
+        # NumPy scalar (#943).
         if self._config is not None:
             self._config["n_qubits"] = n_qubits
+            self._config["n_layers"] = n_layers
             self._config["shots"] = self.quantum_layer.shots
             self._config["noise_trajectories"] = self.quantum_layer.noise_trajectories
         return self.quantum_layer.n_outputs

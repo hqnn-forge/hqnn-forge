@@ -186,6 +186,8 @@ class FullyQuantumClassifier(QuantumTrunk, BinaryClassifierBase):
         ``atom_register`` those of the atoms within graph distance
         ``n_layers`` of atom 0.  Use 2 or more with a ring.  See step 2 of
         :func:`hqnn_forge.encoding.angle_embedding._make_angle_embedding_circuit`.
+        A positive int; a NumPy integer is taken as the ``int`` it equals, also in
+        ``get_config``.
     device_name, diff_method:
         As in :class:`~hqnn_forge.models.HybridBinaryClassifier`: ``"auto"``
         (default) picks ``default.qubit`` with backprop up to 12 qubits,

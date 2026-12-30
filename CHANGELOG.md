@@ -1143,6 +1143,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drew it, after the folds before were computed. Both refuse an `lr` that is not a finite
   number `> 0` (NaN, `0`, `inf`, a `bool`, a tensor) the same way, where Adam refused NaN only when
   built and trained on with `0` or `inf`. NumPy numbers are accepted as before (#636, #947)
+- The classifiers take a NumPy integer `n_layers` as the `int` it equals before computing
+  anything from it, and keep that `int` in `n_layers` and `get_config`, as they do for
+  `n_qubits` since #950. Before, `init_strategy="restricted"` computed `n_qubits * n_layers`
+  in the NumPy type, where it wraps: at 2 qubits `np.uint8(129)` drew the circuit weights with
+  σ = 2.22 instead of 0.196, with only a `RuntimeWarning`, and `np.int8(100)` failed with
+  `expected a nonnegative input`. The checkpoint of a model built with any NumPy `n_layers`
+  did not load. With `encoding_type="analog"`, an `n_layers` that is not a positive int is
+  now refused as `n_layers`, not as the layer's `n_segments` (#953, #958)
 - `apply_shots(model, None)` and a `shot_sweep` with `None` in `shots` raise the same
   `ValueError` as layer construction on a sampling-only device, before any QNode is swapped
   or any prediction runs, instead of PennyLane's `DeviceError` at the first forward pass (#684)

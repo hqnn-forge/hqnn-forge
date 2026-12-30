@@ -125,7 +125,8 @@ class MulticlassHybridClassifier(QuantumTrunk, ClassifierBase):
         (>= 1 with ``encoding_type="analog"``); a NumPy integer is taken as
         the ``int`` it equals, also in ``get_config``.
     n_layers:
-        VQC ansatz layers.  Default: 2.
+        VQC ansatz layers.  Default: 2.  A positive int; a NumPy integer is
+        taken as the ``int`` it equals, also in ``get_config``.
     n_classes:
         Number of classes.  Default: 3.  Must be ``≥ 2``.
     strategy:

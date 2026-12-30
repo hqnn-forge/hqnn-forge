@@ -22,6 +22,7 @@ benchmark record) it is kept as an ``int``.
 
 from __future__ import annotations
 
+import math
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -637,3 +638,108 @@ class TestClassifierQubits:
                 **EXACT,
             )
         assert str(refused.value) == message("n_qubits", value)
+
+
+# ---------------------------------------------------------------------------
+# The classifiers: n_layers through the shared trunk (#953)
+# ---------------------------------------------------------------------------
+
+#: The gate-model encodings, whose weights ``init_strategy="restricted"``
+#: draws with σ = π / sqrt(n_qubits * n_layers).
+GATE_ENCODINGS = ("angle", "iqp", "amplitude", "reuploading")
+
+#: ``(n_layers, NumPy type)``.  At 2 qubits ``n_qubits * n_layers`` is
+#: computed in the NumPy type: ``2 * np.uint8(129)`` is ``np.uint8(2)`` (258
+#: mod 256), so σ was π / sqrt(2) ≈ 2.22 instead of π / sqrt(258) ≈ 0.196, and
+#: ``2 * np.int8(100)`` is ``np.int8(-56)`` (200 - 256), which ``math.sqrt``
+#: refused.  ``np.int64`` does not wrap here, but stayed NumPy in the config.
+NUMPY_LAYERS = [
+    pytest.param(129, np.uint8, id="uint8-129"),
+    pytest.param(100, np.int8, id="int8-100"),
+    pytest.param(100, np.int64, id="int64-100"),
+]
+
+
+def _layered(model: str, encoding: str, n_layers: Any) -> nn.Module:
+    """``model`` at 2 qubits, ``n_layers`` layers and ``init_strategy="restricted"``.
+
+    The classifiers with a classical encoder use it, on 3 features.
+    ``FullyQuantumClassifier`` has none: its angle-type encodings take one
+    feature per qubit (2), and the amplitude one takes 3 of its ``2**2 = 4``.
+    """
+    cls, extra = CLASSIFIERS[model]
+    n_input_features = 3 if extra is not None or encoding == "amplitude" else 2
+    return cls(
+        n_input_features=n_input_features,
+        n_qubits=2,
+        n_layers=n_layers,
+        encoding_type=encoding,
+        init_strategy="restricted",
+        init_seed=3,
+        **(extra or {}),
+        **EXACT,
+    ).eval()
+
+
+class TestClassifierLayers:
+    @pytest.mark.parametrize("model", list(CLASSIFIERS))
+    @pytest.mark.parametrize("encoding", GATE_ENCODINGS)
+    @pytest.mark.parametrize(("n_layers", "integer"), NUMPY_LAYERS)
+    def test_a_numpy_integer_draws_the_restricted_weights_of_the_int(
+        self, model: str, encoding: str, n_layers: int, integer: Any, tmp_path: Path
+    ) -> None:
+        plain = _layered(model, encoding, n_layers)
+        given = _layered(model, encoding, integer(n_layers))
+        assert type(given.n_layers) is int and given.n_layers == n_layers
+        config = given.get_config()
+        assert type(config["n_layers"]) is int
+        assert config == plain.get_config()
+        # The σ the weights were drawn with, against the closed form
+        # π / sqrt(n_qubits * n_layers): the sample standard deviation of N
+        # normal draws has a relative standard error of about 1 / sqrt(2(N - 1)),
+        # 5 of those is 0.13 at 129 layers, against the wrapped σ of 2.22, 11
+        # times the right 0.196.
+        weights = given.quantum_layer.qlayer.weights.detach()
+        sigma = math.pi / math.sqrt(2 * n_layers)
+        bound = 5 / math.sqrt(2 * (weights.numel() - 1))
+        assert abs(float(weights.std()) / sigma - 1) < bound
+        x = torch.rand(3, given.n_input_features, generator=torch.Generator().manual_seed(1))
+        _assert_same_model(given, plain, x * 0.5)
+        save_checkpoint(given, tmp_path / "given.pt")
+        loaded = load_checkpoint(tmp_path / "given.pt").eval()
+        assert loaded.get_config() == plain.get_config()
+        _assert_same_model(loaded, plain, x * 0.5)
+
+    @pytest.mark.parametrize("model", list(CLASSIFIERS))
+    @pytest.mark.parametrize("integer", NUMPY)
+    def test_an_analog_model_records_the_int(
+        self, model: str, integer: Any, tmp_path: Path
+    ) -> None:
+        # The analog layer takes n_layers as its n_segments and kept the int
+        # already (its weights start at zero, not from the restricted σ); the
+        # model kept the NumPy value in n_layers and get_config.
+        plain = _layered(model, "analog", 3)
+        given = _layered(model, "analog", integer(3))
+        assert type(given.n_layers) is int and given.n_layers == 3
+        assert type(given.get_config()["n_layers"]) is int
+        assert given.get_config() == plain.get_config()
+        x = torch.rand(3, given.n_input_features, generator=torch.Generator().manual_seed(1))
+        _assert_same_model(given, plain, x)
+        save_checkpoint(given, tmp_path / "given.pt")
+        loaded = load_checkpoint(tmp_path / "given.pt").eval()
+        _assert_same_model(loaded, plain, x)
+
+    @pytest.mark.parametrize("model", list(CLASSIFIERS))
+    @pytest.mark.parametrize("encoding", ["angle", "analog"])
+    @pytest.mark.parametrize(
+        "n_layers", [*NOT_INTEGERS, 0, -1, pytest.param(np.int64(0), id="np.int64(0)")]
+    )
+    def test_the_trunk_refuses_what_the_layer_refuses(
+        self, model: str, encoding: str, n_layers: Any
+    ) -> None:
+        # The gate-model layers' rule (validate_n_layers) and the analog
+        # layer's for n_segments are both check_int's with minimum 1; the
+        # trunk's check names the argument the classifier was given.
+        with pytest.raises(ValueError) as refused:
+            _layered(model, encoding, n_layers)
+        assert str(refused.value) == positive("n_layers", n_layers)
