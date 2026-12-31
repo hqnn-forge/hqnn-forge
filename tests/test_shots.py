@@ -52,10 +52,13 @@ def _on_shot_lattice(values: torch.Tensor, shots: int) -> bool:
     return bool(torch.allclose(k, k.round(), rtol=0, atol=1e-6))
 
 
-def _pair(factory: Any, shots: int) -> tuple[Any, Any]:
-    """A sampled layer and an exact one with the same weights."""
+def _pair(factory: Any, shots: int, seed: int | None = None) -> tuple[Any, Any]:
+    """
+    A sampled layer and an exact one with the same weights.  ``seed`` seeds the
+    sampled layer's device; ``None`` leaves its draws unseeded.
+    """
     torch.manual_seed(0)
-    sampled = factory(n_qubits=3, n_layers=2, shots=shots, **SHIFT)
+    sampled = factory(n_qubits=3, n_layers=2, shots=shots, seed=seed, **SHIFT)
     exact = factory(n_qubits=3, n_layers=2, **EXACT)
     exact.load_state_dict(sampled.state_dict())
     return sampled, exact
@@ -64,17 +67,36 @@ def _pair(factory: Any, shots: int) -> tuple[Any, Any]:
 @pytest.mark.parametrize("factory, width", LAYERS)
 class TestSampledLayers:
     def test_mean_and_variance_are_the_binomial_ones(self, factory: Any, width: int) -> None:
+        # The device seed makes the runs one fixed draw, the same in any test
+        # order, so a failure reproduces (#951).
         shots, repeats = 200, 300
-        sampled, exact = _pair(factory, shots)
+        sampled, exact = _pair(factory, shots, seed=5)
         x = torch.rand(1, width, generator=torch.Generator().manual_seed(1)) + 0.1
         with torch.no_grad():
             z = exact(x)[0].double()
             runs = torch.stack([sampled(x)[0] for _ in range(repeats)]).double()
+        # Each output of a run is the mean of ``shots`` outcomes ±1 with mean
+        # ⟨Z⟩, so its variance is σ² = (1 − ⟨Z⟩²) / shots exactly, and the mean
+        # of ``repeats`` runs has standard error sqrt(σ² / repeats).
         expected_var = (1 - z**2) / shots
         se_mean = expected_var.sqrt() / math.sqrt(repeats)
         assert ((runs.mean(0) - z).abs() <= Z * se_mean + 1e-9).all()
-        # The sample variance of ``repeats`` near-Gaussian draws has relative
-        # standard error sqrt(2 / (repeats - 1)).
+        # The sample variance s² of the runs has Var(s²) = σ⁴ (2 / (repeats − 1)
+        # + κ / repeats), where κ = (1 − 6pq) / (shots·pq), p = (1 + ⟨Z⟩) / 2 and
+        # q = 1 − p, is the excess kurtosis of one run.  Here |κ| < 0.011, which
+        # moves the relative standard error sqrt(2 / (repeats − 1)) by under
+        # 0.3 %, so the bound leaves κ out.
+        #
+        # With Z = 5, a correct layer fails one of its six checks for about
+        # 1e-5 of all seeds: 1.3e-5 from the tails, nearly all of it the upper
+        # tail of s², which is close to a scaled chi-square and much heavier
+        # than a normal one (3.9e-6 per output, against 2.9e-7); 2e6 trials of
+        # exact binomial draws at each layer's ⟨Z⟩ give 1.0e-5 to 1.5e-5.
+        # Seed 5 passes with every deviation within 2.2 standard errors.  The
+        # bound only resolves a variance off by about 41 % or more, but that is
+        # enough for a wrong formula: at this seed it fails for p·q / shots,
+        # (1 − ⟨Z⟩²) / (2·shots) and 2·σ², and for a layer that samples 100 or
+        # 400 shots instead of 200.
         ratio = runs.var(0) / expected_var
         assert ((ratio - 1).abs() <= Z * math.sqrt(2 / (repeats - 1))).all(), ratio
 
