@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
 import pennylane as qml
 import pytest
 import torch
@@ -215,36 +216,133 @@ class TestCommonRandomNumbers:
         assert theta.device.type == "cuda" and bool(theta.ne(0).all())
 
 
+GAINS = ("lr", "perturbation", "alpha", "gamma", "stability")
+
+
+def _gain_message(name: str, value: Any) -> str:
+    """The ``ValueError`` message for a refused gain (#948)."""
+    bound = ">= 0" if name == "stability" else "> 0"
+    return f"{name} must be a finite number {bound}; got {value!r}."
+
+
+#: Refused for every gain: not finite, or a ``bool`` (``True`` would be 1,
+#: ``False`` 0) (#948).
+NOT_FINITE_OR_BOOL = [math.nan, math.inf, -math.inf, True, False]
+BAD_GAINS = [
+    *((name, value) for name in GAINS for value in NOT_FINITE_OR_BOOL),
+    *((name, value) for name in GAINS if name != "stability" for value in (0.0, -0.5)),
+    ("stability", -1.0),
+    ("stability", -1),
+]
+
+
+def _spsa_by_hand(
+    theta: list[float], loss: Any, gains: dict[str, float], seed: int, steps: int
+) -> list[float]:
+    """
+    ``steps`` SPSA updates of ``theta`` as the module docstring defines them.
+
+    ``ĝ_k = (L(θ + c_k Δ) − L(θ − c_k Δ)) / (2 c_k) · Δ⁻¹`` and
+    ``θ ← θ − a_k ĝ_k``, with ``a_k = lr / (k + 1 + stability)^alpha``,
+    ``c_k = perturbation / (k + 1)^gamma`` and ``Δ`` the ``±1`` draws of a
+    generator seeded with ``seed``, in plain Python floats.
+    """
+    generator = torch.Generator().manual_seed(seed)
+    theta = list(theta)
+    for k in range(steps):
+        delta = (torch.randint(0, 2, (len(theta),), generator=generator) * 2 - 1).tolist()
+        a_k = gains["lr"] / (k + 1 + gains["stability"]) ** gains["alpha"]
+        c_k = gains["perturbation"] / (k + 1) ** gains["gamma"]
+        plus = loss([t + c_k * d for t, d in zip(theta, delta, strict=True)])
+        minus = loss([t - c_k * d for t, d in zip(theta, delta, strict=True)])
+        g_hat = [(plus - minus) / (2 * c_k) * (1 / d) for d in delta]
+        theta = [t - a_k * g for t, g in zip(theta, g_hat, strict=True)]
+    return theta
+
+
+def _cubic(theta: Any) -> Any:
+    """``Σ (θ_i − 1)³``: not quadratic, so ``c_k`` enters the step (see above)."""
+    return sum((t - 1) ** 3 for t in theta)
+
+
+PYTHON_GAINS = {"lr": 0.25, "perturbation": 0.5, "alpha": 0.75, "gamma": 0.25, "stability": 2.0}
+INT_GAINS = {"lr": 1, "perturbation": 1, "alpha": 1, "gamma": 1, "stability": 2}
+
+
 class TestValidation:
-    @pytest.mark.parametrize(
-        "kwargs, match",
-        [
-            ({"lr": 0.0}, "lr must be > 0"),
-            ({"perturbation": -1.0}, "perturbation must be > 0"),
-            ({"alpha": 0.0}, "alpha and gamma"),
-            ({"stability": -1.0}, "stability ≥ 0"),
-        ],
-    )
-    def test_bad_settings(self, kwargs: dict[str, Any], match: str) -> None:
-        with pytest.raises(ValueError, match=match):
-            SPSA([torch.nn.Parameter(torch.zeros(1))], **kwargs)
+    @pytest.mark.parametrize("name, value", BAD_GAINS)
+    def test_bad_settings(self, name: str, value: Any) -> None:
+        with pytest.raises(ValueError) as error:
+            SPSA([torch.nn.Parameter(torch.zeros(1))], **{name: value})
+        assert str(error.value) == _gain_message(name, value)
+
+    @pytest.mark.parametrize("name, value", BAD_GAINS)
+    def test_bad_group_settings(self, name: str, value: Any) -> None:
+        # Refused in a group of the constructor and in add_param_group alike,
+        # with valid defaults, and a refused group is not added.
+        good = {"params": [torch.nn.Parameter(torch.zeros(1))]}
+        bad = {"params": [torch.nn.Parameter(torch.zeros(1))], name: value}
+        with pytest.raises(ValueError) as error:
+            SPSA([good, bad])
+        assert str(error.value) == _gain_message(name, value)
+        opt = SPSA([good])
+        with pytest.raises(ValueError) as error:
+            opt.add_param_group(bad)
+        assert str(error.value) == _gain_message(name, value)
+        assert len(opt.param_groups) == 1
+
+    @pytest.mark.parametrize("name", GAINS)
+    def test_a_tensor_gain_is_refused_naming_item(self, name: str) -> None:
+        # Not a real number: the rule of run_benchmark's lr (#636, #947).
+        value: Any = torch.tensor(0.5)
+        bound = ">= 0" if name == "stability" else "> 0"
+        with pytest.raises(ValueError) as error:
+            SPSA([torch.nn.Parameter(torch.zeros(1))], **{name: value})
+        assert str(error.value) == (
+            f"{name} must be a finite number {bound}, not a tensor; got {value!r}. "
+            f"Pass {name}.item() to use its value: no derivative with respect to "
+            f"{name} is taken."
+        )
+
+    @pytest.mark.parametrize("stability", [0, 0.0, np.int64(0), np.float64(0.0)])
+    def test_zero_stability_is_accepted(self, stability: Any) -> None:
+        opt = SPSA([torch.nn.Parameter(torch.zeros(1))], stability=stability)
+        assert opt.defaults["stability"] is stability
 
     @pytest.mark.parametrize(
-        "override, match",
+        "gains, numpy_gains",
         [
-            ({"perturbation": 0.0}, "perturbation must be > 0"),
-            ({"lr": -0.1}, "lr must be > 0"),
-            ({"gamma": 0.0}, "alpha and gamma"),
+            (PYTHON_GAINS, {k: np.float64(v) for k, v in PYTHON_GAINS.items()}),
+            (INT_GAINS, {k: np.int64(v) for k, v in INT_GAINS.items()}),
         ],
+        ids=["float64", "int64"],
     )
-    def test_bad_group_settings(self, override: dict[str, Any], match: str) -> None:
-        good = {"params": [torch.nn.Parameter(torch.zeros(1))]}
-        with pytest.raises(ValueError, match=match):
-            SPSA([good, {"params": [torch.nn.Parameter(torch.zeros(1))], **override}])
-        opt = SPSA([good])
-        with pytest.raises(ValueError, match=match):
-            opt.add_param_group({"params": [torch.nn.Parameter(torch.zeros(1))], **override})
-        assert len(opt.param_groups) == 1
+    @pytest.mark.parametrize("in_group", [False, True], ids=["defaults", "group"])
+    def test_numpy_gains_step_as_the_python_numbers_do(
+        self, gains: dict[str, Any], numpy_gains: dict[str, Any], in_group: bool
+    ) -> None:
+        # Three steps on Σ (θ_i − 1)³ from a seeded generator: NumPy gains,
+        # as defaults or in a parameter group, give the very trajectory of
+        # the same Python numbers, which is the update of the module
+        # docstring computed by hand.
+        start, seed, steps = [0.3, -0.7], 11, 3
+
+        def run(settings: dict[str, Any]) -> list[float]:
+            theta = torch.nn.Parameter(torch.tensor(start, dtype=torch.float64))
+            generator = torch.Generator().manual_seed(seed)
+            if in_group:
+                opt = SPSA([{"params": [theta], **settings}], generator=generator)
+            else:
+                opt = SPSA([theta], generator=generator, **settings)
+            for _ in range(steps):
+                opt.step(lambda: _cubic(theta))
+            return theta.detach().tolist()
+
+        expected = _spsa_by_hand(start, _cubic, gains, seed, steps)
+        python = run(gains)
+        assert run(numpy_gains) == python
+        assert python == pytest.approx(expected, rel=1e-12)
+        assert python != pytest.approx(start)  # the steps did move θ
 
     def test_step_needs_a_closure(self) -> None:
         with pytest.raises(ValueError, match="needs a closure"):
