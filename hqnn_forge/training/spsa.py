@@ -117,6 +117,8 @@ import numpy as np
 import torch
 from torch import nn
 
+from hqnn_forge.rydberg.lindblad import _non_negative_number
+from hqnn_forge.rydberg.register import _finite_number
 from hqnn_forge.utils.rng import device_generator, rng_state, set_rng_state
 
 __all__ = ["SPSA", "device_generators"]
@@ -125,17 +127,20 @@ Closure = Callable[[], torch.Tensor | float]
 
 
 def _check_settings(settings: dict[str, Any]) -> None:
-    """Raise unless the gains of a group (or the defaults) are valid."""
-    lr, perturbation = settings["lr"], settings["perturbation"]
-    alpha, gamma, stability = settings["alpha"], settings["gamma"], settings["stability"]
-    if lr <= 0:
-        raise ValueError(f"lr must be > 0; got {lr}.")
-    if perturbation <= 0:
-        raise ValueError(f"perturbation must be > 0; got {perturbation}.")
-    if alpha <= 0 or gamma <= 0 or stability < 0:
-        raise ValueError(
-            f"alpha and gamma must be > 0 and stability ≥ 0; got {alpha}, {gamma}, {stability}."
-        )
+    """
+    Raise unless the gains of a group (or the defaults) are valid.
+
+    ``lr``, ``perturbation``, ``alpha`` and ``gamma`` must be finite real
+    numbers ``> 0`` and ``stability`` a finite real number ``>= 0``, by the
+    package's rule for a real argument: a Python or NumPy number, not a
+    ``bool`` and not a tensor (#948).  A NaN or infinite gain would make the
+    first step's update NaN or infinite, and a comparison alone lets NaN
+    through.  The values are only checked: a group keeps the gains it was
+    given.
+    """
+    for name in ("lr", "perturbation", "alpha", "gamma"):
+        _finite_number(settings[name], name, positive=True)
+    _non_negative_number(settings["stability"], "stability")
 
 
 def device_generators(model: nn.Module) -> list[np.random.Generator]:
@@ -207,6 +212,14 @@ class SPSA(torch.optim.Optimizer):
         (see *Common random numbers*).  Default ``None``: only the torch RNG
         is, unless :func:`~hqnn_forge.training.train_model` sets it.  Seed the devices (``seed=`` on the model) as well for runs that
         repeat exactly.
+
+    Raises
+    ------
+    ValueError
+        If ``lr``, ``perturbation``, ``alpha`` or ``gamma`` is not a finite
+        real number ``> 0``, or ``stability`` not a finite real number
+        ``>= 0``, in the defaults or in any group, naming the gain and the
+        value: NaN, an infinity, a ``bool`` and a tensor included (#948).
 
     Attributes
     ----------
